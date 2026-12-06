@@ -1,6 +1,57 @@
 # muh-disk
 
-A personal file storage project for Linux and Android. The Go CLI and the Kotlin/Compose app share a Go module through `gomobile bind`. The current build reads a file and displays its SHA-256 and byte size as a muh-sexpr blob pointer. The repository and transfer use cases are described in [the design](docs/design.md).
+A personal disk for Linux and Android. Each device owns a Git worktree. A whole-repository commit stores ordinary files in Git and writes muh-sexpr pointers for configured blob MIME types. Metadata sync goes both ways on demand. The initiating device queues blob delivery and can continue when a peer wakes up.
+
+## Try it on Linux
+
+Install Git and put the released Linux `muh-disk` executable on your PATH. This example uses two local directories as devices.
+
+```sh
+muh-disk setup --device phone --mime 'image/*' --stage=true "$HOME/disk-phone"
+muh-disk setup --device tablet "$HOME/disk-tablet"
+muh-disk --repo "$HOME/disk-phone" peer tablet "$HOME/disk-tablet"
+muh-disk --repo "$HOME/disk-tablet" peer phone "$HOME/disk-phone"
+
+cd "$HOME/disk-phone"
+printf '%s\n' hello > note.txt
+cp /path/to/your/photo.jpg photo.jpg
+muh-disk commit
+muh-disk status
+muh-disk work
+```
+
+After `commit`, the tablet has the note and the photo pointer. After `work`, it has the verified photo. Run `muh-disk daemon` under your user account for ongoing delivery. It is a foreground process suitable for a service supervisor or SysV init script. Other processes can commit, sync, and control jobs while it runs.
+
+## Install on Android
+
+1. Install the signed `muh-disk.apk` and Termux. In Termux run `pkg install git openssh`.
+2. Download `muh-disk-termux-arm64.tar.gz` for an ARM64 phone or `muh-disk-termux-x86_64.tar.gz` for an x86-64 device. For a download in shared storage, run `termux-setup-storage` once. Install the helper with `tar -xzf ~/storage/downloads/muh-disk-termux-arm64.tar.gz -C "$PREFIX/bin" muh-disk`, substituting your archive name if needed.
+3. Set `allow-external-apps=true` in `~/.termux/termux.properties` and run `termux-reload-settings`. Open muh-disk and grant **Run commands in Termux**. The app uses that permission to run the helper with Termux’s Git, SSH configuration and filesystem access.
+4. In **Repositories**, select a shared folder or enter an absolute Termux worktree path and save it. For shared storage, choose a **Separate Git directory** under Termux home when creating the worktree. In **Disk**, prepare a commit, review the candidate paths and commit. In **Jobs**, start the worker or process the repository once.
+
+## Sync two devices
+
+Configure SSH access between your devices. The destination needs Git and `muh-disk` on its noninteractive SSH PATH. Use an SSH host alias for the username, SSH key and port (Termux sshd commonly uses 8022). Verify the host key during your first interactive SSH connection. Both worktrees must be enrolled and use the same branch.
+
+```sh
+muh-disk peer tablet tablet:/absolute/path/to/tablet/worktree
+muh-disk sync
+muh-disk transfer
+muh-disk status
+```
+
+`sync` fetches, fast-forwards or merges, then publishes metadata to reachable peers. An offline peer waits until the next `sync` or `commit`. On conflict, inspect `git status` in the worktree, resolve with Git and run `muh-disk sync` again. On Android these commands run in Termux, locally or over SSH.
+
+`transfer` queues locally available blobs. The worker sends them in chunks and verifies SHA-256 and size before exposing the final file. Use `pause ID`, `resume ID`, `cancel ID` or `retry ID` with an ID from `status`. Resume continues the same attempt. Retry starts a fresh attempt. Cancelled partials and outstanding jobs remain available for manual handling.
+
+## Commit rules and storage
+
+- `setup --mime 'image/*,video/*'` selects external blobs. Other regular files are stored directly in Git. Type detection uses the filename extension, then the first bytes for unknown extensions. Native Git ignore rules apply to new files. New worktrees use branch `main`.
+- `--stage=true` retains a verified source copy under the Git directory. With `--stage=false`, keep the original available until delivery completes. Setup remembers the selected worktree and can update its rules.
+- `changes --sync` lists missing paths and reappearing deleted files after integrating peers. Use `commit --delete 'path'` to confirm removal and `commit --restore 'path'` to confirm restoration. Both flags can be repeated. A missing photo on a device that has only metadata stays tracked. Metadata removal leaves existing external payloads and transfer jobs under manual control.
+- Git stores pointers in `.muh-disk/blobs/`. Confirmed deletion records in `.muh-disk/deleted/` let a device with shallow history recognize a reappearing file. Use `muh-disk commit` for ordinary snapshots. A manual `git add -A` can stage external payloads or unconfirmed removals.
+- `--history full`, `none`, or e.g. `30d` controls how much remote history a fresh worktree fetches. `none` fetches the latest snapshot. Later syncs preserve local commits. Re-select `full` and sync with a full peer to deepen a shallow worktree.
+- Staged bytes, local baselines, jobs and partials live under the Git directory's `muh-disk/` subdirectory. Enrolled paths live in the user's configuration directory. Setup enables Git's `receive.denyCurrentBranch=updateInstead` on the enrolled worktree for checked-out branch updates.
 
 ## Build locally
 
@@ -23,9 +74,9 @@ Set `JAVA_HOME` and `ANDROID_HOME` to your JDK and SDK. The Gradle wrapper build
 
 ## Download builds
 
-Each successful **Build muh-disk** Actions run provides a `muh-disk-<run number>` artifact containing the APK, a Linux x86-64 tarball and `SHA256SUMS`. Extract the artifact and run `sha256sum -c SHA256SUMS`. The tarball preserves the CLI executable bit.
+Each successful **Build muh-disk** Actions run provides a `muh-disk-<run number>` artifact containing the APK, Linux x86-64 and Termux CLI tarballs, and `SHA256SUMS`. Extract the artifact and run `sha256sum -c SHA256SUMS`. The tarballs preserve the CLI executable bit.
 
-Branch and pull request builds produce debug APKs. Version tags on `master` publish a signed release APK, the Linux CLI, and checksums to [GitHub Releases](https://github.com/UberDever/muh-disk/releases).
+Branch and pull request builds produce debug APKs. Version tags on `master` publish a signed release APK, the Linux and Termux CLIs, and checksums to [GitHub Releases](https://github.com/UberDever/muh-disk/releases).
 
 ### Set up Android release signing once
 
@@ -52,12 +103,12 @@ keytool -exportcert -keystore "$keydir/release.p12" -alias muh-disk -file "$keyd
 
 ### Publish a version
 
-Set `versionName` in `android/app/build.gradle.kts` to the release version, increment `versionCode`, and push the changes to `master`. Once its checks pass, tag that commit. For the first signed release, `master` is prepared for `0.1.1`:
+Set `versionName` in `android/app/build.gradle.kts` to the release version, increment `versionCode`, and push the changes to `master`. Once its checks pass, tag that commit. For version `0.2.0`:
 
 ```bash
 git fetch origin master
-git tag -a v0.1.1 origin/master -m "muh-disk v0.1.1"
-git push origin refs/tags/v0.1.1
+git tag -a v0.2.0 origin/master -m "muh-disk v0.2.0"
+git push origin refs/tags/v0.2.0
 ```
 
 Actions checks that the tag is on the history of `master` and matches the APK version. It signs the APK, verifies the signing certificate against the registered fingerprint, and publishes the verified downloads.

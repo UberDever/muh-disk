@@ -14,8 +14,8 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.2.0"
     }
     signingConfigs.getByName("debug") {
         System.getenv("MUH_DISK_DEBUG_KEYSTORE")?.let { storeFile = file(it) }

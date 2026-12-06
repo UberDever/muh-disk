@@ -49,6 +49,7 @@ jobs:
       - name: Build and lint Android app
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          make termux
           cd android
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
@@ -85,19 +86,23 @@ jobs:
           mkdir -p dist
           cp build/muh-disk dist/muh-disk
           tar -C dist -czf dist/muh-disk-linux-amd64.tar.gz muh-disk
+          for abi in arm64 x86_64; do
+            tar -C "build/termux-$abi" -czf "dist/muh-disk-termux-$abi.tar.gz" muh-disk
+          done
           if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
             cp android/app/build/outputs/apk/debug/app-debug.apk dist/muh-disk.apk
           fi
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 dist/muh-disk.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs dist/muh-disk.apk
           cd dist
-          sha256sum muh-disk-linux-amd64.tar.gz muh-disk.apk > SHA256SUMS
+          sha256sum muh-disk-*.tar.gz muh-disk.apk > SHA256SUMS
       - id: bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: muh-disk-${{ github.run_number }}
           path: |
             dist/muh-disk-linux-amd64.tar.gz
+            dist/muh-disk-termux-*.tar.gz
             dist/muh-disk.apk
             dist/SHA256SUMS
           if-no-files-found: error
@@ -122,9 +127,15 @@ jobs:
           tar -xzf muh-disk-linux-amd64.tar.gz muh-disk
           ./muh-disk pointer ../docs/design.md
 
+  android-smoke:
+    needs: build
+    uses: ./.github/workflows/android-smoke.yml
+    with:
+      artifact: muh-disk-${{ github.run_number }}
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, android-smoke]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -144,5 +155,6 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "muh-disk $GITHUB_REF_NAME" --generate-notes \
-              muh-disk.apk muh-disk-linux-amd64.tar.gz SHA256SUMS
+              --notes "On Linux, extract the Linux CLI. On Android, install the APK and the Termux CLI for your CPU. See the [installation and first sync instructions](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#install-on-android)." \
+              muh-disk.apk muh-disk-*.tar.gz SHA256SUMS
           fi
