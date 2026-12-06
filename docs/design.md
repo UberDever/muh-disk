@@ -69,10 +69,10 @@ Flow
 Brief: User resolves conflits on repo sync
 
 - 1: User sees a conflict reason
-- User can enter git commands verbatim via some API/UI
 - If filesystem is to blame:
     + User removes/moves files locally
-- User entrers commands to formally resolve conflicts
+- User resolves conflicts via raw `git` on the device
+- User selects "conflicts are resolved"
 - System tries SyncRepo, if failed goto 1:
 
 ## UC5 SyncRepo
