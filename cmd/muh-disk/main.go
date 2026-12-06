@@ -22,6 +22,7 @@ const usage = `muh-disk manages a Git worktree and sends external blobs to its p
   muh-disk setup [--device NAME] [--mime RULES] [--stage=true|false]
                  [--history full|none|Nd] [--git-dir DIR] DIRECTORY
   muh-disk whoami                      Show local IPs and how to add this device as a peer
+  muh-disk repo --help                 Create, list, show, update or delete local enrollments
   muh-disk repos                       List enrolled worktrees
   muh-disk daemon [--interval 15s]     Run the delivery worker in the foreground
   muh-disk pointer FILE                Inspect a file's SHA-256 and size
@@ -37,6 +38,20 @@ Within an enrolled worktree, or with muh-disk --repo DIRECTORY:
   work                   Process the pending deliveries once
   pause|resume|cancel|retry ID
                          Control an individual delivery
+`
+
+const repoUsage = `Manage repositories on this device. Put options before DIRECTORY.
+
+  muh-disk repo create [options] DIRECTORY   Create or enroll a worktree
+  muh-disk repo list [--porcelain]           List remembered paths
+  muh-disk repo show DIRECTORY               Show settings, peers and status
+  muh-disk repo update [options] DIRECTORY   Change the settings you supply
+  muh-disk repo delete DIRECTORY             Forget this path on this device
+
+Example: muh-disk repo update --device laptop --stage=false ~/disk
+Run muh-disk repo create --help for setup options. Delete removes the entry
+from the local list and future daemon sweeps. Files, Git history, settings
+and peer configuration stay on disk. Use create to enroll the folder again.
 `
 
 const setupUsage = `Usage: muh-disk setup [options] DIRECTORY
@@ -126,18 +141,38 @@ func run(args []string, w io.Writer) error {
 		return e
 	}
 	args = global.Args()
-	if len(args) == 2 && args[0] == "help" && args[1] == "setup" {
-		args = []string{"setup", "--help"}
+	if len(args) == 2 && args[0] == "help" && (args[1] == "setup" || args[1] == "repo" || args[1] == "repos") {
+		args = []string{args[1], "--help"}
 	}
 	if len(args) == 0 || args[0] == "help" {
 		fmt.Fprint(w, usage)
 		return nil
 	}
 	name, args := args[0], args[1:]
+	if name == "repo" || name == "repos" {
+		if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+			fmt.Fprint(w, repoUsage)
+			return nil
+		}
+		if name == "repos" && (len(args) == 0 || strings.HasPrefix(args[0], "-")) {
+			name = "list"
+		} else if len(args) == 0 {
+			fmt.Fprint(w, repoUsage)
+			return nil
+		} else {
+			name, args = args[0], args[1:]
+			switch name {
+			case "create", "list", "show", "update", "delete":
+			default:
+				return fmt.Errorf("unknown repo command %q; run muh-disk repo --help", name)
+			}
+		}
+		name = "repo " + name
+	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(w)
 	switch name {
-	case "setup":
+	case "setup", "repo create", "repo update":
 		opt := disk.Defaults()
 		device := fs.String("device", opt.Device, "local device identity")
 		history := fs.String("history", opt.History, "initial fetch history: full, none (latest snapshot), or a duration such as 30d")
@@ -145,7 +180,11 @@ func run(args []string, w io.Writer) error {
 		stage := fs.Bool("stage", opt.Stage, "keep a source copy for delivery; use --stage=false to rely on the original file")
 		gitdir := fs.String("git-dir", "", "separate Git directory for a new worktree")
 		fs.Usage = func() {
-			fmt.Fprint(w, setupUsage)
+			if name == "setup" {
+				fmt.Fprint(w, setupUsage)
+			} else {
+				fmt.Fprint(w, repoUsage)
+			}
 			fs.PrintDefaults()
 		}
 		if e := fs.Parse(setupArgs(fs, args)); e != nil {
@@ -155,30 +194,30 @@ func run(args []string, w io.Writer) error {
 			return e
 		}
 		if fs.NArg() != 1 {
-			return errors.New("setup requires one worktree DIRECTORY; run muh-disk setup --help")
+			return fmt.Errorf("%s requires one worktree DIRECTORY; run muh-disk %s --help", name, name)
 		}
-		if existing, e := disk.Open(fs.Arg(0)); e == nil {
-			opt = existing.Options
-		} else {
-			opt = disk.Defaults()
-		}
-		fs.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "device":
-				opt.Device = *device
-			case "history":
-				opt.History = *history
-			case "mime":
-				opt.MIME = *mime
-			case "stage":
-				opt.Stage = *stage
-			case "git-dir":
-				opt.GitDir = *gitdir
-			}
+		r, e := disk.ConfigureRepo(fs.Arg(0), strings.TrimPrefix(name, "repo "), func(opt *disk.Options) {
+			fs.Visit(func(f *flag.Flag) {
+				switch f.Name {
+				case "device":
+					opt.Device = *device
+				case "history":
+					opt.History = *history
+				case "mime":
+					opt.MIME = *mime
+				case "stage":
+					opt.Stage = *stage
+				case "git-dir":
+					opt.GitDir = *gitdir
+				}
+			})
 		})
-		r, e := disk.Setup(fs.Arg(0), opt)
 		if e == nil {
-			fmt.Fprintln(w, "Enrolled", r.Root)
+			if name == "repo update" {
+				fmt.Fprintln(w, "Updated", r.Root)
+			} else {
+				fmt.Fprintln(w, "Enrolled", r.Root)
+			}
 		}
 		return e
 	case "whoami":
@@ -195,13 +234,41 @@ func run(args []string, w io.Writer) error {
 			return errors.New("usage: muh-disk [--repo DIRECTORY] whoami")
 		}
 		return disk.Whoami(w, *dir, global.NFlag() != 0)
-	case "repos":
+	case "repo show", "repo delete":
+		fs.Usage = func() { fmt.Fprint(w, repoUsage) }
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: muh-disk %s DIRECTORY", name)
+		}
+		r, err := disk.ConfigureRepo(fs.Arg(0), strings.TrimPrefix(name, "repo "), nil)
+		if err != nil {
+			return err
+		}
+		if name == "repo delete" {
+			fmt.Fprintln(w, "Forgot", fs.Arg(0))
+			return nil
+		}
+		info, err := r.Status()
+		if err == nil {
+			fmt.Fprintln(w, info)
+		}
+		return err
+	case "repo list":
+		fs.Usage = func() { fmt.Fprint(w, repoUsage) }
 		porcelain := fs.Bool("porcelain", false, "machine-readable list")
 		if e := fs.Parse(args); e != nil {
+			if errors.Is(e, flag.ErrHelp) {
+				return nil
+			}
 			return e
 		}
 		if fs.NArg() != 0 {
-			return errors.New("usage: muh-disk repos [--porcelain]")
+			return errors.New("usage: muh-disk repo list [--porcelain]")
 		}
 		repos, e := disk.Repos()
 		for _, p := range repos {

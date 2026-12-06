@@ -139,6 +139,10 @@ func Defaults() Options {
 	return Options{Device: host, History: "full", MIME: "image/*,video/*,audio/*,application/octet-stream", Stage: true}
 }
 func Setup(path string, o Options) (*Repo, error) {
+	return ConfigureRepo(path, "setup", func(settings *Options) { *settings = o })
+}
+
+func setupWorktree(path string, o Options) (*Repo, error) {
 	if strings.TrimSpace(o.Device) == "" || strings.ContainsAny(o.Device, "\r\n\x00") {
 		return nil, errors.New("enter a device name")
 	}
@@ -234,9 +238,6 @@ func Setup(path string, o Options) (*Repo, error) {
 		}
 	}
 	if err = r.saveConfig(); err != nil {
-		return nil, err
-	}
-	if err = remember(abs); err != nil {
 		return nil, err
 	}
 	return r, nil

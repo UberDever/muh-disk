@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putString("selected", path).apply()
         }
         fun request(args: List<String>, purpose: String, local: Boolean = false): String? {
-            if (purpose in setOf("sync", "setup", "peer", "work", "commit")) reviewId = null
+            if (purpose in setOf("sync", "create", "update", "delete", "peer", "work", "commit")) reviewId = null
             return if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
                 granted = false
                 message("Grant Termux command access first.")
@@ -72,11 +72,10 @@ class MainActivity : ComponentActivity() {
         }
         val grant = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             granted = it
-            if (it) request(listOf("repos", "--porcelain"), "repos")
-            else message("Enable Run commands in Termux in Android app permissions.")
+            if (!it) message("Enable Run commands in Termux in Android app permissions.")
         }
-        LaunchedEffect(Unit) {
-            if (granted && !prefs.contains("repos")) request(listOf("repos", "--porcelain"), "repos")
+        LaunchedEffect(granted, state["repos:mutation"]) {
+            if (granted && (!prefs.contains("repos") || state["repos:mutation"] != null)) request(listOf("repos", "--porcelain"), "repos")
         }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
@@ -129,22 +128,37 @@ class MainActivity : ComponentActivity() {
                         var stage by rememberSaveable { mutableStateOf("") }
                         var git by rememberSaveable { mutableStateOf("") }
                         Text("Repository settings", style = MaterialTheme.typography.titleMedium)
-                        Action("Show current settings", valid) { request(listOf("status"), "status", true) }
+                        Action("Show repository", valid) { request(listOf("repo", "show", repo), "show") }
                         Text("Leave fields blank to use defaults or preserve current settings.")
                         Field("Device name", device) { device = it }
                         Field("MIME patterns, comma-separated", mime) { mime = it }
                         Field("History (full, none, or e.g. 30d)", history) { history = it }
                         Field("Stage files (true or false)", stage) { stage = it }
                         Field("Separate Git directory", git) { git = it }
-                        Action("Save repository", valid && stage in listOf("", "true", "false")) {
-                            val args = mutableListOf("setup")
+                        fun save(action: String) {
+                            val args = mutableListOf("repo", action)
                             for ((flag, value) in listOf("--device" to device, "--mime" to mime,
                                 "--history" to history, "--git-dir" to git)) {
                                 if (value.isNotEmpty()) args.addAll(listOf(flag, value))
                             }
                             if (stage.isNotEmpty()) args.add("--stage=$stage")
-                            request(args + repo, "setup")
+                            request(args + repo, action)
                         }
+                        val canSave = valid && stage in listOf("", "true", "false")
+                        Action("Create repository", canSave) { save("create") }
+                        Action("Update repository", canSave) { save("update") }
+                        var confirmDelete by rememberSaveable { mutableStateOf(false) }
+                        Action("Forget repository", valid) { confirmDelete = true }
+                        if (confirmDelete) AlertDialog(
+                            onDismissRequest = { confirmDelete = false },
+                            title = { Text("Forget this repository?") },
+                            text = { Text("Remove $repo from this device’s list and future worker runs. Your files and Git history stay on disk.") },
+                            confirmButton = { TextButton(onClick = {
+                                confirmDelete = false
+                                request(listOf("repo", "delete", repo), "delete")
+                            }) { Text("Forget") } },
+                            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+                        )
                         var peer by rememberSaveable { mutableStateOf("") }
                         var target by rememberSaveable { mutableStateOf("") }
                         Field("Peer name", peer) { peer = it }

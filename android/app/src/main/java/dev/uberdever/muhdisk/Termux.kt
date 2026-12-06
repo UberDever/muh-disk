@@ -63,6 +63,9 @@ class CommandResult : BroadcastReceiver() {
             truncatedOutput(bundle?.getString("stderr_original_length"), stderr)
         val invalid = ok && machine && !truncated && runCatching { records(out, purpose) }.isFailure
         val edit = prefs.edit()
+        if (ok && purpose in setOf("create", "update", "delete")) {
+            edit.putString("repos:mutation", id)
+        }
         if (ok && machine && !truncated && !invalid) {
             edit.putString(purpose, out)
             edit.putString("$purpose:result", id)

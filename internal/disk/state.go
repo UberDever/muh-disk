@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -104,27 +105,76 @@ func Repos() ([]string, error) {
 	}
 	return decode(raw)
 }
-func remember(path string) error {
+
+// Repo management holds registry.lock from the membership check through the
+// final write so a concurrent update cannot re-enroll a deleted entry.
+func ConfigureRepo(path, action string, apply func(*Options)) (*Repo, error) {
+	switch action {
+	case "setup", "create", "update", "show", "delete":
+	default:
+		return nil, fmt.Errorf("unknown repository action %q", action)
+	}
 	dir, err := registry()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	done, err := lock(dir, "registry.lock", true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer done()
-	repos, err := Repos()
+	paths, err := Repos()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, r := range repos {
-		if r == path {
-			return nil
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	idx := slices.Index(paths, abs)
+	if idx < 0 {
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+			idx = slices.Index(paths, abs)
 		}
 	}
-	return atomicFile(filepath.Join(dir, "repos"), encode(append(repos, path)...))
+	file := filepath.Join(dir, "repos")
+	if action == "create" && idx >= 0 {
+		return nil, fmt.Errorf("already enrolled: %s", abs)
+	}
+	if action != "create" && action != "setup" && idx < 0 {
+		return nil, fmt.Errorf("not enrolled: %s", abs)
+	}
+	if action == "delete" {
+		return nil, atomicFile(file, encode(slices.Delete(paths, idx, idx+1)...))
+	}
+	existing, openErr := Open(abs)
+	if action == "show" || action == "update" {
+		if openErr != nil {
+			return nil, openErr
+		}
+		if existing.Root != abs {
+			return nil, fmt.Errorf("worktree root changed: %s", abs)
+		}
+		if action == "show" {
+			return existing, nil
+		}
+	}
+	opts := Defaults()
+	if openErr == nil {
+		opts = existing.Options
+	}
+	apply(&opts)
+	r, err := setupWorktree(abs, opts)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(paths, r.Root) {
+		err = atomicFile(file, encode(append(paths, r.Root)...))
+	}
+	return r, err
 }
+
 func safePath(p string) bool {
 	if p == "" || p == "." || !filepath.IsLocal(p) || filepath.Clean(p) != p {
 		return false

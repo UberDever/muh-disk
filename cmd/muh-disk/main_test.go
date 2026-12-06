@@ -68,3 +68,50 @@ func TestSetupStageAndDirectory(t *testing.T) {
 		t.Fatalf("setup with an explicit false directory: repo=%+v err=%v", repo, err)
 	}
 }
+
+func TestRepoCRUD(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	path := filepath.Join(base, "data")
+	call := func(ok bool, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		err := run(append([]string{"repo"}, args...), &out)
+		if (err == nil) != ok {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out.String()
+	}
+	call(false, "update", path)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("update created a worktree")
+	}
+	call(true, "create", "--device", "old", path)
+	call(false, "create", path)
+	call(true, "update", "--stage=false", path)
+	info := call(true, "show", path)
+	if !strings.Contains(info, "Device old") || !strings.Contains(info, "Stage copies false") {
+		t.Fatal(info)
+	}
+	if !strings.Contains(call(true, "list"), path) {
+		t.Fatal("missing repo")
+	}
+	call(true, "delete", path)
+	if got := call(true, "list"); got != "" {
+		t.Fatal(got)
+	}
+	call(false, "show", path)
+	call(false, "update", path)
+	if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	call(true, "create", path)
+	if got := call(true, "show", path); !strings.Contains(got, "Stage copies false") {
+		t.Fatal(got)
+	}
+	if err := os.Rename(path, path+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	call(false, "update", path)
+	call(true, "delete", path)
+}

@@ -22,6 +22,18 @@ muh-disk work
 
 After `commit`, the tablet has the note and the photo pointer. After `work`, it has the verified photo. Run `muh-disk daemon` under your user account for ongoing delivery. It is a foreground process suitable for a service supervisor or SysV init script. Other processes can commit, sync, and control jobs while it runs.
 
+## Manage local repositories
+
+```sh
+muh-disk repo create --device laptop ~/disk
+muh-disk repo list
+muh-disk repo show ~/disk
+muh-disk repo update --stage=false ~/disk
+muh-disk repo delete ~/disk
+```
+
+On Android, open **Repositories**. Enter a folder or select a remembered path, then choose **Create repository**, **Show repository**, **Update repository**, or **Forget repository**. Forget removes the path from this device’s list and future daemon sweeps. The files, Git history, settings and peer configuration stay on disk. Create enrolls the folder again.
+
 ## Install on Android
 
 1. Install the signed `muh-disk.apk` and Termux. In Termux run `pkg install git openssh`.
