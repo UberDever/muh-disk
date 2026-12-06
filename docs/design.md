@@ -10,7 +10,7 @@ and payload is transfered asynchronously
 
 ## UC0 Login
 
-Brief: user logins in the app
+Brief: User logins in the app
 
 Flow
 
@@ -19,7 +19,7 @@ and file transfer could be protected via tls too
 
 ## UC1 SetupRepo
 
-Brief: Setup repository on the device
+Brief: User setups repository on the device
 
 Flow
 
@@ -40,12 +40,11 @@ Brief: User commits changes in the repo
 Flow
 
 - User selects "commit repo"
-- System resolves peers and fetches changes
-- System tries to integrate changes
+- goto SyncRepo
 - On failure:
     + goto: ResolveConflits
 - System publishes up-to-date metadata
-- System schedules transfers
+- System goto: TransferFiles
 
 
 ## UC3 InspectControlDisk
@@ -57,18 +56,41 @@ Flow
 - User sees a list of repos
 - User edits a repo, goto SetupRepo
 - User sees a list of transfers: completed, pending, in-flight
-- User controls transfers: cancel, retry, pause; file change is only local
-- User sees "integrate changes" for a repo
+- User controls transfers: cancel, retry, pause; goto: TransferFiles
+- User sees "integrate changes" for a repo, goto SyncRepo
 - On failure:
     + goto: ResolveConflicts
 
 ## UC4 ResolveConflicts
 
-Brief: Resolve a conflits on repo sync
+Brief: User resolves conflits on repo sync
 
 - 1: User sees a conflict reason
 - User can enter git commands verbatim via some API/UI
 - If filesystem is to blame:
     + User removes/moves files locally
 - User entrers commands to formally resolve conflicts
-- System tries integration with fetch, if failed goto 1:
+- System tries SyncRepo, if failed goto 1:
+
+## UC5 SyncRepo
+
+Brief: System syncs the repository
+
+- System resolves peers
+- System fetches git changes
+- System tries to fast-forward
+- If more changes pending:
+    - System tries merge
+    - On conflicts goto: ResolveConflicts, mark sync as conflict
+
+## UC6 TransferFiles
+
+Brief: System asynchronously transfers files TO the destination
+
+- System transfers a file
+- On app shutdown: transfer and its remembered
+- On resume: destination is validated, transfer is proceeded
+- On cancel: no destination is cleaned up
+- On retry: system puts new file at the destination, no prev cleanup
+- On file present: skip
+
