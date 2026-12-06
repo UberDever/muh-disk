@@ -127,3 +127,4 @@ Brief: System asynchronously transfers files TO the destination
 - Golang standard lib
 - Jetpack Compose, gomobile bind
 - GPL 3.0
+- UI on android, CLI with demon (sysvinit friendly) on Linux
