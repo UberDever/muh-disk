@@ -31,7 +31,7 @@ After `commit`, the tablet has the note and the photo pointer. After `work`, it 
 
 ## Sync two devices
 
-Configure SSH access between your devices. The destination needs Git and `muh-disk` on its noninteractive SSH PATH. Use an SSH host alias for the username, SSH key and port (Termux sshd commonly uses 8022). Verify the host key during your first interactive SSH connection. Both worktrees must be enrolled and use the same branch.
+Run `muh-disk whoami` on each device. On Android, open **Repositories → Who am I? · IP and peer command** with the matching Termux helper installed. Choose an IP reachable from the other device (usually Wi-Fi). Copy the displayed peer command into the other worktree. On Termux, run `sshd` to accept incoming SSH connections. The suggested SSH configuration uses Termux’s default port 8022. Configure SSH access between your devices. The destination needs Git and `muh-disk` on its noninteractive SSH PATH. Use an SSH host alias for the username, SSH key and port (Termux sshd commonly uses 8022). Verify the host key during your first interactive SSH connection. Both worktrees must be enrolled and use the same branch.
 
 ```sh
 muh-disk peer tablet tablet:/absolute/path/to/tablet/worktree

@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
             Field("Repository path in Termux", repo, ::select)
             when (tab) {
                 "Repositories" -> {
+                    Action("Who am I? · IP and peer command") { request(listOf("whoami"), "whoami", valid) }
                     Action("Choose shared folder") { folder.launch(null) }
                     Action("List remembered repositories") { request(listOf("repos", "--porcelain"), "repos") }
                     runCatching { records(state["repos"] as? String ?: "", "repos") }.getOrDefault(emptyList()).forEach { (_, path) ->

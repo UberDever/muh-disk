@@ -21,6 +21,7 @@ const usage = `muh-disk manages a Git worktree and sends external blobs to its p
 
   muh-disk setup [--device NAME] [--mime RULES] [--stage=true|false]
                  [--history full|none|Nd] [--git-dir DIR] DIRECTORY
+  muh-disk whoami                      Show local IPs and how to add this device as a peer
   muh-disk repos                       List enrolled worktrees
   muh-disk daemon [--interval 15s]     Run the delivery worker in the foreground
   muh-disk pointer FILE                Inspect a file's SHA-256 and size
@@ -54,6 +55,7 @@ Examples:
 Use --git-dir only to choose a separate Git directory for a new worktree.
 Use a path outside DIRECTORY. Omit it to keep Git metadata in DIRECTORY/.git.
 
+Run muh-disk whoami to see local IPs and the peer command for this device.
 To sync devices, enroll each worktree on the same Git branch. From each
 worktree, run muh-disk peer NAME TARGET for the other device. TARGET is an
 absolute local path or SSH host:/absolute/worktree. For SSH, the remote
@@ -179,6 +181,20 @@ func run(args []string, w io.Writer) error {
 			fmt.Fprintln(w, "Enrolled", r.Root)
 		}
 		return e
+	case "whoami":
+		fs.Usage = func() {
+			fmt.Fprintln(w, "Usage: muh-disk [--repo DIRECTORY] whoami\nShow local IP addresses and the SSH peer command to run on another device.\nOutside a worktree, list all enrolled folders. Use an IP reachable from the other device.")
+		}
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("usage: muh-disk [--repo DIRECTORY] whoami")
+		}
+		return disk.Whoami(w, *dir, global.NFlag() != 0)
 	case "repos":
 		porcelain := fs.Bool("porcelain", false, "machine-readable list")
 		if e := fs.Parse(args); e != nil {
