@@ -55,40 +55,85 @@ func (r *Repo) readJob(id string) (delivery, error) {
 	return delivery{Payload{f[2], f[3], size}, id, f[0], f[1], f[5], f[6], f[8], offset}, nil
 }
 func (r *Repo) Queue(ps []Payload) error {
+	return r.queue(ps, false)
+}
+
+func (r *Repo) queue(ps []Payload, verify bool) error {
 	done, e := lock(r.State, "jobs.lock", true)
 	if e != nil {
 		return e
 	}
 	defer done()
 	for _, p := range ps {
-		sourceChecked := false
+		state, problem := "unchecked", ""
 		for _, peer := range r.peerNames() {
 			target := r.Peers[peer]
 			id := deliveryID(peer, target, p.Path, p.Hash)
-			if _, e = os.Stat(r.jobPath(id)); e == nil {
-				continue
-			} else if !errors.Is(e, os.ErrNotExist) {
-				return e
+			marker := filepath.Join(r.State, "desired", deliveryID(peer, target, p.Path))
+			last, err := os.ReadFile(marker)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
 			}
-			if !sourceChecked {
-				source, err := r.source(p)
-				if errors.Is(err, os.ErrNotExist) || errors.Is(err, errSourceMismatch) {
+			j, err := r.readJob(id)
+			switch {
+			case err == nil:
+				if j.state == "complete" && (verify || string(last) != p.Hash) {
+					j.state = "pending"
+					j.offset = 0
+					j.problem = ""
+					j.attempt = token()
+					if err = r.saveJob(j); err != nil {
+						return err
+					}
+				}
+			case errors.Is(err, os.ErrNotExist):
+				if state == "unchecked" {
+					state, problem, err = r.initialDeliveryState(p)
+					if err != nil {
+						return err
+					}
+				}
+				if state == "" {
 					break
 				}
-				if err != nil {
+				j = delivery{Payload: p, id: id, peer: peer, target: target, attempt: token(), state: state, problem: problem}
+				if err = r.saveJob(j); err != nil {
 					return err
 				}
-				source.Close()
-				sourceChecked = true
+			default:
+				return err
 			}
-			j := delivery{Payload: p, id: id, peer: peer, target: target, attempt: token(), state: "pending"}
-			if e = r.saveJob(j); e != nil {
-				return e
+			if string(last) != p.Hash {
+				if err = atomicFile(marker, []byte(p.Hash)); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	return nil
 }
+
+// A committed or previously verified local source remains the initiator's
+// responsibility when it disappears. A remote-only pointer has no local job.
+func (r *Repo) initialDeliveryState(p Payload) (state, problem string, err error) {
+	source, sourceErr := r.source(p)
+	if sourceErr == nil {
+		source.Close()
+		return "pending", "", nil
+	}
+	baseline, err := r.baseline(p.Path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
+	}
+	if baseline == p {
+		return "waiting", sourceErr.Error(), nil
+	}
+	if errors.Is(sourceErr, os.ErrNotExist) || errors.Is(sourceErr, errSourceMismatch) {
+		return "", "", nil
+	}
+	return "", "", sourceErr
+}
+
 func (r *Repo) jobIDs() ([]string, error) {
 	es, e := os.ReadDir(filepath.Join(r.State, "jobs"))
 	if errors.Is(e, os.ErrNotExist) {

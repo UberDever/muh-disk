@@ -176,3 +176,64 @@ func TestMetadataAloneDoesNotQueueAndChangedOriginalWaits(t *testing.T) {
 		t.Fatal(current, e)
 	}
 }
+
+func TestDeliveryRestoresPreviouslyDeliveredHash(t *testing.T) {
+	a, b, j, original := transferPair(t)
+	if err := a.Work(); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"new bytes", original} {
+		put(t, a.Root, j.Path, content)
+		if _, err := a.Commit(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Work(); err != nil {
+			t.Fatal(err)
+		}
+		if got := get(t, b.Root, j.Path); got != content {
+			t.Fatal("destination missed transition")
+		}
+	}
+	if err := a.Transfer(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := a.readJob(j.id)
+	if err != nil || current.state != "pending" {
+		t.Fatal(current.state, err)
+	}
+	if err := a.Control("cancel", j.id); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Transfer(); err != nil {
+		t.Fatal(err)
+	}
+	current, err = a.readJob(j.id)
+	if err != nil || current.state != "cancelled" {
+		t.Fatal(current.state, err)
+	}
+}
+
+func TestNewPeerWithUnavailableCommittedSource(t *testing.T) {
+	a, _, j, _ := transferPair(t)
+	if err := os.Remove(filepath.Join(a.State, "stage", j.Hash)); err != nil {
+		t.Fatal(err)
+	}
+	for _, peer := range []string{"changed", "missing"} {
+		if peer == "changed" {
+			put(t, a.Root, j.Path, "altered")
+		} else if err := os.Remove(filepath.Join(a.Root, j.Path)); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), peer)
+		if err := a.Peer(peer, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Transfer(); err != nil {
+			t.Fatal(err)
+		}
+		waiting, err := a.readJob(deliveryID(peer, target, j.Path, j.Hash))
+		if err != nil || waiting.state != "waiting" || waiting.problem == "" {
+			t.Fatal(waiting, err)
+		}
+	}
+}
