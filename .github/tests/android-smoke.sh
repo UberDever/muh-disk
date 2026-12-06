@@ -35,7 +35,6 @@ adb shell wm density 240
 phase="APK installation and permissions"
 adb install -g dist/termux.apk
 adb install dist/muh-disk.apk
-adb shell pm grant dev.uberdever.muhdisk com.termux.permission.RUN_COMMAND
 phase="Termux bootstrap"
 adb shell am start -W -n com.termux/.app.TermuxActivity
 prefix=/data/data/com.termux/files/usr
@@ -47,10 +46,23 @@ adb shell -T "run-as com.termux sh -c 'mkdir -p $home/.termux && echo allow-exte
 adb shell am force-stop com.termux
 adb shell am start -W -n com.termux/.app.TermuxActivity
 
-phase="initial Termux callback"
-# Start with an empty registry so the automatic refresh cannot satisfy the tap assertion.
+phase="Android command permission and settings fallback"
 adb shell am start -W -n dev.uberdever.muhdisk/.MainActivity
-python3 .github/tests/android-ui.py wait 'Repository list refreshed.'
+ui() { python3 .github/tests/android-ui.py "$@"; }
+controller=$(adb shell cmd package resolve-activity --brief -a android.content.pm.action.REQUEST_PERMISSIONS | tail -1 | cut -d/ -f1 | tr -d '\r')
+ui tap 'Grant Termux command access'
+ui tap ':id/permission_deny_button' "$controller"
+ui wait 'Open muh-disk settings'
+ui tap 'Cancel'
+ui tap 'Grant Termux command access'
+ui tap ':id/permission_allow_button' "$controller"
+ui wait 'Termux command access allowed.'
+ui tap 'Grant shared folder access'
+ui wait 'Open Termux settings'
+ui tap 'Cancel'
+phase="initial Termux callback"
+ui tap 'List remembered repositories'
+ui wait 'Repository list refreshed.'
 
 phase="Termux Git installation and CLI transfer"
 termux_env="run-as com.termux /system/bin/env HOME=$home PREFIX=$prefix TMPDIR=$prefix/tmp PATH=$prefix/bin:/system/bin LD_PRELOAD=$prefix/lib/libtermux-exec.so"
@@ -89,7 +101,6 @@ cd "$HOME/phone"
 echo 'committed from Android' > ui-note.txt
 echo 'sent from Android' > ui-shot.png
 TERMUX
-ui() { python3 .github/tests/android-ui.py "$1" "$2"; }
 ui tap "$expected"
 ui tap Disk
 ui tap 'Prepare commit and review changes'

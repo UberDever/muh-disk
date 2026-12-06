@@ -11,7 +11,7 @@ def adb(*args):
     return subprocess.check_output(["adb", *args], timeout=10)
 
 
-def main(action, label):
+def main(action, label, package="dev.uberdever.muhdisk"):
     deadline = time.monotonic() + 60
     visible = []
     while time.monotonic() < deadline:
@@ -26,7 +26,9 @@ def main(action, label):
             text = node.get("text")
             if text:
                 visible.append(text)
-            if text == label and node.get("package") == "dev.uberdever.muhdisk":
+            matches = (node.get("resource-id", "").endswith(label)
+                       if label.startswith(":id/") else text == label)
+            if matches and node.get("package") == package:
                 if action == "tap":
                     left, top, right, bottom = map(int, re.findall(r"\d+", node.attrib["bounds"]))
                     adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))

@@ -1,5 +1,6 @@
 package dev.uberdever.muhdisk
 
+import android.content.ActivityNotFoundException
 import android.content.SharedPreferences
 import android.content.Intent
 import android.net.Uri
@@ -7,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -40,6 +42,21 @@ private fun Action(label: String, enabled: Boolean = true, run: () -> Unit) {
 }
 
 class MainActivity : ComponentActivity() {
+    private var termuxLauncher by mutableStateOf<Intent?>(null)
+    private var supportsCommands by mutableStateOf(false)
+    private var granted by mutableStateOf(false)
+
+    override fun onResume() {
+        super.onResume()
+        termuxLauncher = packageManager.getLaunchIntentForPackage("com.termux")
+        supportsCommands = try {
+            packageManager.getPermissionInfo(permission, 0).packageName == "com.termux"
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+        granted = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { MaterialTheme { Dashboard() } }
@@ -57,7 +74,6 @@ class MainActivity : ComponentActivity() {
         val state = remember(revision) { prefs.all }
         var tab by rememberSaveable { mutableStateOf("Repositories") }
         var repo by rememberSaveable { mutableStateOf(prefs.getString("selected", "").orEmpty()) }
-        var granted by remember { mutableStateOf(checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) }
         fun message(text: String) { prefs.edit().putString("message", text).apply() }
         var reviewId by rememberSaveable(repo) { mutableStateOf<String?>(null) }
         var selectedRows by rememberSaveable(repo, reviewId) { mutableStateOf(intArrayOf()) }
@@ -75,9 +91,29 @@ class MainActivity : ComponentActivity() {
                 execute(if (local) listOf("--repo", repo) + args else args, purpose, repo)
             }
         }
+        var permissionSettings by rememberSaveable { mutableStateOf<String?>(null) }
+        permissionSettings?.let { target ->
+            val command = target == packageName
+            AlertDialog(
+                onDismissRequest = { permissionSettings = null },
+                title = { Text(if (command) "Allow Termux commands" else "Share a folder with Termux") },
+                text = { Text(if (command)
+                    "In muh-disk app info, open Permissions → Additional permissions → Run commands in Termux environment and choose Allow. Then return here."
+                    else "In Termux app info, open Permissions and select the storage or files permission. On GrapheneOS you can enable Storage Scopes and add your repository folder. Then return here.") },
+                confirmButton = { TextButton(onClick = {
+                    permissionSettings = null
+                    try {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", target, null)))
+                    } catch (_: ActivityNotFoundException) {
+                        message("Open Android Settings → Apps → " + (if (command) "muh-disk" else "Termux") + " → Permissions.")
+                    }
+                }) { Text(if (command) "Open muh-disk settings" else "Open Termux settings") } },
+                dismissButton = { TextButton(onClick = { permissionSettings = null }) { Text("Cancel") } }
+            )
+        }
         val grant = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             granted = it
-            if (!it) message("Enable Run commands in Termux in Android app permissions.")
+            if (!it) permissionSettings = packageName
         }
         LaunchedEffect(granted, state["repos:mutation"], state["helperVersion"]) {
             if (granted && state["helperVersion"] == "0.2.7" && (!prefs.contains("repos") || state["repos:mutation"] != null)) request(listOf("repo", "list", "--porcelain"), "repos")
@@ -132,15 +168,25 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("muh-disk", style = MaterialTheme.typography.headlineMedium)
-            val termuxLauncher = remember { packageManager.getLaunchIntentForPackage("com.termux") }
-            if (termuxLauncher != null) Action("Open Termux") { startActivity(termuxLauncher) }
-            else Action("Get Termux") {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")))
+            val result = state["message"] as? String
+            if (!result.isNullOrEmpty()) {
+                SelectionContainer { Text(result, Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) }
             }
-            if (!granted) Action("Grant Termux command access") { grant.launch(permission) }
-            if (state["helperVersion"] != "0.2.7") {
+            val launcher = termuxLauncher
+            if (launcher == null || !supportsCommands) {
+                Text(if (launcher == null) "Install Termux in the same Android profile as muh-disk. Open it once, then return here."
+                    else "This Termux installation does not provide command access. Use a Termux build with RUN_COMMAND support.")
+                Action("Get Termux") {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")))
+                }
+            } else {
+                Action("Open Termux") { startActivity(launcher) }
+                if (granted) Text("Termux command access allowed.")
+                else Action("Grant Termux command access") { grant.launch(permission) }
+            }
+            if (launcher != null && supportsCommands && state["helperVersion"] != "0.2.7") {
                 Text("Open Termux once to finish its setup. To allow apps with Termux command permission to run commands, select its .termux/termux.properties file below.")
-                Action("Enable Termux commands", termuxLauncher != null) { settings.launch(termuxSettingsPicker()) }
+                Action("Enable Termux commands") { settings.launch(termuxSettingsPicker()) }
                 Action("Install Termux tools", granted && download == null) {
                     scope.launch {
                         try {
@@ -154,14 +200,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (tab == "Repositories") Action("Grant shared folder access", granted) {
-                execute(emptyList(), "storage", executable = "termux-setup-storage")
+            if (tab == "Repositories" && launcher != null) Action("Grant shared folder access") {
+                permissionSettings = "com.termux"
             }
             Row(Modifier.horizontalScroll(rememberScrollState())) { listOf("Repositories", "Peers", "Disk", "Jobs").forEach { TextButton(onClick = { tab = it }) { Text(it) } } }
-            val result = state["message"] as? String
-            if (!result.isNullOrEmpty()) {
-                SelectionContainer { Text(result, Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) }
-            }
             Text(tab, style = MaterialTheme.typography.titleLarge)
             Field("Repository path in Termux", repo, ::select)
             when (tab) {

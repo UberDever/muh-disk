@@ -36,9 +36,9 @@ On Android, open **Repositories**. Enter a folder or select a remembered path, t
 
 ## Install on Android
 
-1. Install the APK and Termux. Open Termux once to initialize it, then return to muh-disk.
-2. Tap **Grant Termux command access**. If external commands are disabled, tap **Enable Termux commands** and select **Termux → .termux → termux.properties** in the Android file picker. This enables external commands for apps you grant Termux command permission.
-3. Tap **Install Termux tools**. The app installs its bundled helper for your CPU and requests Git and OpenSSH from Termux’s package repository. For photos or other shared files, tap **Grant shared folder access** and allow the Android permission.
+1. Install the APK and Termux in the same Android profile. Open Termux once to initialize it, then return to muh-disk.
+2. Tap **Grant Termux command access** and allow it. If Android skips the prompt, tap **Open muh-disk settings → Permissions → Additional permissions → Run commands in Termux environment → Allow** and return to muh-disk. If external commands are disabled, tap **Enable Termux commands** and select **Termux → .termux → termux.properties** in the Android file picker. This enables external commands for apps you grant Termux command permission.
+3. Tap **Install Termux tools**. The app installs its bundled helper for your CPU and requests Git and OpenSSH from Termux’s package repository. For photos or other shared files, tap **Grant shared folder access → Open Termux settings → Permissions**. On GrapheneOS, enable **Storage Scopes** for Termux and add your repository folder.
 4. In **Repositories**, select or create your worktree. Under **Peers**, enter the remote IP (or `user@IP`) and tap **Pair via SSH**. Verify the destination’s SSH fingerprint, answer the login or key prompts, and pick a repository if prompted. These dialogs appear inside muh-disk.
 5. Under **Disk**, tap **Sync now** to exchange committed Git changes and send available media. For new phone files, tap **Prepare commit and review changes**, **Commit reviewed changes**, then **Sync now**. Delivery progress appears in **Jobs**.
 
