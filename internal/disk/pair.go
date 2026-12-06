@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/UberDever/muh-disk/internal/pairui"
 	"io"
 	"net"
 	"net/netip"
@@ -44,6 +45,15 @@ func pairHost(address string, port int) (*url.URL, error) {
 	return u, nil
 }
 
+func checkPairDialog() error {
+	if ticket := os.Getenv("MUH_DISK_PAIR_TICKET"); ticket != "" {
+		if _, err := pairui.Ask(ticket, pairui.Request{Kind: "active"}); err != nil {
+			return errors.New("pairing dialog closed")
+		}
+	}
+	return nil
+}
+
 func pairingKey(w io.Writer) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -80,6 +90,9 @@ func pairingKey(w io.Writer) (string, error) {
 	if _, err := os.Lstat(key + ".pub"); !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("public key path already exists or is inaccessible: %s.pub", key)
 	}
+	if err := checkPairDialog(); err != nil {
+		return "", err
+	}
 	if err := os.Link(fresh, key); err != nil {
 		return "", err
 	}
@@ -112,6 +125,17 @@ func chooseWorktree(side string, paths []string, in io.Reader, w io.Writer) (str
 		return "", fmt.Errorf("enroll a %s folder with muh-disk repo create DIRECTORY, then pair again", side)
 	case 1:
 		return paths[0], nil
+	}
+	if ticket := os.Getenv("MUH_DISK_PAIR_TICKET"); ticket != "" {
+		value, err := pairui.Ask(ticket, pairui.Request{Kind: "choice", Text: "Choose the " + side + " repository", Choices: paths})
+		if err != nil {
+			return "", err
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 || n > len(paths) {
+			return "", errors.New("invalid selection")
+		}
+		return paths[n-1], nil
 	}
 	for i, path := range paths {
 		fmt.Fprintf(w, "%d. %q\n", i+1, path)
@@ -228,6 +252,9 @@ func Pair(dir string, explicit bool, address string, port int, name string, w io
 		return err
 	}
 	u.Path = path
+	if err := checkPairDialog(); err != nil {
+		return err
+	}
 	if err := r.ChangePeer("pair", name, u.String()); err != nil {
 		return err
 	}

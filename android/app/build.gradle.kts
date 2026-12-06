@@ -14,8 +14,8 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.2.5"
+        versionCode = 9
+        versionName = "0.2.7"
         if (providers.gradleProperty("localBuild").isPresent) applicationIdSuffix = ".local"
     }
     signingConfigs.getByName("debug") {
@@ -37,10 +37,27 @@ val goBinding = tasks.register<Exec>("buildGoBinding") {
     workingDir(repo)
     commandLine("make", "android-bind")
     inputs.files(fileTree(repo.resolve("blob")) { include("*.go") },
+        fileTree(repo.resolve("internal/pairui")) { include("*.go") },
         fileTree(repo.resolve("mobile")) { include("*.go") },
         repo.resolve("go.mod"), repo.resolve("go.sum"), repo.resolve("Makefile"))
     outputs.file(repo.resolve("build/mobile.aar"))
 }
+
+val termuxHelpers = tasks.register<Exec>("buildTermuxHelpers") {
+    workingDir(repo)
+    commandLine("make", "termux")
+    inputs.files(fileTree(repo) { include("cmd/**/*.go", "internal/**/*.go", "blob/**/*.go", "go.*", "Makefile") })
+    outputs.files(repo.resolve("build/termux-arm64/muh-disk"), repo.resolve("build/termux-x86_64/muh-disk"))
+}
+val helperAssets = tasks.register<Sync>("bundleTermuxHelpers") {
+    dependsOn(termuxHelpers)
+    for (arch in listOf("arm64", "x86_64")) {
+        from(repo.resolve("build/termux-$arch/muh-disk")) { into("helpers/$arch") }
+    }
+    into(layout.buildDirectory.dir("generated/termux-assets"))
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/termux-assets"))
+tasks.named("preBuild") { dependsOn(helperAssets) }
 
 dependencies {
     implementation(files(repo.resolve("build/mobile.aar")).builtBy(goBinding))

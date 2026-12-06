@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -111,7 +112,16 @@ func setupArgs(fs *flag.FlagSet, args []string) []string {
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	var err error
+	switch {
+	case filepath.Base(os.Args[0]) == "muh-disk-askpass":
+		err = askpass(os.Args[1:])
+	case len(os.Args) > 1 && os.Args[1] == "android-ui":
+		err = runUI(os.Args[2:], os.Stdout)
+	default:
+		err = run(os.Args[1:], os.Stdout)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

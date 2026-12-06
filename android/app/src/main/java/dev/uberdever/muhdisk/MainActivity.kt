@@ -1,6 +1,8 @@
 package dev.uberdever.muhdisk
 
 import android.content.SharedPreferences
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Environment
@@ -23,6 +25,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import mobile.HelperDownload
+import mobile.PairSession
 import mobile.Mobile
 
 @Composable
@@ -75,8 +79,8 @@ class MainActivity : ComponentActivity() {
             granted = it
             if (!it) message("Enable Run commands in Termux in Android app permissions.")
         }
-        LaunchedEffect(granted, state["repos:mutation"]) {
-            if (granted && (!prefs.contains("repos") || state["repos:mutation"] != null)) request(listOf("repo", "list", "--porcelain"), "repos")
+        LaunchedEffect(granted, state["repos:mutation"], state["helperVersion"]) {
+            if (granted && state["helperVersion"] == "0.2.7" && (!prefs.contains("repos") || state["repos:mutation"] != null)) request(listOf("repo", "list", "--porcelain"), "repos")
         }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
@@ -87,6 +91,32 @@ class MainActivity : ComponentActivity() {
             }
         }
         val scope = rememberCoroutineScope()
+        var pairSession by remember { mutableStateOf<PairSession?>(null) }
+        var pairHost by remember { mutableStateOf("") }
+        var pairId by remember { mutableStateOf<String?>(null) }
+        var download by remember { mutableStateOf<HelperDownload?>(null) }
+        var installId by remember { mutableStateOf<String?>(null) }
+        DisposableEffect(download) {
+            val current = download
+            onDispose { current?.close() }
+        }
+        LaunchedEffect(state["install:finished"], installId) {
+            if (installId != null && state["install:finished"] == installId) download = null
+        }
+        LaunchedEffect(state["pair:finished"], pairId) {
+            if (pairId != null && state["pair:finished"] == pairId) pairSession = null
+        }
+        pairSession?.let { PairDialog(it, pairHost) { it.close(); pairSession = null } }
+        val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uri = result.data?.data
+            if (result.resultCode == RESULT_OK && uri != null) scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { enableTermuxCommands(uri) }
+                    message("Termux commands enabled. Tap Install Termux tools.")
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { message(e.message ?: "Could not read the selected settings file.") }
+            }
+        }
         val inspect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) scope.launch {
                 try {
@@ -104,9 +134,29 @@ class MainActivity : ComponentActivity() {
             Text("muh-disk", style = MaterialTheme.typography.headlineMedium)
             val termuxLauncher = remember { packageManager.getLaunchIntentForPackage("com.termux") }
             if (termuxLauncher != null) Action("Open Termux") { startActivity(termuxLauncher) }
-            else Text("Termux is unavailable. Install it to run disk commands.")
+            else Action("Get Termux") {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")))
+            }
             if (!granted) Action("Grant Termux command access") { grant.launch(permission) }
-            Text("Install muh-disk in Termux and set allow-external-apps=true in ~/.termux/termux.properties. For shared folders, run termux-setup-storage.")
+            if (state["helperVersion"] != "0.2.7") {
+                Text("Open Termux once to finish its setup. To allow apps with Termux command permission to run commands, select its .termux/termux.properties file below.")
+                Action("Enable Termux commands", termuxLauncher != null) { settings.launch(termuxSettingsPicker()) }
+                Action("Install Termux tools", granted && download == null) {
+                    scope.launch {
+                        try {
+                            val files = withContext(Dispatchers.IO) { helperDownload() }
+                            download = files
+                            installId = execute(listOf("-c", installTools, "install", files.url(), files.digest()),
+                                "install", executable = "sh")
+                            if (installId == null) download = null
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { download = null; message(e.message ?: "Installation failed.") }
+                    }
+                }
+            }
+            if (tab == "Repositories") Action("Grant shared folder access", granted) {
+                execute(emptyList(), "storage", executable = "termux-setup-storage")
+            }
             Row(Modifier.horizontalScroll(rememberScrollState())) { listOf("Repositories", "Peers", "Disk", "Jobs").forEach { TextButton(onClick = { tab = it }) { Text(it) } } }
             val result = state["message"] as? String
             if (!result.isNullOrEmpty()) {
@@ -179,7 +229,18 @@ class MainActivity : ComponentActivity() {
                         (port.isBlank() || port.toIntOrNull() in 1..65535)) {
                         val args = mutableListOf("peer", "pair")
                         if (port.isNotBlank()) args.addAll(listOf("--port", port))
-                        request(args + listOf("--", address.trim()), "pair", valid)
+                        if (!granted) { message("Grant Termux command access first."); return@Action }
+                        try {
+                            val session = Mobile.newPairSession()
+                            val selection = if (valid) listOf("--repo", repo) else emptyList()
+                            pairId = execute(listOf("pair-dialog") + selection + args + listOf("--", address.trim()),
+                                "pair", repo, session.ticket())
+                            if (pairId != null) {
+                                reviewId = null
+                                pairHost = address.trim()
+                                pairSession = session
+                            } else session.close()
+                        } catch (e: Exception) { message(e.message ?: "Could not open pairing.") }
                     }
                     Action("List configured peers", valid) { listPeers() }
                     if (state["peers:repo"] == repo) {
@@ -204,7 +265,8 @@ class MainActivity : ComponentActivity() {
                 }
                 "Disk" -> {
                     Action("Status", valid) { request(listOf("repo", "show", repo), "status") }
-                    Action("Integrate changes", valid) { request(listOf("repo", "sync"), "sync", true) }
+                    Action("Sync now", valid) { request(listOf("sync-now"), "sync", true) }
+                    Text("Sync exchanges committed changes and sends available media. Commit new files first.")
                     Text("Resolve conflicts with Git in Termux, then retry integration.")
                     Action("Conflicts resolved · retry", valid) { request(listOf("repo", "sync"), "sync", true) }
                     Action("Prepare commit and review changes", valid) {
@@ -232,7 +294,6 @@ class MainActivity : ComponentActivity() {
                         }
                         request(args, "commit", true)
                     }
-                    Action("Transfer repository blobs", valid) { request(listOf("job", "enqueue"), "transfer", true) }
                 }
                 else -> {
                     Action("List delivery jobs", valid) { request(listOf("job", "list"), "jobs", true) }
