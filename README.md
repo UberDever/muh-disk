@@ -57,11 +57,11 @@ Updating or deleting a peer changes future syncs and new deliveries. Existing jo
 
 ## Pair by IP
 
-On each destination, run an SSH server, install `muh-disk` on its SSH PATH and enroll a folder. On a Termux destination run `sshd` and set a login password with `passwd` if you use password authentication for the first login.
+On each destination, run an SSH server, install `muh-disk` in `~/.local/bin` or on its SSH PATH and enroll a folder. On a Termux destination run `sshd` and set a login password with `passwd` if you use password authentication for the first login.
 
 From your local enrolled worktree, run `muh-disk peer pair 192.168.1.12`. Use `user@IP` for a different SSH login or `--port 8022` before the address for a Termux destination. On Android open **Peers**, enter the address and tap **Pair via SSH**. Termux handles the interactive prompts.
 
-Verify the SSH host fingerprint and sign in when prompted. Pair uses existing unattended SSH access when available. Otherwise it uses `ssh-copy-id` to install a local public key, offering to generate one if needed. If you protect the key with a passphrase, unlock it with `ssh-add` in the agent used for sync. Pair uses the sole enrolled remote folder or asks you to pick one. Run `muh-disk repo sync` to exchange changes. To initiate sync from the second device, pair from that device too.
+Verify the SSH host fingerprint and sign in when prompted. Pair uses existing unattended SSH access when available. Otherwise it uses `ssh-copy-id` to install a local public key, offering to generate one if needed. For a passphrase-protected key, pairing asks OpenSSH to cache the unlocked key in your current agent. If you have no agent, run `eval "$(ssh-agent -s)"` and retry from that shell. Pair uses the sole enrolled remote folder or asks you to pick one. Run `muh-disk repo sync` to exchange changes. To initiate sync from the second device, pair from that device too.
 
 ## Sync two devices
 

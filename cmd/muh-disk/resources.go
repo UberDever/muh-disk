@@ -11,10 +11,11 @@ const peerUsage = `Manage named connections for the current worktree. Select ano
 
 Pair with another device: muh-disk peer pair 192.168.1.12
 For Termux as the destination: muh-disk peer pair --port 8022 192.168.1.12
-The other device needs sshd, muh-disk on its SSH PATH and an enrolled folder.
+The other device needs sshd, muh-disk in ~/.local/bin or on its SSH PATH and an enrolled folder.
 Verify the host fingerprint on first login. Pair uses your SSH login and
 existing key, or offers to create one and install its public half. An encrypted
-key needs an unlocked ssh-agent. Choose a folder if the remote lists several.
+key is unlocked in your current ssh-agent. If there is no agent, run
+eval "$(ssh-agent -s)" in your shell and retry. Choose a folder if the remote lists several.
 Outside a worktree, pair selects a local enrolled folder the same way.
 Pair again from the other device if it also needs to initiate connections.
 

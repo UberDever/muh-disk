@@ -151,7 +151,7 @@ func (r *Repo) push(peer, revision string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "--", host, "muh-disk", "integrate-push", arg).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "--", host, remoteCLI, "integrate-push", arg).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("integrate-push: %w: %s", err, out)
 	}

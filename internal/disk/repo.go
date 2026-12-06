@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+// OpenSSH runs the command through the destination user's shell. Expand the
+// installation directories there, including for noninteractive sessions.
+const remoteCLI = `env PATH="$PATH:/usr/local/bin:$HOME/.local/bin" muh-disk`
+
 const pointerDir = ".muh-disk/blobs/"
 
 type Options struct {

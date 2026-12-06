@@ -176,29 +176,52 @@ func Pair(dir string, explicit bool, address string, port int, name string, w io
 		probe.Stderr = io.Discard
 		return probe.Run() == nil
 	}
+	const agentHint = "SSH needs an unlocked key for unattended sync. In this shell run ssh-add (or ssh-add PATH_TO_PRIVATE_KEY). If there is no agent, run eval \"$(ssh-agent -s)\" first. Then retry pairing."
+	login := func(options ...string) error {
+		cmd := ssh(append(options, "--", destination, "true")...)
+		cmd.Stdin, cmd.Stdout = os.Stdin, w
+		return cmd.Run()
+	}
 	if !hasAccess() {
-		// Check the host and the user's access before creating or installing a key.
-		login := ssh("-o", "StrictHostKeyChecking=ask", "--", destination, "true")
-		login.Stdin, login.Stdout = os.Stdin, w
-		if err := login.Run(); err != nil {
-			return fmt.Errorf("SSH login failed; check the address, account and port: %w", err)
-		}
-		if !hasAccess() {
-			pub, err := pairingKey(w)
-			if err != nil {
-				return err
+		// If the key already works, let OpenSSH cache it in the current agent.
+		// Successful interactive authentication alone is insufficient for workers.
+		if err := login("-o", "StrictHostKeyChecking=ask", "-o", "PreferredAuthentications=publickey", "-o", "AddKeysToAgent=yes"); err == nil {
+			if !hasAccess() {
+				return errors.New(agentHint)
 			}
-			args := append([]string{"-i", pub, "-o", "StrictHostKeyChecking=yes"}, opts...)
-			cmd := exec.Command("ssh-copy-id", append(args, destination)...)
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, w, os.Stderr
-			if err := cmd.Run(); err != nil {
-				return fmt.Errorf("install public key: %w", err)
+		} else {
+			if err := login("-o", "StrictHostKeyChecking=yes", "-o", "AddKeysToAgent=yes"); err != nil {
+				return fmt.Errorf("SSH login failed; check the address, account and port: %w", err)
+			}
+			if !hasAccess() {
+				pub, err := pairingKey(w)
+				if err != nil {
+					return err
+				}
+				args := append([]string{"-i", pub, "-o", "StrictHostKeyChecking=yes", "-o", "AddKeysToAgent=yes"}, opts...)
+				cmd := exec.Command("ssh-copy-id", append(args, destination)...)
+				cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, w, os.Stderr
+				if err := cmd.Run(); err != nil {
+					return fmt.Errorf("install public key: %w", err)
+				}
+				if !hasAccess() {
+					if err := login("-o", "StrictHostKeyChecking=yes", "-o", "PreferredAuthentications=publickey", "-o", "AddKeysToAgent=yes", "-i", strings.TrimSuffix(pub, ".pub")); err != nil {
+						return fmt.Errorf("SSH could not use the installed key: %w", err)
+					}
+					if !hasAccess() {
+						return errors.New(agentHint)
+					}
+				}
 			}
 		}
 	}
-	raw, err := ssh(append(batch, "muh-disk", "repo", "list", "--porcelain")...).Output()
+	raw, err := ssh(append(batch, remoteCLI, "repo", "list", "--porcelain")...).Output()
 	if err != nil {
-		return fmt.Errorf("could not list remote repositories with unattended SSH; check muh-disk on the SSH PATH and unlock any encrypted key with ssh-add: %w", err)
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 127 {
+			return fmt.Errorf("on %s install the muh-disk CLI in ~/.local/bin or on the SSH PATH, then retry pairing", destination)
+		}
+		return fmt.Errorf("list remote repositories on %s: %w", destination, err)
 	}
 	path, err := remoteWorktree(raw, os.Stdin, w)
 	if err != nil {
