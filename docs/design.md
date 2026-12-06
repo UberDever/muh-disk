@@ -43,6 +43,7 @@ Flow
 - goto SyncRepo
 - On failure:
     + goto: ResolveConflits
+- System creates a commit with a generated message locally
 - System publishes up-to-date metadata
 - System goto: TransferFiles
 
@@ -92,5 +93,11 @@ Brief: System asynchronously transfers files TO the destination
 - On resume: destination is validated, transfer is proceeded
 - On cancel: no destination is cleaned up
 - On retry: system puts new file at the destination, no prev cleanup
-- On file present: skip
+- On file present, identity being equal on source and dest: skip
 
+## UC7 SetupDevices
+
+- Brief: User setups devices for the disk network
+
+- User enters device identity
+- User provides (additional settings?)
