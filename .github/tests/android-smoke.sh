@@ -65,3 +65,23 @@ expected=$(adb shell "$termux_env $prefix/bin/realpath $home/phone" | tr -d '\r'
 test -n "$expected"
 python3 .github/tests/android-ui.py tap 'List remembered repositories'
 python3 .github/tests/android-ui.py wait "$expected"
+
+# Drive a second commit and its delivery through the Android UI itself.
+adb shell -T "$termux_env $prefix/bin/bash -se" <<'TERMUX'
+cd "$HOME/phone"
+echo 'committed from Android' > ui-note.txt
+echo 'sent from Android' > ui-shot.png
+TERMUX
+ui() { python3 .github/tests/android-ui.py "$1" "$2"; }
+ui tap "$expected"
+ui tap Disk
+ui tap 'Prepare commit and review changes'
+ui wait 'No deletions or restorations need confirmation.'
+ui tap 'Commit reviewed changes'
+timeout 75 bash -c 'until adb shell run-as com.termux test -f "$1"; do sleep 1; done' _ "$home/tablet/ui-note.txt"
+adb shell "$termux_env cmp $home/phone/ui-note.txt $home/tablet/ui-note.txt"
+adb shell "run-as com.termux test ! -f $home/tablet/ui-shot.png"
+ui tap Jobs
+ui tap 'Process this repository once'
+timeout 75 bash -c 'until adb shell run-as com.termux test -f "$1"; do sleep 1; done' _ "$home/tablet/ui-shot.png"
+adb shell "$termux_env cmp $home/phone/ui-shot.png $home/tablet/ui-shot.png"
