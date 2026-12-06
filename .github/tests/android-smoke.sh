@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+emulator="$ANDROID_HOME/emulator/emulator"
+"$emulator" -avd smoke -port 5554 -accel on -no-window -no-audio -no-snapshot \
+    -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+emulator_pid=$!
+export ANDROID_SERIAL=emulator-5554
+cleanup() {
+    if (( $? != 0 )); then
+        tail -80 "$RUNNER_TEMP/emulator.log"
+        timeout 10 adb logcat -d -t 350 || true
+        timeout 10 adb shell cat /sdcard/window.xml || true
+    fi
+    kill "$emulator_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+timeout 180 adb wait-for-device
+timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell wm size 1200x2200
+adb shell wm density 240
+adb install -g dist/termux.apk
+adb install dist/muh-disk.apk
+adb shell pm grant dev.uberdever.muhdisk com.termux.permission.RUN_COMMAND
+adb shell am start -W -n com.termux/.app.TermuxActivity
+prefix=/data/data/com.termux/files/usr
+home=/data/data/com.termux/files/home
+# The bootstrap installs files under usr-staging and renames it to usr when ready.
+timeout 120 bash -c 'until adb shell run-as com.termux test -x "$1/bin/bash"; do sleep 2; done' _ "$prefix"
+adb shell -T "run-as com.termux sh -c 'cat > $prefix/bin/muh-disk && chmod 700 $prefix/bin/muh-disk'" < dist/muh-disk
+adb shell -T "run-as com.termux sh -c 'mkdir -p $home/.termux && echo allow-external-apps=true >> $home/.termux/termux.properties'"
+adb shell am force-stop com.termux
+adb shell am start -W -n com.termux/.app.TermuxActivity
+
+# Start with an empty registry so the automatic refresh cannot satisfy the tap assertion.
+adb shell am start -W -n dev.uberdever.muhdisk/.MainActivity
+python3 .github/tests/android-ui.py wait 'Repository list refreshed.'
+
+termux_env="run-as com.termux /system/bin/env HOME=$home PREFIX=$prefix TMPDIR=$prefix/tmp PATH=$prefix/bin:/system/bin LD_PRELOAD=$prefix/lib/libtermux-exec.so"
+timeout 360 adb shell -T "$termux_env $prefix/bin/bash -se" <<'TERMUX'
+cd "$HOME"
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o Acquire::Retries=3 update
+apt-get -o Acquire::Retries=3 -o Dpkg::Options::=--force-confold install -y git
+git config --global user.name 'Emulator smoke test'
+git config --global user.email android@example.invalid
+a="$HOME/phone"
+b="$HOME/tablet"
+muh-disk setup --device phone --mime 'image/*' "$a"
+muh-disk setup --device tablet "$b"
+muh-disk --repo "$a" peer tablet "$b"
+muh-disk --repo "$b" peer phone "$a"
+echo hello > "$a/note.txt"
+printf '\211PNG\r\n\032\nsmoke' > "$a/photo.png"
+muh-disk --repo "$a" commit
+muh-disk --repo "$a" sync
+cmp "$a/note.txt" "$b/note.txt"
+muh-disk --repo "$a" work
+cmp "$a/photo.png" "$b/photo.png"
+TERMUX
+expected=$(adb shell "$termux_env $prefix/bin/realpath $home/phone" | tr -d '\r')
+python3 .github/tests/android-ui.py tap 'List remembered repositories'
+python3 .github/tests/android-ui.py wait "$expected"

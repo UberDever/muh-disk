@@ -1,0 +1,39 @@
+name: Android and Termux smoke test
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist
+      - name: Verify packaged binaries and fetch Termux v0.118.3
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          tar -xzf muh-disk-termux-x86_64.tar.gz muh-disk
+          curl --fail --location --retry 3 --output termux.apk \
+            'https://github.com/termux/termux-app/releases/download/v0.118.3/termux-app_v0.118.3%2Bgithub-debug_x86_64.apk'
+          echo '3550e61f4d9eb49b712fd1bd9519dc37085a4d8eb597c57a340f0a64859b7144  termux.apk' | sha256sum -c -
+      - name: Install Android emulator and create virtual device
+        run: |
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-30;google_apis;x86_64'
+          sdkmanager --install emulator platform-tools "$image"
+          echo no | avdmanager create avd --name smoke --package "$image" --device pixel_2
+      - name: Exercise packaged helper and Android callback
+        run: bash .github/tests/android-smoke.sh
