@@ -1,5 +1,6 @@
 package dev.uberdever.muhdisk
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -12,7 +13,7 @@ internal const val permission = "com.termux.permission.RUN_COMMAND"
 private const val prefix = "com.termux.RUN_COMMAND_"
 internal fun Context.bridgeState() = getSharedPreferences("termux", Context.MODE_PRIVATE)
 
-internal fun Context.execute(args: List<String>, purpose: String, repo: String = "") {
+internal fun Context.execute(args: List<String>, purpose: String, repo: String = ""): String? {
     val id = UUID.randomUUID().toString()
     val callback = Intent(this, CommandResult::class.java).apply {
         data = Uri.parse("muhdisk://command/$id")
@@ -30,14 +31,16 @@ internal fun Context.execute(args: List<String>, purpose: String, repo: String =
     }
     val prefs = bridgeState()
     prefs.edit().putString("latest:$purpose", id).apply()
-    try {
+    return try {
         check(startService(command) != null) { "Install Termux with RUN_COMMAND support." }
         prefs.edit().putString("message", if (purpose == "daemon")
             "Worker requested. Termux reports its result when the worker exits."
             else "Waiting for Termux. If no result arrives, check allow-external-apps and the Termux notification.").apply()
+        id
     } catch (e: Exception) {
         pending.cancel()
         prefs.edit().putString("message", e.message ?: "Could not start Termux.").apply()
+        null
     }
 }
 
@@ -45,20 +48,30 @@ class CommandResult : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val prefs = context.bridgeState()
         val purpose = intent.getStringExtra("purpose") ?: return
-        if (prefs.getString("latest:$purpose", "") != intent.data?.lastPathSegment) return
+        val id = intent.data?.lastPathSegment ?: return
+        if (prefs.getString("latest:$purpose", "") != id) return
         val bundle = intent.getBundleExtra("result")
         val code = bundle?.getInt("exitCode", -1) ?: -1
         val out = bundle?.getString("stdout").orEmpty()
-        val diagnostic = listOf(out, bundle?.getString("stderr"), bundle?.getString("errmsg"))
+        val stderr = bundle?.getString("stderr").orEmpty()
+        val diagnostic = listOf(out, stderr, bundle?.getString("errmsg"))
             .filterNot { it.isNullOrBlank() }.joinToString("\n").trimEnd()
-        val ok = code == 0 && (bundle?.getInt("err", 0) ?: 0) == 0
+        val bridgeCode = bundle?.getInt("err", Activity.RESULT_CANCELED)
+        val ok = commandSucceeded(code, bridgeCode)
+        val machine = purpose == "repos" || purpose == "changes"
+        val truncated = truncatedOutput(bundle?.getString("stdout_original_length"), out) ||
+            truncatedOutput(bundle?.getString("stderr_original_length"), stderr)
+        val invalid = ok && machine && !truncated && runCatching { records(out, purpose) }.isFailure
         val edit = prefs.edit()
-        if (ok && (purpose == "repos" || purpose == "changes")) {
+        if (ok && machine && !truncated && !invalid) {
             edit.putString(purpose, out)
+            edit.putString("$purpose:result", id)
             edit.putString("$purpose:repo", intent.getStringExtra("repo"))
         }
         edit.putString("message", when {
-            !ok -> "Termux command failed (exit $code).\n$diagnostic"
+            !ok -> "Termux command failed (exit $code, bridge $bridgeCode).\n$diagnostic"
+            machine && truncated -> "Termux truncated the list. Review the full output in Termux."
+            invalid -> "Termux returned an invalid list. Check the installed muh-disk CLI version."
             purpose == "repos" -> "Repository list refreshed."
             purpose == "changes" -> "Confirmation list refreshed."
             else -> diagnostic.ifEmpty { "Termux command completed." }

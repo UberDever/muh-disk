@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
-import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -24,13 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobile.Mobile
-
-private fun records(raw: String): List<Pair<String, String>> = raw.lineSequence().filter { it.isNotEmpty() }.mapNotNull {
-    val fields = it.split('\t', limit = 2)
-    if (fields.size != 2) null else runCatching {
-        fields[0] to Base64.decode(fields[1], Base64.URL_SAFE or Base64.NO_WRAP).toString(Charsets.UTF_8)
-    }.getOrNull()
-}.toList()
 
 @Composable
 private fun Field(label: String, value: String, change: (String) -> Unit) {
@@ -62,14 +54,18 @@ class MainActivity : ComponentActivity() {
         var repo by rememberSaveable { mutableStateOf(prefs.getString("selected", "").orEmpty()) }
         var granted by remember { mutableStateOf(checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) }
         fun message(text: String) { prefs.edit().putString("message", text).apply() }
+        var reviewId by rememberSaveable(repo) { mutableStateOf<String?>(null) }
+        var selectedRows by rememberSaveable(repo, reviewId) { mutableStateOf(intArrayOf()) }
         fun select(path: String) {
             repo = path
             prefs.edit().putString("selected", path).apply()
         }
-        fun request(args: List<String>, purpose: String, local: Boolean = false) {
-            if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+        fun request(args: List<String>, purpose: String, local: Boolean = false): String? {
+            if (purpose in setOf("sync", "setup", "peer", "work", "commit")) reviewId = null
+            return if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
                 granted = false
                 message("Grant Termux command access first.")
+                null
             } else {
                 execute(if (local) listOf("--repo", repo) + args else args, purpose, repo)
             }
@@ -122,7 +118,7 @@ class MainActivity : ComponentActivity() {
                 "Repositories" -> {
                     Action("Choose shared folder") { folder.launch(null) }
                     Action("List remembered repositories") { request(listOf("repos", "--porcelain"), "repos") }
-                    records(state["repos"] as? String ?: "").filter { it.first == "repo" }.forEach { (_, path) ->
+                    runCatching { records(state["repos"] as? String ?: "", "repos") }.getOrDefault(emptyList()).forEach { (_, path) ->
                         Action(path) { select(path) }
                     }
                     key(repo) {
@@ -163,21 +159,29 @@ class MainActivity : ComponentActivity() {
                     Action("Integrate changes", valid) { request(listOf("sync"), "sync", true) }
                     Text("Resolve conflicts with Git in Termux, then retry integration.")
                     Action("Conflicts resolved · retry", valid) { request(listOf("sync"), "sync", true) }
-                    Action("Review deletions and restorations", valid) {
-                        prefs.edit().remove("changes").apply()
-                        request(listOf("changes", "--porcelain"), "changes", true)
+                    Action("Prepare commit and review changes", valid) {
+                        reviewId = request(listOf("changes", "--sync", "--porcelain"), "changes", true)
                     }
-                    val changes = if (repo == state["changes:repo"]) state["changes"] as? String else null
-                    val choices = remember(repo, changes) { mutableStateListOf<Pair<String, String>>() }
-                    records(changes.orEmpty()).filter { it.first in listOf("missing", "restore") }.forEach { item ->
+                    val reviewed = reviewMatches(reviewId, repo, state)
+                    val changes = if (reviewed) records(state["changes"] as String, "changes") else emptyList()
+                    if (reviewed) Text(if (changes.isEmpty()) "No deletions or restorations need confirmation."
+                        else "Select the deletions and restorations to include.")
+                    changes.forEachIndexed { index, item ->
                         Row {
-                            Checkbox(item in choices, { if (it) choices.add(item) else choices.remove(item) })
+                            Checkbox(index in selectedRows, { checked ->
+                                selectedRows = if (checked) selectedRows + index
+                                    else selectedRows.filter { it != index }.toIntArray()
+                            })
                             Text((if (item.first == "missing") "Delete " else "Restore ") + item.second)
                         }
                     }
-                    Action("Commit", valid) {
+                    Action("Commit reviewed changes", valid && reviewed) {
+                        if (!reviewMatches(reviewId, repo, prefs.all)) return@Action
                         val args = mutableListOf("commit")
-                        for ((kind, path) in choices) args.addAll(listOf(if (kind == "missing") "--delete" else "--restore", path))
+                        for (index in selectedRows) {
+                            val (kind, path) = changes[index]
+                            args.addAll(listOf(if (kind == "missing") "--delete" else "--restore", path))
+                        }
                         request(args, "commit", true)
                     }
                     Action("Transfer repository blobs", valid) { request(listOf("transfer"), "transfer", true) }
