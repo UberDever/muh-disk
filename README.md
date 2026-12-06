@@ -2,7 +2,7 @@
 
 Install the ARM64 APK on a Pixel or another ARM64 device running Android 11 or later. Open **Storage Probe → Run storage tests**. Each run uses two local mock peers and fresh sample data under **Documents/MuhDisk-Storage-Probe/run-…**. The report shows the exact directory. **Copy report** copies the visible results. Runs are retained so you can inspect or remove them with Files.
 
-If Android denies access, tap **Open app settings**. On GrapheneOS use **Permissions → Storage Scopes**, enable scopes and select the test directory. You can create that directory in Files or in the system picker. Return and run the test. For a stock Android device the app also links to the system **All files access** screen. The default parent is Documents; **Change test location** accepts a folder relative to internal storage and appends MuhDisk-Storage-Probe. Choose the same parent again after a restart if you changed it.
+If Android denies access, tap **Set up storage access**. On GrapheneOS choose **Set up Storage Scopes** if offered and add the existing **Documents/MuhDisk-Storage-Probe** folder. When scopes are already enabled, long-press the app icon and open **App info → Storage Scopes** to edit the directory list. For full shared-storage access the manual system route is **Settings → Apps → Special app access → All files access → Storage Probe**. This is a broader permission. After reinstalling, use **Verify / recover last run** to read the old run. The default parent is Documents; **Change test location** accepts a folder relative to internal storage and appends MuhDisk-Storage-Probe. Choose the same parent again after a restart if you changed it.
 
 ## Buttons and results
 

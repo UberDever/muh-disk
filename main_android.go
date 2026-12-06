@@ -28,13 +28,13 @@ func main() {
 }
 
 type panel struct {
-	scope, all, run, recover, interrupt, copy, location widget.Clickable
-	parent                                              widget.Editor
-	scroll                                              widget.List
-	theme                                               *material.Theme
-	armed, editing, busy                                bool
-	volume, report, status                              string
-	results                                             chan string
+	scope, run, recover, interrupt, copy, location widget.Clickable
+	parent                                         widget.Editor
+	scroll                                         widget.List
+	theme                                          *material.Theme
+	armed, editing, busy                           bool
+	volume, report, status                         string
+	results                                        chan string
 }
 
 func display(w *app.Window) {
@@ -113,13 +113,8 @@ func (p *panel) start(w *app.Window, action string) {
 func (p *panel) draw(gtx layout.Context, w *app.Window) {
 	paint.Fill(gtx.Ops, color.NRGBA{R: 246, G: 248, B: 246, A: 255})
 	for !p.busy && p.scope.Clicked(gtx) {
-		if err := openSettings(false); err != nil {
-			p.status = err.Error()
-		}
-	}
-	for !p.busy && p.all.Clicked(gtx) {
-		if err := openSettings(true); err != nil {
-			p.status = err.Error()
+		if err := openStorageSettings(); err != nil {
+			p.status = "Could not open Settings. Go to Settings → Apps → Special app access → All files access → Storage Probe. " + err.Error()
 		}
 	}
 	for !p.busy && p.location.Clicked(gtx) {
@@ -156,6 +151,10 @@ func (p *panel) draw(gtx layout.Context, w *app.Window) {
 	label("Two mock peers share a test folder on this phone. Each run creates fresh sample data.", 15)
 	base, _ := p.base()
 	label(base, 13)
+	label("Storage access", 20)
+	label("Tap Set up storage access. On GrapheneOS, choose Set up Storage Scopes if offered, then add Documents/MuhDisk-Storage-Probe. If scopes are already enabled, long-press the app icon → App info → Storage Scopes to edit folders.", 14)
+	button(&p.scope, "Set up storage access")
+	label("Manual route: Settings → Apps → Special app access → All files access → Storage Probe. Allowing all files grants broader access. After a reinstall, return and tap Verify / recover last run.", 14)
 	button(&p.run, "Run storage tests")
 	button(&p.recover, "Verify / recover last run")
 	if p.status != "" {
@@ -167,10 +166,6 @@ func (p *panel) draw(gtx layout.Context, w *app.Window) {
 		}
 		button(&p.copy, "Copy report")
 	}
-	label("Storage access", 20)
-	label("On GrapheneOS, open app settings → Permissions → Storage Scopes. Add the test folder if needed. You can create it in the system picker.", 14)
-	button(&p.scope, "Open app settings")
-	button(&p.all, "All files access settings")
 	button(&p.location, "Change test location")
 	if p.editing {
 		label("Parent folder inside internal storage", 14)
