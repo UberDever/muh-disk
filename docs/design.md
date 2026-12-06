@@ -46,7 +46,7 @@ Flow
     + goto: ResolveConflits
 - System creates a commit with a generated message locally
 - System publishes up-to-date metadata
-- System goto: TransferFiles
+- System for all files do: TransferFile
 
 
 ## UC3 InspectControlDisk
@@ -57,8 +57,9 @@ Flow
 
 - User sees a list of repos
 - User edits a repo, goto SetupRepo
+- User sees "transfer repo", forall files goto TransferFile
 - User sees a list of transfers: completed, pending, in-flight
-- User controls transfers: cancel, retry, pause; goto: TransferFiles
+- User controls transfers: cancel, retry, pause
 - User sees "integrate changes" for a repo, goto SyncRepo
 - On failure:
     + goto: ResolveConflicts
@@ -85,7 +86,7 @@ Brief: System syncs the repository
     - System tries merge
     - On conflicts goto: ResolveConflicts, mark sync as conflict
 
-## UC6 TransferFiles
+## UC6 TransferFile
 
 Brief: System asynchronously transfers files TO the destination
 
