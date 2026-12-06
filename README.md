@@ -25,7 +25,42 @@ Set `JAVA_HOME` and `ANDROID_HOME` to your JDK and SDK. The Gradle wrapper build
 
 Each successful **Build muh-disk** Actions run provides a `muh-disk-<run number>` artifact containing the APK, a Linux x86-64 tarball and `SHA256SUMS`. Extract the artifact and run `sha256sum -c SHA256SUMS`. The tarball preserves the CLI executable bit.
 
-Push a `v*` tag to publish the same files on GitHub Releases. Before tagging, set the Actions secret `MUH_DISK_DEBUG_KEYSTORE_BASE64` to a base64-encoded retained Android debug keystore (standard `androiddebugkey` alias and Android debug passwords). Keep a private backup. Set this secret before distributing APKs that should update in place. Branch builds can use a fresh debug key, which may require uninstalling an older build before installation.
+Branch and pull request builds produce debug APKs. Version tags on `master` publish a signed release APK, the Linux CLI, and checksums to [GitHub Releases](https://github.com/UberDever/muh-disk/releases).
+
+### Set up Android release signing once
+
+On your own Linux machine, use JDK 21's `keytool` and GitHub CLI signed in with permission to manage this repository's Actions secrets and variables. Generate one signing key for the lifetime of the app. Choose a password at the prompt, save it in your password manager, and back up the encrypted `.p12` file privately. Future APK updates depend on this key.
+
+```bash
+umask 077
+keydir="$HOME/.local/share/muh-disk/signing"
+mkdir -p "$keydir"
+keytool -genkeypair -storetype PKCS12 -keystore "$keydir/release.p12" \
+  -alias muh-disk -keyalg RSA -keysize 3072 -validity 10000 \
+  -dname "CN=muh-disk"
+```
+
+In the same shell, register two repository secrets and one public certificate fingerprint. Enter the keystore password again at the `gh secret set MUH_DISK_RELEASE_PASSWORD` prompt.
+
+```bash
+repo=UberDever/muh-disk
+base64 -w0 "$keydir/release.p12" | gh secret set MUH_DISK_RELEASE_KEYSTORE_BASE64 -R "$repo"
+gh secret set MUH_DISK_RELEASE_PASSWORD -R "$repo"
+keytool -exportcert -keystore "$keydir/release.p12" -alias muh-disk -file "$keydir/release.der" &&
+  gh variable set MUH_DISK_RELEASE_CERT_SHA256 -R "$repo" --body "$(sha256sum "$keydir/release.der" | cut -d' ' -f1)"
+```
+
+### Publish a version
+
+Set `versionName` in `android/app/build.gradle.kts` to the release version, increment `versionCode`, and push the changes to `master`. Once its checks pass, tag that commit. For the first signed release, `master` is prepared for `0.1.1`:
+
+```bash
+git fetch origin master
+git tag -a v0.1.1 origin/master -m "muh-disk v0.1.1"
+git push origin refs/tags/v0.1.1
+```
+
+Actions checks that the tag is on the history of `master` and matches the APK version. It signs the APK, verifies the signing certificate against the registered fingerprint, and publishes the verified downloads.
 
 ## License
 
