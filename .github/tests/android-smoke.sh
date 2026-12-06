@@ -92,11 +92,14 @@ cmp "$a/photo.png" "$b/photo.png"
 TERMUX
 phase="create and open a repository in the Android UI"
 ui tap 'New repository'
-ui tap 'Folder path in Termux'
-adb shell input text "$home/created-in-ui"
-adb shell input keyevent KEYCODE_BACK
 ui tap 'Create repository'
-ui wait 'created-in-ui'
+ui wait '/storage/emulated/0/Documents/muh-disk'
+shared_repo=/storage/emulated/0/Documents/muh-disk
+adb shell test -e "$shared_repo/.git"
+adb shell "$termux_env muh-disk android-ui --repo $shared_repo shared-git-trust enable"
+adb shell "$termux_env git config --global --fixed-value --get-all safe.directory $shared_repo"
+adb shell "$termux_env muh-disk android-ui --repo $shared_repo shared-git-trust remove"
+if adb shell "$termux_env git config --global --fixed-value --get-all safe.directory $shared_repo"; then exit 1; fi
 ui tap 'Add peer'
 ui wait 'Pair via SSH'
 ui tap 'Enter a known path manually'

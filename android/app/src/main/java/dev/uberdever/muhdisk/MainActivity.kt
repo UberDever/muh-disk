@@ -168,7 +168,7 @@ class MainActivity : ComponentActivity() {
             if (!it) permissionSettings = packageName
         }
         LaunchedEffect(granted, state["repos:mutation"], state["helperVersion"]) {
-            if (granted && (state["helperVersion"] == "0.2.7" || prefs.contains("repos") || state["repos:mutation"] != null))
+            if (granted && (state["helperVersion"] == helperVersion || prefs.contains("repos") || state["repos:mutation"] != null))
                 request(listOf("repo", "list", "--porcelain"), "repos", quiet = true)
         }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -217,7 +217,8 @@ class MainActivity : ComponentActivity() {
                 catch (e: Exception) { message(e.message ?: "Cannot inspect file") }
             }
         }
-        val ready = granted && (state["helperVersion"] == "0.2.7" || state.containsKey("repos"))
+        val ready = granted && (state["helperVersion"] == helperVersion || state.containsKey("repos"))
+        val updateAvailable = state["helperVersion"] != null && state["helperVersion"] != helperVersion
         val scroll = key(screen, repo) { rememberScrollState() }
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -246,7 +247,7 @@ class MainActivity : ComponentActivity() {
                     if (launcher != null && supportsCommands) {
                         Text("Open Termux once to finish its setup. To allow apps with Termux command permission to run commands, select its .termux/termux.properties file below.")
                         Action("Enable Termux commands") { settings.launch(termuxSettingsPicker()) }
-                        Action(if (ready) "Reinstall Termux tools" else "Install Termux tools", granted && download == null) {
+                        Action(if (updateAvailable) "Update Termux tools" else if (ready) "Reinstall Termux tools" else "Install Termux tools", granted && download == null) {
                             scope.launch {
                                 try {
                                     val files = withContext(Dispatchers.IO) { helperDownload() }
@@ -265,15 +266,20 @@ class MainActivity : ComponentActivity() {
                     Action("Who am I? · IP and peer command", granted) { request(listOf("device", "show"), "whoami") }
                 }
                 Screen.Repositories -> {
-                    if (!ready) Action("Set up Termux") { go(Screen.Setup) }
-                    Button(onClick = { draft = ""; go(Screen.Create) }, enabled = ready) { Text("New repository") }
+                    if (updateAvailable) Action("Update Termux tools") { go(Screen.Setup) }
+                    else if (!ready) Action("Set up Termux") { go(Screen.Setup) }
+                    Button(onClick = {
+                        draft = Environment.getExternalStorageDirectory()
+                            .resolve(Environment.DIRECTORY_DOCUMENTS).resolve("muh-disk").path
+                        go(Screen.Create)
+                    }, enabled = ready) { Text("New repository") }
                     val repos = records(state["repos"] as? String ?: "", "repos")
                     if (repos.isEmpty() && state.containsKey("repos")) Text("No repositories on this device yet.")
                     repos.forEach { (_, path) ->
                         Action(path, ready) { repo = path; go(Screen.Overview) }
                     }
                     if (ready) Action("Refresh repositories") { request(listOf("repo", "list", "--porcelain"), "repos") }
-                    if (ready) Action("Device setup") { go(Screen.Setup) }
+                    if (ready && !updateAvailable) Action("Device setup") { go(Screen.Setup) }
                 }
                 Screen.Create -> RepositoryForm(true, draft, { draft = it }, { folder.launch(null) }, pendingId != null) {
                     submittedPath = it.last()
@@ -295,6 +301,16 @@ class MainActivity : ComponentActivity() {
                     Action("Repository settings") { go(Screen.Settings) }
                 }
                 Screen.Settings -> {
+                    Text("Repository state is stored in the Git directory under muh-disk/.")
+                    if (repo.startsWith("/storage/emulated/")) {
+                        Text("For incoming SSH or standalone Git, you can trust this folder in Termux’s global Git settings.")
+                        Action("Trust this folder in Termux Git") {
+                            request(listOf("shared-git-trust", "enable"), "trust", true)
+                        }
+                        Action("Remove Git trust for this folder") {
+                            request(listOf("shared-git-trust", "remove"), "trust", true)
+                        }
+                    }
                     RepositoryForm(false, repo, {}, {}, false) { request(it, "update") }
                     Action("Who am I? · IP and peer command") { request(listOf("device", "show"), "whoami", true) }
                     Text("Resolve Git conflicts in Termux before retrying integration.")

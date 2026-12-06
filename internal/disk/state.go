@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -80,7 +81,19 @@ func lock(dir, name string, wait bool) (func(), error) {
 	}
 	if err = syscall.Flock(int(f.Fd()), op); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("%s is busy: %w", name, err)
+		if runtime.GOOS == "android" && (errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP)) {
+			path, pathErr := filepath.EvalSymlinks(filepath.Join(dir, name))
+			if pathErr != nil {
+				return nil, pathErr
+			}
+			if sharedWorktreePath(path) {
+				return sharedStorageLock(path, wait)
+			}
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s is busy: %w", name, err)
+		}
+		return nil, fmt.Errorf("lock %s: %w", name, err)
 	}
 	return func() { f.Close() }, nil
 }
@@ -148,7 +161,7 @@ func ConfigureRepo(path, action string, apply func(*Options)) (*Repo, error) {
 	if action == "delete" {
 		return nil, atomicFile(file, encode(slices.Delete(paths, idx, idx+1)...))
 	}
-	existing, openErr := Open(abs)
+	existing, openErr := openConfigured(abs, action == "setup" || action == "create")
 	if action == "show" || action == "update" {
 		if openErr != nil {
 			return nil, openErr

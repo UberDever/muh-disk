@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type Options struct {
 	Stage                         bool
 }
 type Repo struct {
+	safeDirectory       string
 	Root, State, Branch string
 	Options
 	Peers map[string]string
@@ -96,7 +98,13 @@ func gitCmd(dir string, env []string, input []byte, args ...string) ([]byte, err
 	}
 	return out, nil
 }
-func (r *Repo) git(args ...string) ([]byte, error) { return gitCmd(r.Root, nil, nil, args...) }
+func (r *Repo) gitWithInput(env []string, input []byte, args ...string) ([]byte, error) {
+	if r.safeDirectory != "" {
+		args = append([]string{"-c", "safe.directory=" + r.safeDirectory}, args...)
+	}
+	return gitCmd(r.Root, env, input, args...)
+}
+func (r *Repo) git(args ...string) ([]byte, error) { return r.gitWithInput(nil, nil, args...) }
 func (r *Repo) value(args ...string) (string, error) {
 	b, e := r.git(args...)
 	return strings.TrimSuffix(string(b), "\n"), e
@@ -136,9 +144,22 @@ func (r *Repo) PeerNames() []string {
 	sort.Strings(keys)
 	return keys
 }
-func openGit(dir string) (*Repo, error) {
+func openGit(dir string, enrolling bool) (*Repo, error) {
 	r := &Repo{Root: dir}
 	root, err := r.value("rev-parse", "--show-toplevel")
+	if err != nil && runtime.GOOS == "android" {
+		path, pathErr := filepath.Abs(dir)
+		if pathErr == nil {
+			path, pathErr = filepath.EvalSymlinks(path)
+		}
+		if pathErr == nil && sharedWorktreePath(path) && (enrolling || rememberedWorktree(path)) {
+			r.safeDirectory = path
+			root, err = r.value("rev-parse", "--show-toplevel")
+			if err == nil && root != path {
+				return nil, errors.New("select the enrolled repository root")
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +176,10 @@ func openGit(dir string) (*Repo, error) {
 	return r, nil
 }
 func Open(dir string) (*Repo, error) {
-	r, err := openGit(dir)
+	return openConfigured(dir, false)
+}
+func openConfigured(dir string, enrolling bool) (*Repo, error) {
+	r, err := openGit(dir, enrolling)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +246,7 @@ func setupWorktree(path string, o Options) (*Repo, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	r, err := openGit(abs)
+	r, err := openGit(abs, true)
 	if err != nil {
 		return nil, err
 	}

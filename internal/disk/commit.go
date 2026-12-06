@@ -365,7 +365,7 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 	if r.hasHead() {
 		base = "HEAD"
 	}
-	if _, err = gitCmd(r.Root, env, nil, "read-tree", base); err != nil {
+	if _, err = r.gitWithInput(env, nil, "read-tree", base); err != nil {
 		return "", err
 	}
 	// Restore pointer worktree files on a failed commit so retry starts clean.
@@ -421,15 +421,15 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 		}
 	}
 	if len(removes) > 0 {
-		if _, err = gitCmd(r.Root, env, nulPaths(removes), "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+		if _, err = r.gitWithInput(env, nulPaths(removes), "update-index", "--force-remove", "-z", "--stdin"); err != nil {
 			return "", err
 		}
 	}
 	if len(adds) > 0 {
-		if _, err = gitCmd(r.Root, env, nulPaths(adds), "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+		if _, err = r.gitWithInput(env, nulPaths(adds), "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 			return "", err
 		}
-		staged, err := gitCmd(r.Root, env, nil, "ls-files", "--stage", "-z")
+		staged, err := r.gitWithInput(env, nil, "ls-files", "--stage", "-z")
 		if err != nil {
 			return "", err
 		}
@@ -446,14 +446,14 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 			}
 		}
 	}
-	tree, err := gitCmd(r.Root, env, nil, "write-tree")
+	tree, err := r.gitWithInput(env, nil, "write-tree")
 	if err != nil {
 		return "", err
 	}
 	headTree, _ := r.value("rev-parse", "--verify", "HEAD^{tree}")
 	result := "No new changes"
 	if strings.TrimSpace(string(tree)) != headTree && (base != "--empty" || len(adds) > 0) {
-		out, err := gitCmd(r.Root, env, nil, "commit", "-m", "muh-disk: commit from "+r.Device)
+		out, err := r.gitWithInput(env, nil, "commit", "-m", "muh-disk: commit from "+r.Device)
 		if err != nil {
 			return "", err
 		}

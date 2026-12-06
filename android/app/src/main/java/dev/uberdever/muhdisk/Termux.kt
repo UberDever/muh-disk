@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import java.util.UUID
 
+internal const val helperVersion = "0.2.10"
 internal const val permission = "com.termux.permission.RUN_COMMAND"
 private const val prefix = "com.termux.RUN_COMMAND_"
 internal fun Context.bridgeState() = getSharedPreferences("termux", Context.MODE_PRIVATE)
@@ -70,7 +71,7 @@ class CommandResult : BroadcastReceiver() {
         if (purpose in setOf("create", "delete", "peer", "pair", "install")) {
             edit.putString("$purpose:finished", id).putBoolean("$purpose:success", ok)
         }
-        if (ok && purpose == "install") edit.putString("helperVersion", "0.2.7")
+        if (ok && purpose == "install") edit.putString("helperVersion", helperVersion)
         if (ok && (purpose == "peer" || purpose == "pair")) edit.putString("peers:mutation", id)
         if (ok && purpose in setOf("create", "update", "delete")) {
             edit.putString("repos:mutation", id)

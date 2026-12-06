@@ -32,13 +32,14 @@ muh-disk repo update --stage=false ~/disk
 muh-disk repo delete ~/disk
 ```
 
-On Android, tap **New repository**, choose or enter a folder, then tap **Create repository**. It opens immediately. To reopen it later, tap its path on the home screen. Inside the repository, **Status** shows its details and **Repository settings** lets you update or forget it. Forgetting keeps your files and Git history on disk.
+On Android, tap **New repository → Create repository** to use **Internal storage → Documents → muh-disk**. You can edit the path or tap **Choose folder** before creating it. It opens immediately. To reopen it later, tap its path on the home screen. Inside the repository, **Status** shows its details and **Repository settings** lets you update or forget it. Forgetting keeps your files and Git history on disk.
 
 ## Install on Android
 
 1. Install the APK and Termux in the same Android profile. Open Termux once to initialize it, then return to muh-disk.
 2. Tap **Set up Termux → Grant Termux command access** and allow it. If Android skips the prompt, tap **Open muh-disk settings → Permissions → Additional permissions → Run commands in Termux environment → Allow** and return to muh-disk. If external commands are disabled, tap **Enable Termux commands** and select **Termux → .termux → termux.properties** in the Android file picker. This enables external commands for apps you grant Termux command permission.
 3. Tap **Install Termux tools**. The app installs its bundled helper for your CPU and requests Git and OpenSSH from Termux’s package repository. For photos or other shared files, tap **Grant shared folder access → Open Termux settings → Permissions**. On GrapheneOS, enable **Storage Scopes** for Termux and add your repository folder.
+   When upgrading from 0.2.9, tap **Update Termux tools** on the home screen and again in device setup. The helper scopes Git ownership exceptions to its own commands for the selected shared folder. For incoming SSH sync or standalone Git, open **Repository settings → Trust this folder in Termux Git**. Use **Remove Git trust for this folder** there to revoke the exact entry. Retry **Create repository** for a folder whose first enrollment failed.
 4. Go back to **Repositories** and open or create your worktree. Tap **Add peer**, enter the remote IP (or `user@IP`) and tap **Pair via SSH**. Verify the destination’s SSH fingerprint, answer the login or key prompts, and pick a repository if prompted. These dialogs appear inside muh-disk.
 5. Inside the repository, tap **Sync now** to exchange committed Git changes and send available media. For new phone files, tap **Review and commit changes**, **Commit reviewed changes**, then **Sync now**. Delivery progress appears in **Delivery jobs**.
 
@@ -86,7 +87,7 @@ muh-disk repo show .
 - `repo changes --sync` lists missing paths and reappearing deleted files after integrating peers. Use `repo commit --delete 'path'` to confirm removal and `repo commit --restore 'path'` to confirm restoration. Both flags can be repeated. A missing photo on a device that has only metadata stays tracked. Metadata removal leaves existing external payloads and transfer jobs under manual control.
 - Git stores pointers in `.muh-disk/blobs/`. Confirmed deletion records in `.muh-disk/deleted/` let a device with shallow history recognize a reappearing file. Use `muh-disk repo commit` for ordinary snapshots. A manual `git add -A` can stage external payloads or unconfirmed removals.
 - `--history full`, `none`, or e.g. `30d` controls how much remote history a fresh worktree fetches. `none` fetches the latest snapshot. Later syncs preserve local commits. Re-select `full` and sync with a full peer to deepen a shallow worktree.
-- Staged bytes, local baselines, jobs and partials live under the Git directory's `muh-disk/` subdirectory. Enrolled paths live in the user's configuration directory. Peers publish commits to private Git refs, then fast-forward the receiver’s checked-out branch under its metadata lock. An untracked file, including an ignored file, that blocks an incoming path must be moved before sync can proceed.
+- On Android shared storage without file-lock support, processes coordinate using a temporary kernel lock. Repository state stays in the Git directory you chose. Staged bytes, local baselines, jobs and partials live under the Git directory's `muh-disk/` subdirectory. The device-wide repository list is in `$XDG_CONFIG_HOME/muh-disk/repos` (normally `~/.config/muh-disk/repos` in Termux). For a new repository you can choose **Repository options → Separate Git directory** to set the location of both Git metadata and muh-disk’s repository state. Peers publish commits to private Git refs, then fast-forward the receiver’s checked-out branch under its metadata lock. An untracked file, including an ignored file, that blocks an incoming path must be moved before sync can proceed.
 
 ## Build locally
 

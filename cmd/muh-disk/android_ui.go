@@ -86,6 +86,13 @@ func runUI(args []string, w io.Writer) error {
 		return err
 	}
 	if !pairing {
+		if len(args) == 4 && args[0] == "--repo" && args[2] == "shared-git-trust" {
+			switch args[3] {
+			case "enable", "remove":
+				return disk.SetSharedGitTrust(args[1], args[3] == "enable")
+			}
+			return errors.New("choose enable or remove")
+		}
 		if len(args) == 3 && args[0] == "--repo" && args[2] == "sync-now" {
 			r, err := disk.Open(args[1])
 			if err != nil {
