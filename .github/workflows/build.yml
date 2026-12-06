@@ -78,6 +78,18 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 90
+      - name: Fetch the published artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: muh-disk-${{ github.run_number }}
+          path: downloaded
+      - name: Verify the downloads
+        working-directory: downloaded
+        run: |
+          sha256sum -c SHA256SUMS
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify muh-disk.apk
+          tar -xzf muh-disk-linux-amd64.tar.gz muh-disk
+          ./muh-disk pointer ../docs/design.md
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
