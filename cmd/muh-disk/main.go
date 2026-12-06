@@ -150,6 +150,11 @@ func run(args []string, w io.Writer) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return disk.Daemon(ctx, w, *interval)
+	case "integrate-push":
+		if len(args) != 1 {
+			return errors.New("invalid push request")
+		}
+		return disk.IntegratePush(args[0])
 	case "receive-pack":
 		if len(args) != 1 {
 			return errors.New("invalid Git receiver path")

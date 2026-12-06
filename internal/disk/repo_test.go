@@ -2,7 +2,9 @@ package disk
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -328,5 +330,82 @@ func TestShallowSnapshotPreservesConfirmedDeletion(t *testing.T) {
 	}
 	if _, e = b.Payload("old.jpg"); e == nil {
 		t.Fatal("restored implicitly")
+	}
+}
+
+func TestIgnoredLocalFileBlocksSync(t *testing.T) {
+	for _, direction := range []string{"push", "pull"} {
+		for _, existing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/existing=%t", direction, existing), func(t *testing.T) {
+				base := sandbox(t)
+				a, b := setupTest(t, filepath.Join(base, "a")), setupTest(t, filepath.Join(base, "b"))
+				if existing {
+					put(t, a.Root, "shared.txt", "shared")
+					gitTest(t, a, "add", "shared.txt")
+					gitTest(t, a, "commit", "-m", "shared")
+					gitTest(t, b, "fetch", a.Root, a.Branch)
+					gitTest(t, b, "merge", "--ff-only", "FETCH_HEAD")
+				}
+				put(t, a.Root, "private.txt", "incoming")
+				gitTest(t, a, "add", "private.txt")
+				gitTest(t, a, "commit", "-m", "incoming")
+				put(t, b.Root, ".git/info/exclude", "private.txt\n")
+				put(t, b.Root, "private.txt", "local")
+				sender, peer := a, b
+				if direction == "pull" {
+					sender, peer = b, a
+				}
+				if err := sender.Peer("peer", peer.Root); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := sender.Sync(); err == nil || !strings.Contains(err.Error(), "private.txt") {
+					t.Fatalf("expected collision, got %v", err)
+				}
+				if got := get(t, b.Root, "private.txt"); got != "local" {
+					t.Fatalf("lost local bytes: %q", got)
+				}
+				if b.hasHead() != existing {
+					t.Fatal("receiver HEAD changed")
+				}
+				if _, e := b.git("ls-files", "--error-unmatch", "private.txt"); e == nil {
+					t.Fatal("receiver index changed")
+				}
+			})
+		}
+	}
+}
+
+func TestTrackedFileVanishesDuringAdd(t *testing.T) {
+	base := sandbox(t)
+	r := setupTest(t, filepath.Join(base, "repo"))
+	put(t, r.Root, "file.txt", "before")
+	gitTest(t, r, "add", "file.txt")
+	gitTest(t, r, "commit", "-m", "tracked")
+	head := gitTest(t, r, "rev-parse", "HEAD")
+	index := get(t, r.Root, ".git/index")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_GIT", git)
+	t.Setenv("RACE_FILE", filepath.Join(r.Root, "file.txt"))
+	put(t, base, "bin/git", `#!/bin/sh
+for arg do
+    if [ "$arg" = "--pathspec-file-nul" ]; then
+        rm -- "$RACE_FILE" || exit 1
+        break
+    fi
+done
+exec "$REAL_GIT" "$@"
+`)
+	if err := os.Chmod(filepath.Join(base, "bin/git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(base, "bin")+":"+os.Getenv("PATH"))
+	if _, err = r.Commit(nil, nil); err == nil || !strings.Contains(err.Error(), "during staging") {
+		t.Fatalf("expected aborted staging, got %v", err)
+	}
+	if get(t, r.Root, ".git/index") != index || gitTest(t, r, "rev-parse", "HEAD") != head {
+		t.Fatal("failed commit changed index or HEAD")
 	}
 }

@@ -1,12 +1,16 @@
 package disk
 
 import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type integration struct {
@@ -105,11 +109,7 @@ func (r *Repo) integrate() (integration, error) {
 				return plan, fmt.Errorf("fetch from %s: %w", p, err)
 			}
 		}
-		if !r.hasHead() {
-			_, err = r.git("merge", "--ff-only", track)
-		} else {
-			_, err = r.git("merge", "--ff", "--no-edit", "--allow-unrelated-histories", track)
-		}
+		err = r.mergePeer(track, false)
 		if err != nil {
 			return plan, fmt.Errorf("integrate %s in %s: %w; inspect git status, resolve and run sync again", p, r.Root, err)
 		}
@@ -141,29 +141,100 @@ func (r *Repo) push(peer, revision string) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"push", "--porcelain"}
-	if host != "" {
-		args = append(args, "--receive-pack=muh-disk receive-pack")
-	} else {
-		dest, err := Open(path)
-		if err != nil {
-			return err
-		}
-		release, err := lock(dest.State, "metadata.lock", true)
-		if err != nil {
-			return err
-		}
-		defer release()
-		if dest.Branch != r.Branch {
-			return fmt.Errorf("peer branch %s differs from %s", dest.Branch, r.Branch)
+	inbox := "refs/muh-disk/inbox/" + revision
+	if _, err := r.git("push", "--porcelain", "--", target, revision+":"+inbox); err != nil {
+		return err
+	}
+	arg := base64.RawURLEncoding.EncodeToString(encode(path, r.Branch, revision))
+	if host == "" {
+		return IntegratePush(arg)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "--", host, "muh-disk", "integrate-push", arg).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("integrate-push: %w: %s", err, out)
+	}
+	return nil
+}
+
+func IntegratePush(arg string) error {
+	raw, err := base64.RawURLEncoding.DecodeString(arg)
+	if err != nil {
+		return err
+	}
+	fields, err := decode(raw)
+	if err != nil || len(fields) != 3 {
+		return errors.New("invalid push request")
+	}
+	path, branch, revision := fields[0], fields[1], fields[2]
+	if _, err := hex.DecodeString(revision); err != nil || (len(revision) != 40 && len(revision) != 64) {
+		return errors.New("invalid commit ID")
+	}
+	r, err := Open(path)
+	if err != nil {
+		return err
+	}
+	release, err := lock(r.State, "metadata.lock", true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	current, err := r.value("symbolic-ref", "HEAD")
+	if err != nil || current != "refs/heads/"+branch || r.Root != path {
+		return errors.New("peer worktree or branch changed")
+	}
+	if err := r.checkMerge(); err != nil {
+		return err
+	}
+	inbox := "refs/muh-disk/inbox/" + revision
+	id, err := r.value("rev-parse", "--verify", inbox+"^{commit}")
+	if err != nil || id != revision {
+		return errors.New("incoming commit unavailable")
+	}
+	return r.mergePeer(revision, true)
+}
+
+func (r *Repo) mergePeer(ref string, fastForward bool) error {
+	// Unborn-branch merges can bypass Git's usual ignored-file protection.
+	// Include ignored paths and detect both file/directory collision directions.
+	incoming, err := r.git("ls-tree", "-rz", "--name-only", ref)
+	if err != nil {
+		return err
+	}
+	files, dirs := map[string]bool{}, map[string]bool{}
+	for _, p := range split0(incoming) {
+		files[p] = true
+		for d := filepath.Dir(p); d != "."; d = filepath.Dir(d) {
+			dirs[d] = true
 		}
 	}
-	args = append(args, "--", target, revision+":refs/heads/"+r.Branch)
-	_, err = r.git(args...)
+	others, err := r.git("ls-files", "--others", "-z")
+	if err != nil {
+		return err
+	}
+	for _, p := range split0(others) {
+		p = strings.TrimSuffix(p, "/")
+		if dirs[p] {
+			return fmt.Errorf("untracked file %q blocks incoming directory", p)
+		}
+		for d := p; d != "."; d = filepath.Dir(d) {
+			if files[d] {
+				return fmt.Errorf("untracked path %q blocks incoming file %q", p, d)
+			}
+		}
+	}
+	args := []string{"merge", "--no-overwrite-ignore"}
+	if fastForward || !r.hasHead() {
+		args = append(args, "--ff-only")
+	} else {
+		args = append(args, "--ff", "--no-edit", "--allow-unrelated-histories")
+	}
+	_, err = r.git(append(args, ref)...)
 	return err
 }
 
-// ReceivePack serializes an incoming Git push with commits and blob publication.
+// ReceivePack supports older SSH clients while refusing their direct worktree updates.
 func ReceivePack(path string) error {
 	r, err := Open(path)
 	if err != nil {
@@ -174,7 +245,7 @@ func ReceivePack(path string) error {
 		return err
 	}
 	defer release()
-	cmd := exec.Command("git", "receive-pack", r.Root)
+	cmd := exec.Command("git", "-c", "receive.denyCurrentBranch=refuse", "receive-pack", r.Root)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

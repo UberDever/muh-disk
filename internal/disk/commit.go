@@ -429,6 +429,22 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 		if _, err = gitCmd(r.Root, env, nulPaths(adds), "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 			return "", err
 		}
+		staged, err := gitCmd(r.Root, env, nil, "ls-files", "--stage", "-z")
+		if err != nil {
+			return "", err
+		}
+		regularPaths := map[string]bool{}
+		for _, entry := range split0(staged) {
+			header, path, ok := strings.Cut(entry, "\t")
+			if ok && (strings.HasPrefix(header, "100644 ") || strings.HasPrefix(header, "100755 ")) {
+				regularPaths[path] = true
+			}
+		}
+		for _, path := range adds {
+			if !regularPaths[path] {
+				return "", fmt.Errorf("file %q disappeared or changed type during staging; inspect it and retry", path)
+			}
+		}
 	}
 	tree, err := gitCmd(r.Root, env, nil, "write-tree")
 	if err != nil {

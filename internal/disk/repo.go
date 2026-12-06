@@ -233,9 +233,6 @@ func Setup(path string, o Options) (*Repo, error) {
 			return nil, err
 		}
 	}
-	if _, err = r.git("config", "--local", "receive.denyCurrentBranch", "updateInstead"); err != nil {
-		return nil, err
-	}
 	if err = r.saveConfig(); err != nil {
 		return nil, err
 	}

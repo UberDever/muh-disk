@@ -51,7 +51,7 @@ muh-disk status
 - `changes --sync` lists missing paths and reappearing deleted files after integrating peers. Use `commit --delete 'path'` to confirm removal and `commit --restore 'path'` to confirm restoration. Both flags can be repeated. A missing photo on a device that has only metadata stays tracked. Metadata removal leaves existing external payloads and transfer jobs under manual control.
 - Git stores pointers in `.muh-disk/blobs/`. Confirmed deletion records in `.muh-disk/deleted/` let a device with shallow history recognize a reappearing file. Use `muh-disk commit` for ordinary snapshots. A manual `git add -A` can stage external payloads or unconfirmed removals.
 - `--history full`, `none`, or e.g. `30d` controls how much remote history a fresh worktree fetches. `none` fetches the latest snapshot. Later syncs preserve local commits. Re-select `full` and sync with a full peer to deepen a shallow worktree.
-- Staged bytes, local baselines, jobs and partials live under the Git directory's `muh-disk/` subdirectory. Enrolled paths live in the user's configuration directory. Setup enables Git's `receive.denyCurrentBranch=updateInstead` on the enrolled worktree for checked-out branch updates.
+- Staged bytes, local baselines, jobs and partials live under the Git directory's `muh-disk/` subdirectory. Enrolled paths live in the user's configuration directory. Peers publish commits to private Git refs, then fast-forward the receiver’s checked-out branch under its metadata lock. An untracked file, including an ignored file, that blocks an incoming path must be moved before sync can proceed.
 
 ## Build locally
 
