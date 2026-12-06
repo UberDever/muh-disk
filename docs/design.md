@@ -40,7 +40,8 @@ Brief: User commits changes in the repo
 Flow
 
 - User selects "commit repo"
-- goto SyncRepo
+- goto SyncRepo, and back
+- goto ConfirmDeletions, and back
 - On failure:
     + goto: ResolveConflits
 - System creates a commit with a generated message locally
@@ -101,3 +102,13 @@ Brief: System asynchronously transfers files TO the destination
 
 - User enters device identity
 - User provides (additional settings?)
+
+## UC8 ConfirmDeletions
+
+- Brief: User confirms deletions of files
+
+- System discovers local paths in the repo
+- System discovers paths known to git
+- System marks certain paths missing
+- User marks missing paths as deleted ones
+- System records this paths as git deleted
