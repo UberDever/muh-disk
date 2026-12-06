@@ -1,7 +1,7 @@
 # Glossary
 
 Repository -- a git repository, with associated directory, rules for
-syncing and history preservation
+syncing and history preservation; lives wherever
 
 Blob sync -- contrary to regular sync, only git metadata is synced
 and payload is transfered asynchronously
@@ -120,3 +120,10 @@ Brief: System asynchronously transfers files TO the destination
 # System Requirements Specification
 
 ## Software stack
+
+- Golang, Kotlin
+- Linux, android are platforms
+- Git
+- Golang standard lib
+- Jetpack Compose, gomobile bind
+- GPL 3.0
