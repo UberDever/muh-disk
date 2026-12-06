@@ -1,33 +1,236 @@
 package main
 
 import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/UberDever/muh-disk/blob"
+	"github.com/UberDever/muh-disk/internal/disk"
 )
 
+const usage = `muh-disk manages a Git worktree and sends external blobs to its peers.
+
+  muh-disk setup [--device NAME] [--mime RULES] [--stage=true|false]
+                 [--history full|none|Nd] [--git-dir DIR] DIRECTORY
+  muh-disk repos                       List enrolled worktrees
+  muh-disk daemon [--interval 15s]     Run the delivery worker in the foreground
+  muh-disk pointer FILE                Inspect a file's SHA-256 and size
+
+Within an enrolled worktree, or with muh-disk --repo DIRECTORY:
+  peer NAME TARGET       Configure a local path or SSH host:/absolute/worktree
+  changes [--sync]       List missing paths and candidates for restoration
+  commit [--delete PATH] [--restore PATH]
+                         Sync, commit all files, publish and queue blobs
+  sync                   Fetch, integrate and publish Git metadata
+  transfer               Queue locally available blobs for configured peers
+  status                 Show settings, peers, conflicts and delivery progress
+  work                   Process the pending deliveries once
+  pause|resume|cancel|retry ID
+                         Control an individual delivery
+`
+
 func main() {
-	if len(os.Args) != 3 || os.Args[1] != "pointer" {
-		fmt.Fprintln(os.Stderr, "usage: muh-disk pointer FILE")
-		os.Exit(2)
-	}
-	if err := printPointer(os.Args[2]); err != nil {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func printPointer(path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
+type paths []string
+
+func (p *paths) String() string     { return fmt.Sprint([]string(*p)) }
+func (p *paths) Set(s string) error { *p = append(*p, s); return nil }
+func listLine(w io.Writer, kind, path string, machine bool) {
+	if machine {
+		fmt.Fprintf(w, "%s\t%s\n", kind, base64.RawURLEncoding.EncodeToString([]byte(path)))
+	} else {
+		fmt.Fprintf(w, "%s  %q\n", kind, path)
 	}
-	defer file.Close()
-	record, err := blob.Pointer(file)
-	if err != nil {
-		return err
+}
+func run(args []string, w io.Writer) error {
+	global := flag.NewFlagSet("muh-disk", flag.ContinueOnError)
+	global.SetOutput(w)
+	global.Usage = func() { fmt.Fprint(w, usage) }
+	dir := global.String("repo", ".", "worktree")
+	if e := global.Parse(args); e != nil {
+		if errors.Is(e, flag.ErrHelp) {
+			return nil
+		}
+		return e
 	}
-	_, err = fmt.Print(record)
-	return err
+	args = global.Args()
+	if len(args) == 0 || args[0] == "help" {
+		fmt.Fprint(w, usage)
+		return nil
+	}
+	name, args := args[0], args[1:]
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(w)
+	switch name {
+	case "setup":
+		opt := disk.Defaults()
+		device := fs.String("device", opt.Device, "local device identity")
+		history := fs.String("history", opt.History, "initial fetch history")
+		mime := fs.String("mime", opt.MIME, "comma-separated blob MIME rules")
+		stage := fs.Bool("stage", opt.Stage, "retain copies for delivery")
+		gitdir := fs.String("git-dir", "", "separate Git directory for a new worktree")
+		if e := fs.Parse(args); e != nil {
+			return e
+		}
+		if fs.NArg() != 1 {
+			return errors.New("usage: muh-disk setup [options] DIRECTORY")
+		}
+		if existing, e := disk.Open(fs.Arg(0)); e == nil {
+			opt = existing.Options
+		} else {
+			opt = disk.Defaults()
+		}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "device":
+				opt.Device = *device
+			case "history":
+				opt.History = *history
+			case "mime":
+				opt.MIME = *mime
+			case "stage":
+				opt.Stage = *stage
+			case "git-dir":
+				opt.GitDir = *gitdir
+			}
+		})
+		r, e := disk.Setup(fs.Arg(0), opt)
+		if e == nil {
+			fmt.Fprintln(w, "Enrolled", r.Root)
+		}
+		return e
+	case "repos":
+		porcelain := fs.Bool("porcelain", false, "machine-readable list")
+		if e := fs.Parse(args); e != nil {
+			return e
+		}
+		if fs.NArg() != 0 {
+			return errors.New("usage: muh-disk repos [--porcelain]")
+		}
+		repos, e := disk.Repos()
+		for _, p := range repos {
+			listLine(w, "repo", p, *porcelain)
+		}
+		return e
+	case "pointer":
+		if len(args) != 1 {
+			return errors.New("usage: muh-disk pointer FILE")
+		}
+		f, e := os.Open(args[0])
+		if e != nil {
+			return e
+		}
+		defer f.Close()
+		p, e := blob.Pointer(f)
+		if e == nil {
+			fmt.Fprint(w, p)
+		}
+		return e
+	case "daemon":
+		interval := fs.Duration("interval", 15*time.Second, "time between sweeps")
+		if e := fs.Parse(args); e != nil {
+			return e
+		}
+		if fs.NArg() != 0 || *interval <= 0 {
+			return errors.New("usage: muh-disk daemon [--interval 15s]")
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return disk.Daemon(ctx, w, *interval)
+	case "receive-pack":
+		if len(args) != 1 {
+			return errors.New("invalid Git receiver path")
+		}
+		return disk.ReceivePack(args[0])
+	case "receive":
+		if len(args) != 1 {
+			return errors.New("invalid delivery request")
+		}
+		return disk.Receive(args[0], os.Stdin, w)
+	}
+	r, e := disk.Open(*dir)
+	if e != nil {
+		return e
+	}
+	switch name {
+	case "peer":
+		if len(args) != 2 {
+			return errors.New("usage: muh-disk peer NAME TARGET")
+		}
+		return r.Peer(args[0], args[1])
+	case "changes":
+		porcelain := fs.Bool("porcelain", false, "machine-readable list")
+		sync := fs.Bool("sync", false, "integrate metadata before comparing")
+		if e := fs.Parse(args); e != nil {
+			return e
+		}
+		if fs.NArg() != 0 {
+			return errors.New("usage: muh-disk changes [--sync] [--porcelain]")
+		}
+		items, e := r.Changes(*sync)
+		for _, c := range items {
+			listLine(w, c.Kind, c.Path, *porcelain)
+		}
+		return e
+	case "commit":
+		var del, restore paths
+		fs.Var(&del, "delete", "confirm missing path (repeatable)")
+		fs.Var(&restore, "restore", "confirm re-addition (repeatable)")
+		if e := fs.Parse(args); e != nil {
+			return e
+		}
+		if fs.NArg() != 0 {
+			return errors.New("commit accepts --delete PATH or --restore PATH; all other files are scanned automatically")
+		}
+		info, e := r.Commit(del, restore)
+		if info != "" {
+			fmt.Fprintln(w, info)
+		}
+		return e
+	case "pause", "resume", "retry", "cancel":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: muh-disk %s ID", name)
+		}
+		return r.Control(name, args[0])
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("unexpected arguments to %s", name)
+	}
+	switch name {
+	case "status":
+		s, e := r.Status()
+		if e == nil {
+			fmt.Fprintln(w, s)
+		}
+		return e
+	case "sync":
+		s, e := r.Sync()
+		if s != "" {
+			fmt.Fprintln(w, s)
+		}
+		return e
+	case "transfer":
+		if e := r.Transfer(); e != nil {
+			return e
+		}
+		fmt.Fprintln(w, "Delivery queue updated. Run work or start the daemon.")
+		return nil
+	case "work":
+		return r.Work()
+	default:
+		return fmt.Errorf("unknown command %q; run muh-disk help", name)
+	}
 }
