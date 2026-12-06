@@ -116,3 +116,7 @@ Brief: System asynchronously transfers files TO the destination
 - System marks certain paths readded ({local} - {known}, forall p: p was deleted before)
 - User marks readded files as added back
 - System records this paths as git added
+
+# System Requirements Specification
+
+## Software stack
