@@ -409,3 +409,43 @@ exec "$REAL_GIT" "$@"
 		t.Fatal("failed commit changed index or HEAD")
 	}
 }
+
+func TestPublishOfflineStorageRuleChange(t *testing.T) {
+	base := sandbox(t)
+	a := setupTest(t, filepath.Join(base, "a"))
+	b := setupTest(t, filepath.Join(base, "b"))
+	opts := a.Options
+	opts.MIME = ""
+	var e error
+	a, e = Setup(a.Root, opts)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = a.Peer("b", b.Root); e != nil {
+		t.Fatal(e)
+	}
+	put(t, a.Root, "photo.jpg", "previously inline")
+	if _, e = a.Commit(nil, nil); e != nil {
+		t.Fatal(e)
+	}
+	if e = a.Peer("b", filepath.Join(base, "asleep")); e != nil {
+		t.Fatal(e)
+	}
+	opts.MIME = "image/*"
+	a, e = Setup(a.Root, opts)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = a.Commit(nil, nil); e != nil {
+		t.Fatal(e)
+	}
+	if e = a.Peer("b", b.Root); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = a.Sync(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = b.Payload("photo.jpg"); e != nil {
+		t.Fatal(e)
+	}
+}

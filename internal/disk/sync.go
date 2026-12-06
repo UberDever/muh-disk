@@ -181,7 +181,9 @@ func IntegratePush(arg string) error {
 	}
 	defer release()
 	current, err := r.value("symbolic-ref", "HEAD")
-	if err != nil || current != "refs/heads/"+branch || r.Root != path {
+	selected, pathErr := os.Stat(path)
+	worktree, rootErr := os.Stat(r.Root)
+	if err != nil || current != "refs/heads/"+branch || pathErr != nil || rootErr != nil || !os.SameFile(selected, worktree) {
 		return errors.New("peer worktree or branch changed")
 	}
 	if err := r.checkMerge(); err != nil {
@@ -190,12 +192,24 @@ func IntegratePush(arg string) error {
 	inbox := "refs/muh-disk/inbox/" + revision
 	id, err := r.value("rev-parse", "--verify", inbox+"^{commit}")
 	if err != nil || id != revision {
+		if _, exists := r.git("merge-base", "--is-ancestor", revision, "HEAD"); exists == nil {
+			return nil
+		}
 		return errors.New("incoming commit unavailable")
 	}
-	return r.mergePeer(revision, true)
+	if err := r.mergePeer(revision, true); err != nil {
+		return err
+	}
+	_, err = r.git("update-ref", "-d", inbox, revision)
+	return err
 }
 
 func (r *Repo) mergePeer(ref string, fastForward bool) error {
+	if r.hasHead() {
+		if _, err := r.git("merge-base", "--is-ancestor", ref, "HEAD"); err == nil {
+			return nil
+		}
+	}
 	// Unborn-branch merges can bypass Git's usual ignored-file protection.
 	// Include ignored paths and detect both file/directory collision directions.
 	incoming, err := r.git("ls-tree", "-rz", "--name-only", ref)
@@ -232,20 +246,4 @@ func (r *Repo) mergePeer(ref string, fastForward bool) error {
 	}
 	_, err = r.git(append(args, ref)...)
 	return err
-}
-
-// ReceivePack supports older SSH clients while refusing their direct worktree updates.
-func ReceivePack(path string) error {
-	r, err := Open(path)
-	if err != nil {
-		return err
-	}
-	release, err := lock(r.State, "metadata.lock", true)
-	if err != nil {
-		return err
-	}
-	defer release()
-	cmd := exec.Command("git", "-c", "receive.denyCurrentBranch=refuse", "receive-pack", r.Root)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
 }

@@ -155,11 +155,7 @@ func run(args []string, w io.Writer) error {
 			return errors.New("invalid push request")
 		}
 		return disk.IntegratePush(args[0])
-	case "receive-pack":
-		if len(args) != 1 {
-			return errors.New("invalid Git receiver path")
-		}
-		return disk.ReceivePack(args[0])
+
 	case "receive":
 		if len(args) != 1 {
 			return errors.New("invalid delivery request")
