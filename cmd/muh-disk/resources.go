@@ -2,13 +2,23 @@ package main
 
 const peerUsage = `Manage named connections for the current worktree. Select another with --repo DIRECTORY.
 
+  muh-disk peer pair [--port PORT] [--name NAME] [user@]IP
   muh-disk peer list [--porcelain]
   muh-disk peer show NAME
   muh-disk peer create NAME TARGET
   muh-disk peer update NAME TARGET
   muh-disk peer delete NAME
 
-Example: muh-disk peer create tablet me@192.168.1.12:/home/me/disk
+Pair with another device: muh-disk peer pair 192.168.1.12
+For Termux as the destination: muh-disk peer pair --port 8022 192.168.1.12
+The other device needs sshd, muh-disk on its SSH PATH and an enrolled folder.
+Verify the host fingerprint on first login. Pair uses your SSH login and
+existing key, or offers to create one and install its public half. An encrypted
+key needs an unlocked ssh-agent. Choose a folder if the remote lists several.
+Outside a worktree, pair selects a local enrolled folder the same way.
+Pair again from the other device if it also needs to initiate connections.
+
+Manual example: muh-disk peer create tablet me@192.168.1.12:/home/me/disk
 TARGET is an absolute local path or SSH [user@]host:/absolute/worktree.
 Run muh-disk device show on the other device for its address and peer command.
 The list contains manually configured destinations. Updating or deleting a
@@ -38,7 +48,7 @@ var resources = map[string]struct {
 	verbs map[string]string
 }{
 	"repo":   {repoUsage, map[string]string{"create": "repo create", "list": "repo list", "show": "repo show", "update": "repo update", "delete": "repo delete", "changes": "changes", "commit": "commit", "sync": "sync"}},
-	"peer":   {peerUsage, map[string]string{"list": "peer list", "show": "peer show", "create": "peer create", "update": "peer update", "delete": "peer delete"}},
+	"peer":   {peerUsage, map[string]string{"pair": "peer pair", "list": "peer list", "show": "peer show", "create": "peer create", "update": "peer update", "delete": "peer delete"}},
 	"job":    {jobUsage, map[string]string{"list": "job list", "show": "job show", "enqueue": "transfer", "pause": "pause", "resume": "resume", "retry": "retry", "cancel": "cancel"}},
 	"worker": {workerUsage, map[string]string{"once": "work", "run": "daemon"}},
 	"device": {deviceUsage, map[string]string{"show": "whoami"}},

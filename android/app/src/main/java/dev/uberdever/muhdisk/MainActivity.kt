@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putString("selected", path).apply()
         }
         fun request(args: List<String>, purpose: String, local: Boolean = false): String? {
-            if (purpose in setOf("sync", "create", "update", "delete", "peer", "work", "commit")) reviewId = null
+            if (purpose in setOf("sync", "create", "update", "delete", "peer", "pair", "work", "commit")) reviewId = null
             return if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
                 granted = false
                 message("Grant Termux command access first.")
@@ -170,6 +170,16 @@ class MainActivity : ComponentActivity() {
                     fun listPeers() { request(listOf("peer", "list", "--porcelain"), "peers", true) }
                     LaunchedEffect(repo, granted, state["peers:mutation"]) {
                         if (valid && granted) listPeers()
+                    }
+                    var address by rememberSaveable { mutableStateOf("") }
+                    var port by rememberSaveable { mutableStateOf("") }
+                    Field("Remote IP or user@host", address) { address = it }
+                    Field("SSH port (optional, Termux usually 8022)", port) { port = it }
+                    Action("Pair via SSH", (repo.isBlank() || valid) && address.isNotBlank() &&
+                        (port.isBlank() || port.toIntOrNull() in 1..65535)) {
+                        val args = mutableListOf("peer", "pair")
+                        if (port.isNotBlank()) args.addAll(listOf("--port", port))
+                        request(args + listOf("--", address.trim()), "pair", valid)
                     }
                     Action("List configured peers", valid) { listPeers() }
                     if (state["peers:repo"] == repo) {

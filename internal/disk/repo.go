@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,34 @@ var mimeRE = regexp.MustCompile("^[a-zA-Z0-9.+_-]+/([a-zA-Z0-9.+_-]+|[*])$")
 func Endpoint(s string) (host, path string, err error) {
 	if filepath.IsAbs(s) {
 		return "", filepath.Clean(s), nil
+	}
+	if strings.HasPrefix(s, "ssh://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return "", "", err
+		}
+		address := u.Hostname()
+		if u.User != nil {
+			if _, ok := u.User.Password(); ok {
+				return "", "", errors.New("password in peer URL")
+			}
+			address = u.User.Username() + "@" + address
+		}
+		port := 0
+		if u.Port() != "" {
+			port, err = strconv.Atoi(u.Port())
+			if err != nil || port == 0 {
+				return "", "", errors.New("invalid SSH port")
+			}
+		}
+		host, err := pairHost(address, port)
+		if err != nil {
+			return "", "", err
+		}
+		if host.Host != u.Host || u.RawQuery != "" || u.Fragment != "" || !filepath.IsAbs(u.Path) || strings.ContainsAny(u.Path, "\r\n\x00") {
+			return "", "", errors.New("invalid SSH repository URL")
+		}
+		return host.String(), u.Path, nil
 	}
 	h, p, ok := strings.Cut(s, ":")
 	if !ok || !hostRE.MatchString(h) || !filepath.IsAbs(p) || strings.ContainsAny(p, "\r\n\x00") {
@@ -278,6 +307,13 @@ func (r *Repo) ChangePeer(action, name, target string) error {
 	case "update", "delete":
 		if !exists {
 			return fmt.Errorf("unknown peer %q", name)
+		}
+	case "pair":
+		if exists {
+			if r.Peers[name] == target {
+				return nil
+			}
+			return fmt.Errorf("peer %q has another destination; choose --name NAME", name)
 		}
 	case "set": // Legacy peer NAME TARGET.
 	default:

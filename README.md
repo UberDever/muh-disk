@@ -55,6 +55,14 @@ muh-disk peer delete tablet
 
 Updating or deleting a peer changes future syncs and new deliveries. Existing jobs keep their destination. Use `muh-disk job list` and `muh-disk job cancel ID` to stop one.
 
+## Pair by IP
+
+On each destination, run an SSH server, install `muh-disk` on its SSH PATH and enroll a folder. On a Termux destination run `sshd` and set a login password with `passwd` if you use password authentication for the first login.
+
+From your local enrolled worktree, run `muh-disk peer pair 192.168.1.12`. Use `user@IP` for a different SSH login or `--port 8022` before the address for a Termux destination. On Android open **Peers**, enter the address and tap **Pair via SSH**. Termux handles the interactive prompts.
+
+Verify the SSH host fingerprint and sign in when prompted. Pair uses existing unattended SSH access when available. Otherwise it uses `ssh-copy-id` to install a local public key, offering to generate one if needed. If you protect the key with a passphrase, unlock it with `ssh-add` in the agent used for sync. Pair uses the sole enrolled remote folder or asks you to pick one. Run `muh-disk repo sync` to exchange changes. To initiate sync from the second device, pair from that device too.
+
 ## Sync two devices
 
 Run `muh-disk device show` on each device. On Android, open **Repositories → Who am I? · IP and peer command** with the matching Termux helper installed. Choose an IP reachable from the other device (usually Wi-Fi). Copy the displayed peer command into the other worktree. On Termux, run `sshd` to accept incoming SSH connections. The suggested SSH configuration uses Termux’s default port 8022. Configure SSH access between your devices. The destination needs Git and `muh-disk` on its noninteractive SSH PATH. Use an SSH host alias for the username, SSH key and port (Termux sshd commonly uses 8022). Verify the host key during your first interactive SSH connection. Both worktrees must be enrolled and use the same branch.

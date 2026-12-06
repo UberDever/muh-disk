@@ -26,7 +26,8 @@ internal fun Context.execute(args: List<String>, purpose: String, repo: String =
         component = ComponentName("com.termux", "com.termux.app.RunCommandService")
         putExtra(prefix + "PATH", "/data/data/com.termux/files/usr/bin/muh-disk")
         putExtra(prefix + "ARGUMENTS", args.toTypedArray())
-        putExtra(prefix + "BACKGROUND", true)
+        putExtra(prefix + "BACKGROUND", purpose != "pair")
+        if (purpose == "pair") putExtra(prefix + "SESSION_ACTION", "0")
         putExtra(prefix + "PENDING_INTENT", pending)
     }
     val prefs = bridgeState()
@@ -35,6 +36,7 @@ internal fun Context.execute(args: List<String>, purpose: String, repo: String =
         check(startService(command) != null) { "Install Termux with RUN_COMMAND support." }
         prefs.edit().putString("message", if (purpose == "daemon")
             "Worker requested. Termux reports its result when the worker exits."
+            else if (purpose == "pair") "Continue pairing in the Termux terminal."
             else "Waiting for Termux. If no result arrives, check allow-external-apps and the Termux notification.").apply()
         id
     } catch (e: Exception) {
@@ -63,7 +65,7 @@ class CommandResult : BroadcastReceiver() {
             truncatedOutput(bundle?.getString("stderr_original_length"), stderr)
         val invalid = ok && machine && !truncated && runCatching { records(out, purpose) }.isFailure
         val edit = prefs.edit()
-        if (ok && purpose == "peer") edit.putString("peers:mutation", id)
+        if (ok && (purpose == "peer" || purpose == "pair")) edit.putString("peers:mutation", id)
         if (ok && purpose in setOf("create", "update", "delete")) {
             edit.putString("repos:mutation", id)
         }
@@ -73,6 +75,7 @@ class CommandResult : BroadcastReceiver() {
             edit.putString("$purpose:repo", intent.getStringExtra("repo"))
         }
         edit.putString("message", when {
+            purpose == "pair" -> if (ok) "Peer paired." else "Pairing failed. Check the Termux terminal."
             !ok -> "Termux command failed (exit $code, bridge $bridgeCode).\n$diagnostic"
             machine && truncated -> "Termux truncated the list. Review the full output in Termux."
             invalid -> "Termux returned an invalid list. Check the installed muh-disk CLI version."

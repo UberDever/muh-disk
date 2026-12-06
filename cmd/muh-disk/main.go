@@ -226,6 +226,16 @@ func run(args []string, w io.Writer) error {
 			}
 		}
 		return e
+	case "peer pair":
+		port := fs.Int("port", 0, "SSH port (default: SSH configuration)")
+		alias := fs.String("name", "", "local peer name (default: hostname or IP)")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("usage: muh-disk peer pair [--port PORT] [--name NAME] [user@]HOST")
+		}
+		return disk.Pair(*dir, global.NFlag() != 0, fs.Arg(0), *port, *alias, w)
 	case "whoami":
 		fs.Usage = func() {
 			fmt.Fprintln(w, "Usage: muh-disk [--repo DIRECTORY] whoami\nShow local IP addresses and the SSH peer command to run on another device.\nOutside a worktree, list all enrolled folders. Use an IP reachable from the other device.")
