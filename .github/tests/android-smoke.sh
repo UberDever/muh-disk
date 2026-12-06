@@ -21,7 +21,12 @@ cleanup() {
 }
 trap 'cleanup; cat "$android_log" >&3' EXIT
 
-timeout 180 adb wait-for-device
+for second in {1..120}; do
+    kill -0 "$emulator_pid"
+    if adb get-state 2>/dev/null | grep -Fxq device; then break; fi
+    sleep 1
+done
+timeout 15 adb wait-for-device
 timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
