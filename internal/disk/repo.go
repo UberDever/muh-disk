@@ -90,12 +90,12 @@ func (r *Repo) readConfig() error {
 }
 func (r *Repo) saveConfig() error {
 	f := []string{r.Device, r.History, r.MIME, strconv.FormatBool(r.Stage)}
-	for _, p := range r.peerNames() {
+	for _, p := range r.PeerNames() {
 		f = append(f, p, r.Peers[p])
 	}
 	return atomicFile(filepath.Join(r.State, "settings"), encode(f...))
 }
-func (r *Repo) peerNames() []string {
+func (r *Repo) PeerNames() []string {
 	var keys []string
 	for k := range r.Peers {
 		keys = append(keys, k)
@@ -243,16 +243,22 @@ func setupWorktree(path string, o Options) (*Repo, error) {
 	return r, nil
 }
 func (r *Repo) Peer(name, target string) error {
+	return r.ChangePeer("set", name, target)
+}
+
+func (r *Repo) ChangePeer(action, name, target string) error {
 	if !nameRE.MatchString(name) {
 		return errors.New("use letters, digits, dot, underscore or dash for a peer name")
 	}
-	host, path, err := Endpoint(target)
-	if err != nil {
-		return err
-	}
-	if host == "" {
-		if p, e := filepath.EvalSymlinks(path); e == nil && p == r.Root {
-			return errors.New("a repository cannot peer with itself")
+	if action != "delete" {
+		host, path, err := Endpoint(target)
+		if err != nil {
+			return err
+		}
+		if host == "" {
+			if p, e := filepath.EvalSymlinks(path); e == nil && p == r.Root {
+				return errors.New("a repository cannot peer with itself")
+			}
 		}
 	}
 	done, err := lock(r.State, "metadata.lock", true)
@@ -263,6 +269,24 @@ func (r *Repo) Peer(name, target string) error {
 	if err = r.readConfig(); err != nil {
 		return err
 	}
-	r.Peers[name] = target
+	_, exists := r.Peers[name]
+	switch action {
+	case "create":
+		if exists {
+			return fmt.Errorf("peer %q already exists", name)
+		}
+	case "update", "delete":
+		if !exists {
+			return fmt.Errorf("unknown peer %q", name)
+		}
+	case "set": // Legacy peer NAME TARGET.
+	default:
+		return fmt.Errorf("unknown peer action %q", action)
+	}
+	if action == "delete" {
+		delete(r.Peers, name)
+	} else {
+		r.Peers[name] = target
+	}
 	return r.saveConfig()
 }

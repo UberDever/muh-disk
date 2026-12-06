@@ -19,25 +19,18 @@ import (
 
 const usage = `muh-disk manages a Git worktree and sends external blobs to its peers.
 
-  muh-disk setup [--device NAME] [--mime RULES] [--stage=true|false]
-                 [--history full|none|Nd] [--git-dir DIR] DIRECTORY
-  muh-disk whoami                      Show local IPs and how to add this device as a peer
-  muh-disk repo --help                 Create, list, show, update or delete local enrollments
-  muh-disk repos                       List enrolled worktrees
-  muh-disk daemon [--interval 15s]     Run the delivery worker in the foreground
-  muh-disk pointer FILE                Inspect a file's SHA-256 and size
+Usage: muh-disk [--repo DIRECTORY] RESOURCE COMMAND [arguments]
 
-Within an enrolled worktree, or with muh-disk --repo DIRECTORY:
-  peer NAME TARGET       Configure a local path or SSH host:/absolute/worktree
-  changes [--sync]       List missing paths and candidates for restoration
-  commit [--delete PATH] [--restore PATH]
-                         Sync, commit all files, publish and queue blobs
-  sync                   Fetch, integrate and publish Git metadata
-  transfer               Queue locally available blobs for configured peers
-  status                 Show settings, peers, conflicts and delivery progress
-  work                   Process the pending deliveries once
-  pause|resume|cancel|retry ID
-                         Control an individual delivery
+  repo     Create, list, inspect, update, forget, commit or sync worktrees
+  peer     Manage this worktree's named local or SSH connections
+  job      Queue, inspect and control this worktree's blob deliveries
+  worker   Process queued deliveries once or continuously
+  device   Show local identity, IP addresses and connection instructions
+
+  muh-disk peer --help                 List commands and examples
+  muh-disk repo create ~/disk           Enroll a worktree
+  muh-disk --repo ~/disk peer list      List its configured connections
+  muh-disk pointer FILE                 Inspect a file's SHA-256 and size
 `
 
 const repoUsage = `Manage repositories on this device. Put options before DIRECTORY.
@@ -47,6 +40,12 @@ const repoUsage = `Manage repositories on this device. Put options before DIRECT
   muh-disk repo show DIRECTORY               Show settings, peers and status
   muh-disk repo update [options] DIRECTORY   Change the settings you supply
   muh-disk repo delete DIRECTORY             Forget this path on this device
+
+Within a worktree (or with --repo DIRECTORY before repo):
+  muh-disk repo changes [--sync]             Review missing or restored files
+  muh-disk repo commit [--delete PATH] [--restore PATH]
+                                             Commit, sync and queue blobs
+  muh-disk repo sync                         Exchange Git metadata with peers
 
 Example: muh-disk repo update --device laptop --stage=false ~/disk
 Run muh-disk repo create --help for setup options. Delete removes the entry
@@ -72,7 +71,7 @@ Use a path outside DIRECTORY. Omit it to keep Git metadata in DIRECTORY/.git.
 
 Run muh-disk whoami to see local IPs and the peer command for this device.
 To sync devices, enroll each worktree on the same Git branch. From each
-worktree, run muh-disk peer NAME TARGET for the other device. TARGET is an
+worktree, run muh-disk peer create NAME TARGET for the other device. TARGET is an
 absolute local path or SSH host:/absolute/worktree. For SSH, the remote
 needs git and muh-disk on its SSH PATH.
 Run muh-disk commit from your worktree to publish changes and queue blobs.
@@ -141,33 +140,40 @@ func run(args []string, w io.Writer) error {
 		return e
 	}
 	args = global.Args()
-	if len(args) == 2 && args[0] == "help" && (args[1] == "setup" || args[1] == "repo" || args[1] == "repos") {
-		args = []string{args[1], "--help"}
+	if len(args) > 1 && args[0] == "help" {
+		args = append(append([]string(nil), args[1:]...), "--help")
 	}
 	if len(args) == 0 || args[0] == "help" {
 		fmt.Fprint(w, usage)
 		return nil
 	}
 	name, args := args[0], args[1:]
-	if name == "repo" || name == "repos" {
-		if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-			fmt.Fprint(w, repoUsage)
+	if name == "repos" {
+		name = "repo"
+		if len(args) == 0 || (strings.HasPrefix(args[0], "-") && !helpArg(args[0])) {
+			args = append([]string{"list"}, args...)
+		}
+	}
+	// Reserve resource verbs so a mistyped read command cannot add a peer.
+	if name == "peer" && len(args) == 2 && !helpArg(args[0]) {
+		if _, verb := resources["peer"].verbs[args[0]]; !verb {
+			name = "legacy peer"
+		}
+	}
+	if resource, ok := resources[name]; ok {
+		if len(args) == 0 || helpArg(args[0]) {
+			fmt.Fprint(w, resource.help)
 			return nil
 		}
-		if name == "repos" && (len(args) == 0 || strings.HasPrefix(args[0], "-")) {
-			name = "list"
-		} else if len(args) == 0 {
-			fmt.Fprint(w, repoUsage)
-			return nil
-		} else {
-			name, args = args[0], args[1:]
-			switch name {
-			case "create", "list", "show", "update", "delete":
-			default:
-				return fmt.Errorf("unknown repo command %q; run muh-disk repo --help", name)
-			}
+		handler, ok := resource.verbs[args[0]]
+		if !ok {
+			return fmt.Errorf("unknown %s command %q; run muh-disk %s --help", name, args[0], name)
 		}
-		name = "repo " + name
+		name, args = handler, args[1:]
+		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") && name != "repo create" && name != "repo update" {
+			fmt.Fprint(w, resource.help)
+			return nil
+		}
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(w)
@@ -317,11 +323,61 @@ func run(args []string, w io.Writer) error {
 		return e
 	}
 	switch name {
-	case "peer":
-		if len(args) != 2 {
-			return errors.New("usage: muh-disk peer NAME TARGET")
-		}
+	case "legacy peer":
 		return r.Peer(args[0], args[1])
+	case "peer create", "peer update":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: muh-disk %s NAME TARGET", name)
+		}
+		return r.ChangePeer(strings.TrimPrefix(name, "peer "), args[0], args[1])
+	case "peer delete":
+		if len(args) != 1 {
+			return errors.New("usage: muh-disk peer delete NAME")
+		}
+		return r.ChangePeer("delete", args[0], "")
+	case "peer show":
+		if len(args) != 1 {
+			return errors.New("usage: muh-disk peer show NAME")
+		}
+		target, ok := r.Peers[args[0]]
+		if !ok {
+			return fmt.Errorf("unknown peer %q", args[0])
+		}
+		fmt.Fprintf(w, "%s  %q\n", args[0], target)
+		return nil
+	case "peer list":
+		machine := fs.Bool("porcelain", false, "machine-readable list")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("usage: muh-disk peer list [--porcelain]")
+		}
+		for _, peer := range r.PeerNames() {
+			listLine(w, peer, r.Peers[peer], *machine)
+		}
+		if len(r.Peers) == 0 && !*machine {
+			fmt.Fprintln(w, "No configured peers.")
+		}
+		return nil
+	case "job list":
+		if len(args) != 0 {
+			return errors.New("usage: muh-disk job list")
+		}
+		jobs, err := r.Jobs()
+		if err == nil {
+			fmt.Fprint(w, jobs)
+		}
+		return err
+	case "job show":
+		if len(args) != 1 {
+			return errors.New("usage: muh-disk job show ID")
+		}
+		job, err := r.Job(args[0])
+		if err == nil {
+			fmt.Fprintln(w, job)
+		}
+		return err
 	case "changes":
 		porcelain := fs.Bool("porcelain", false, "machine-readable list")
 		sync := fs.Bool("sync", false, "integrate metadata before comparing")
@@ -377,7 +433,7 @@ func run(args []string, w io.Writer) error {
 		if e := r.Transfer(); e != nil {
 			return e
 		}
-		fmt.Fprintln(w, "Delivery queue updated. Run work or start the daemon.")
+		fmt.Fprintln(w, "Delivery queue updated. Run muh-disk worker once or muh-disk worker run.")
 		return nil
 	case "work":
 		return r.Work()

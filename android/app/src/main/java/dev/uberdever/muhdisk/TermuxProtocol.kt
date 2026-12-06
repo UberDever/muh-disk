@@ -16,7 +16,7 @@ internal fun records(raw: String, purpose: String): List<Pair<String, String>> {
     val encoder = Base64.getUrlEncoder().withoutPadding()
     return raw.dropLast(1).split('\n').map { line ->
         val fields = line.split('\t')
-        require(fields.size == 2 && fields[0] in kinds && fields[1].isNotEmpty())
+        require(fields.size == 2 && (if (purpose == "peers") fields[0].matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]*")) else fields[0] in kinds) && fields[1].isNotEmpty())
         val bytes = Base64.getUrlDecoder().decode(fields[1])
         require(encoder.encodeToString(bytes) == fields[1])
         fields[0] to bytes.decodeToString(throwOnInvalidSequence = true)

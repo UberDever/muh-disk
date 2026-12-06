@@ -115,3 +115,67 @@ func TestRepoCRUD(t *testing.T) {
 	call(false, "update", path)
 	call(true, "delete", path)
 }
+
+func TestResourceCommands(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	root := filepath.Join(base, "disk")
+	target := filepath.Join(base, "peer folder")
+	call := func(ok bool, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		err := run(append([]string{"--repo", root}, args...), &out)
+		if (err == nil) != ok {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out.String()
+	}
+	for _, resource := range []string{"repo", "peer", "device", "worker", "job"} {
+		if call(true, resource, "--help") != call(true, "help", resource) {
+			t.Fatal(resource)
+		}
+	}
+	call(true, "repo", "create", root)
+	call(true, "repo", "create", target)
+	if call(true, "repos", "--porcelain") != call(true, "repo", "list", "--porcelain") {
+		t.Fatal("repos alias")
+	}
+	call(true, "peer", "create", "phone", target)
+	call(false, "peer", "create", "phone", target)
+	call(false, "peer", "update", "missing", target)
+	if call(true, "peer", "show", "phone") != call(true, "peer", "list") {
+		t.Fatal("peer details")
+	}
+	call(true, "peer", "update", "phone", "mobile:/disk")
+	if !strings.Contains(call(true, "peer", "show", "phone"), "mobile:/disk") {
+		t.Fatal("update")
+	}
+	call(true, "peer", "phone", target)
+	if err := os.WriteFile(filepath.Join(root, "p.png"), []byte("test image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call(true, "repo", "commit")
+	jobs := call(true, "job", "list")
+	fields := strings.Fields(jobs)
+	if len(fields) == 0 {
+		t.Fatal("missing job")
+	}
+	id := fields[0]
+	if call(true, "job", "show", id) != jobs {
+		t.Fatal("job details")
+	}
+	call(true, "job", "pause", id)
+	call(true, "job", "resume", id)
+	call(true, "worker", "once")
+	if data, err := os.ReadFile(filepath.Join(target, "p.png")); err != nil || string(data) != "test image" {
+		t.Fatal(err)
+	}
+	call(true, "peer", "delete", "phone")
+	call(false, "peer", "show", target)
+	call(false, "peer", "show", "phone")
+	call(false, "peer", "delete", "phone")
+	call(false, "job", "show", "../settings")
+	if call(true, "peer", "list", "--porcelain") != "" {
+		t.Fatal("peer remains")
+	}
+}

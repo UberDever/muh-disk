@@ -14,9 +14,9 @@ func TestPeerExample(t *testing.T) {
 		android bool
 		want    []string
 	}{
-		{"10.1.2.3", false, []string{"peer phone 'lee@10.1.2.3:/tmp/Lee'\\''s files'"}},
-		{"10.1.2.3", true, []string{"Host muh-disk-phone\n", "HostName 10.1.2.3", "User lee", "Port 8022", "peer phone 'muh-disk-phone:"}},
-		{"2001:db8::1", false, []string{"HostName 2001:db8::1", "Port 22", "peer phone 'muh-disk-phone:"}},
+		{"10.1.2.3", false, []string{"peer create phone 'lee@10.1.2.3:/tmp/Lee'\\''s files'"}},
+		{"10.1.2.3", true, []string{"Host muh-disk-phone\n", "HostName 10.1.2.3", "User lee", "Port 8022", "peer create phone 'muh-disk-phone:"}},
+		{"2001:db8::1", false, []string{"HostName 2001:db8::1", "Port 22", "peer create phone 'muh-disk-phone:"}},
 	} {
 		var out bytes.Buffer
 		writePeerExample(&out, r, "lee", netip.MustParseAddr(tc.ip), tc.android)

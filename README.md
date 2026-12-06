@@ -7,20 +7,20 @@ A personal disk for Linux and Android. Each device owns a Git worktree. A whole-
 Install Git and put the released Linux `muh-disk` executable on your PATH. This example uses two local directories as devices.
 
 ```sh
-muh-disk setup --device phone --mime 'image/*' --stage=true "$HOME/disk-phone"
-muh-disk setup --device tablet "$HOME/disk-tablet"
-muh-disk --repo "$HOME/disk-phone" peer tablet "$HOME/disk-tablet"
-muh-disk --repo "$HOME/disk-tablet" peer phone "$HOME/disk-phone"
+muh-disk repo create --device phone --mime 'image/*' --stage=true "$HOME/disk-phone"
+muh-disk repo create --device tablet "$HOME/disk-tablet"
+muh-disk --repo "$HOME/disk-phone" peer create tablet "$HOME/disk-tablet"
+muh-disk --repo "$HOME/disk-tablet" peer create phone "$HOME/disk-phone"
 
 cd "$HOME/disk-phone"
 printf '%s\n' hello > note.txt
 cp /path/to/your/photo.jpg photo.jpg
-muh-disk commit
-muh-disk status
-muh-disk work
+muh-disk repo commit
+muh-disk repo show .
+muh-disk worker once
 ```
 
-After `commit`, the tablet has the note and the photo pointer. After `work`, it has the verified photo. Run `muh-disk daemon` under your user account for ongoing delivery. It is a foreground process suitable for a service supervisor or SysV init script. Other processes can commit, sync, and control jobs while it runs.
+After `repo commit`, the tablet has the note and the photo pointer. After `worker once`, it has the verified photo. Run `muh-disk worker run` under your user account for ongoing delivery. It is a foreground process suitable for a service supervisor or SysV init script. Other processes can commit, sync, and control jobs while it runs.
 
 ## Manage local repositories
 
@@ -41,27 +41,41 @@ On Android, open **Repositories**. Enter a folder or select a remembered path, t
 3. Set `allow-external-apps=true` in `~/.termux/termux.properties` and run `termux-reload-settings`. Open muh-disk and grant **Run commands in Termux**. The app uses that permission to run the helper with Termux’s Git, SSH configuration and filesystem access.
 4. In **Repositories**, select a shared folder or enter an absolute Termux worktree path and save it. For shared storage, choose a **Separate Git directory** under Termux home when creating the worktree. In **Disk**, prepare a commit, review the candidate paths and commit. In **Jobs**, start the worker or process the repository once.
 
-## Sync two devices
+## Manage peers and jobs
 
-Run `muh-disk whoami` on each device. On Android, open **Repositories → Who am I? · IP and peer command** with the matching Termux helper installed. Choose an IP reachable from the other device (usually Wi-Fi). Copy the displayed peer command into the other worktree. On Termux, run `sshd` to accept incoming SSH connections. The suggested SSH configuration uses Termux’s default port 8022. Configure SSH access between your devices. The destination needs Git and `muh-disk` on its noninteractive SSH PATH. Use an SSH host alias for the username, SSH key and port (Termux sshd commonly uses 8022). Verify the host key during your first interactive SSH connection. Both worktrees must be enrolled and use the same branch.
+A peer is a named connection from one worktree to another. Run these commands in the local worktree, or put `--repo DIRECTORY` before the resource name. Android exposes the same connections in **Peers** for the selected repository.
 
 ```sh
-muh-disk peer tablet tablet:/absolute/path/to/tablet/worktree
-muh-disk sync
-muh-disk transfer
-muh-disk status
+muh-disk peer create tablet tablet:/home/me/disk
+muh-disk peer list
+muh-disk peer show tablet
+muh-disk peer update tablet tablet:/home/me/new-disk
+muh-disk peer delete tablet
 ```
 
-`sync` fetches, fast-forwards or merges, then publishes metadata to reachable peers. An offline peer waits until the next `sync` or `commit`. On conflict, inspect `git status` in the worktree, resolve with Git and run `muh-disk sync` again. On Android these commands run in Termux, locally or over SSH.
+Updating or deleting a peer changes future syncs and new deliveries. Existing jobs keep their destination. Use `muh-disk job list` and `muh-disk job cancel ID` to stop one.
 
-`transfer` queues locally available blobs. The worker sends them in chunks and verifies SHA-256 and size before exposing the final file. Use `pause ID`, `resume ID`, `cancel ID` or `retry ID` with an ID from `status`. Resume continues the same attempt. Retry starts a fresh attempt. Cancelled partials and outstanding jobs remain available for manual handling.
+## Sync two devices
+
+Run `muh-disk device show` on each device. On Android, open **Repositories → Who am I? · IP and peer command** with the matching Termux helper installed. Choose an IP reachable from the other device (usually Wi-Fi). Copy the displayed peer command into the other worktree. On Termux, run `sshd` to accept incoming SSH connections. The suggested SSH configuration uses Termux’s default port 8022. Configure SSH access between your devices. The destination needs Git and `muh-disk` on its noninteractive SSH PATH. Use an SSH host alias for the username, SSH key and port (Termux sshd commonly uses 8022). Verify the host key during your first interactive SSH connection. Both worktrees must be enrolled and use the same branch.
+
+```sh
+muh-disk peer create tablet tablet:/absolute/path/to/tablet/worktree
+muh-disk repo sync
+muh-disk job enqueue
+muh-disk repo show .
+```
+
+`sync` fetches, fast-forwards or merges, then publishes metadata to reachable peers. An offline peer waits until the next `sync` or `commit`. On conflict, inspect `git status` in the worktree, resolve with Git and run `muh-disk repo sync` again. On Android these commands run in Termux, locally or over SSH.
+
+`job enqueue` queues locally available blobs. The worker sends them in chunks and verifies SHA-256 and size before exposing the final file. Use `job pause ID`, `job resume ID`, `job cancel ID` or `job retry ID` with an ID from `job list`. Resume continues the same attempt. Retry starts a fresh attempt. Cancelled partials and outstanding jobs remain available for manual handling.
 
 ## Commit rules and storage
 
-- `setup --mime 'image/*,video/*'` selects external blobs. Other regular files are stored directly in Git. Type detection uses the filename extension, then the first bytes for unknown extensions. Native Git ignore rules apply to new files. New worktrees use branch `main`.
+- `repo create --mime 'image/*,video/*'` selects external blobs. Other regular files are stored directly in Git. Type detection uses the filename extension, then the first bytes for unknown extensions. Native Git ignore rules apply to new files. New worktrees use branch `main`.
 - `--stage=true` retains a verified source copy under the Git directory. With `--stage=false`, keep the original available until delivery completes. Setup remembers the selected worktree and can update its rules.
-- `changes --sync` lists missing paths and reappearing deleted files after integrating peers. Use `commit --delete 'path'` to confirm removal and `commit --restore 'path'` to confirm restoration. Both flags can be repeated. A missing photo on a device that has only metadata stays tracked. Metadata removal leaves existing external payloads and transfer jobs under manual control.
-- Git stores pointers in `.muh-disk/blobs/`. Confirmed deletion records in `.muh-disk/deleted/` let a device with shallow history recognize a reappearing file. Use `muh-disk commit` for ordinary snapshots. A manual `git add -A` can stage external payloads or unconfirmed removals.
+- `repo changes --sync` lists missing paths and reappearing deleted files after integrating peers. Use `repo commit --delete 'path'` to confirm removal and `repo commit --restore 'path'` to confirm restoration. Both flags can be repeated. A missing photo on a device that has only metadata stays tracked. Metadata removal leaves existing external payloads and transfer jobs under manual control.
+- Git stores pointers in `.muh-disk/blobs/`. Confirmed deletion records in `.muh-disk/deleted/` let a device with shallow history recognize a reappearing file. Use `muh-disk repo commit` for ordinary snapshots. A manual `git add -A` can stage external payloads or unconfirmed removals.
 - `--history full`, `none`, or e.g. `30d` controls how much remote history a fresh worktree fetches. `none` fetches the latest snapshot. Later syncs preserve local commits. Re-select `full` and sync with a full peer to deepen a shallow worktree.
 - Staged bytes, local baselines, jobs and partials live under the Git directory's `muh-disk/` subdirectory. Enrolled paths live in the user's configuration directory. Peers publish commits to private Git refs, then fast-forward the receiver’s checked-out branch under its metadata lock. An untracked file, including an ignored file, that blocks an incoming path must be moved before sync can proceed.
 

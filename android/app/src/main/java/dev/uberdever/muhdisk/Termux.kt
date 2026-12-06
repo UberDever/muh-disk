@@ -58,11 +58,12 @@ class CommandResult : BroadcastReceiver() {
             .filterNot { it.isNullOrBlank() }.joinToString("\n").trimEnd()
         val bridgeCode = bundle?.getInt("err", Activity.RESULT_CANCELED)
         val ok = commandSucceeded(code, bridgeCode)
-        val machine = purpose == "repos" || purpose == "changes"
+        val machine = purpose in setOf("repos", "peers", "changes")
         val truncated = truncatedOutput(bundle?.getString("stdout_original_length"), out) ||
             truncatedOutput(bundle?.getString("stderr_original_length"), stderr)
         val invalid = ok && machine && !truncated && runCatching { records(out, purpose) }.isFailure
         val edit = prefs.edit()
+        if (ok && purpose == "peer") edit.putString("peers:mutation", id)
         if (ok && purpose in setOf("create", "update", "delete")) {
             edit.putString("repos:mutation", id)
         }
@@ -75,6 +76,8 @@ class CommandResult : BroadcastReceiver() {
             !ok -> "Termux command failed (exit $code, bridge $bridgeCode).\n$diagnostic"
             machine && truncated -> "Termux truncated the list. Review the full output in Termux."
             invalid -> "Termux returned an invalid list. Check the installed muh-disk CLI version."
+            purpose == "peers" -> "Peer list refreshed."
+            purpose == "jobs" && diagnostic.isEmpty() -> "No delivery jobs."
             purpose == "repos" -> "Repository list refreshed."
             purpose == "changes" -> "Confirmation list refreshed."
             else -> diagnostic.ifEmpty { "Termux command completed." }

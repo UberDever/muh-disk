@@ -93,7 +93,7 @@ func Whoami(w io.Writer, dir string, explicit bool) error {
 		}
 	}
 	if len(paths) == 0 {
-		fmt.Fprintln(w, "Enroll your folder with muh-disk setup DIRECTORY to get a peer command.")
+		fmt.Fprintln(w, "Enroll your folder with muh-disk repo create DIRECTORY to get a peer command.")
 	}
 	for _, path := range paths {
 		r, err := Open(path)
@@ -126,5 +126,5 @@ func writePeerExample(w io.Writer, r *Repo, login string, ip netip.Addr, android
 		host = "muh-disk-" + name
 		fmt.Fprintf(w, "On the other device, add to ~/.ssh/config (adjust port if needed):\nHost %s\n  HostName %s\n  User %s\n  Port %d\n", host, ip, login, port)
 	}
-	fmt.Fprintf(w, "From the other worktree, with SSH access to this device:\n  muh-disk peer %s %s\n", name, shellArg(host+":"+r.Root))
+	fmt.Fprintf(w, "From the other worktree, with SSH access to this device:\n  muh-disk peer create %s %s\n", name, shellArg(host+":"+r.Root))
 }

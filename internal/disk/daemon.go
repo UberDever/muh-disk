@@ -47,7 +47,7 @@ func (r *Repo) Status() (string, error) {
 		}
 		fmt.Fprintln(&out, "Commit", id)
 	}
-	for _, p := range r.peerNames() {
+	for _, p := range r.PeerNames() {
 		fmt.Fprintf(&out, "Peer %s  %s\n", p, r.Peers[p])
 	}
 	if raw, e := os.ReadFile(filepath.Join(r.State, "last-sync")); e == nil {

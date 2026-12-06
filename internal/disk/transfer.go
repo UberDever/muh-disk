@@ -36,6 +36,9 @@ func (r *Repo) saveJob(j delivery) error {
 }
 func (r *Repo) readJob(id string) (delivery, error) {
 	var j delivery
+	if _, err := hex.DecodeString(id); len(id) != 64 || err != nil {
+		return j, errors.New("invalid job ID")
+	}
 	raw, e := os.ReadFile(r.jobPath(id))
 	if e != nil {
 		return j, e
@@ -66,7 +69,7 @@ func (r *Repo) queue(ps []Payload, verify bool) error {
 	defer done()
 	for _, p := range ps {
 		state, problem := "unchecked", ""
-		for _, peer := range r.peerNames() {
+		for _, peer := range r.PeerNames() {
 			target := r.Peers[peer]
 			id := deliveryID(peer, target, p.Path, p.Hash)
 			marker := filepath.Join(r.State, "desired", deliveryID(peer, target, p.Path))
@@ -157,17 +160,25 @@ func (r *Repo) Jobs() (string, error) {
 	}
 	var out strings.Builder
 	for _, id := range ids {
-		j, e := r.readJob(id)
-		if e != nil {
-			return "", e
+		line, err := r.Job(id)
+		if err != nil {
+			return "", err
 		}
-		fmt.Fprintf(&out, "%s %s %q %s %d/%d bytes sha256=%s destination=%q", id, j.peer, j.Path, j.state, j.offset, j.Size, j.Hash, j.target)
-		if j.problem != "" {
-			fmt.Fprintf(&out, " error=%q", j.problem)
-		}
+		out.WriteString(line)
 		out.WriteByte('\n')
 	}
 	return out.String(), nil
+}
+func (r *Repo) Job(id string) (string, error) {
+	j, err := r.readJob(id)
+	if err != nil {
+		return "", err
+	}
+	line := fmt.Sprintf("%s %s %q %s %d/%d bytes sha256=%s destination=%q", id, j.peer, j.Path, j.state, j.offset, j.Size, j.Hash, j.target)
+	if j.problem != "" {
+		line += fmt.Sprintf(" error=%q", j.problem)
+	}
+	return line, nil
 }
 func runnable(s string) bool { return s == "pending" || s == "in-progress" || s == "waiting" }
 func (r *Repo) Control(action, id string) error {

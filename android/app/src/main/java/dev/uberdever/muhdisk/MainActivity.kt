@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -75,7 +76,7 @@ class MainActivity : ComponentActivity() {
             if (!it) message("Enable Run commands in Termux in Android app permissions.")
         }
         LaunchedEffect(granted, state["repos:mutation"]) {
-            if (granted && (!prefs.contains("repos") || state["repos:mutation"] != null)) request(listOf("repos", "--porcelain"), "repos")
+            if (granted && (!prefs.contains("repos") || state["repos:mutation"] != null)) request(listOf("repo", "list", "--porcelain"), "repos")
         }
         val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
@@ -106,7 +107,7 @@ class MainActivity : ComponentActivity() {
             else Text("Termux is unavailable. Install it to run disk commands.")
             if (!granted) Action("Grant Termux command access") { grant.launch(permission) }
             Text("Install muh-disk in Termux and set allow-external-apps=true in ~/.termux/termux.properties. For shared folders, run termux-setup-storage.")
-            Row { listOf("Repositories", "Disk", "Jobs").forEach { TextButton(onClick = { tab = it }) { Text(it) } } }
+            Row(Modifier.horizontalScroll(rememberScrollState())) { listOf("Repositories", "Peers", "Disk", "Jobs").forEach { TextButton(onClick = { tab = it }) { Text(it) } } }
             val result = state["message"] as? String
             if (!result.isNullOrEmpty()) {
                 SelectionContainer { Text(result, Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) }
@@ -115,9 +116,9 @@ class MainActivity : ComponentActivity() {
             Field("Repository path in Termux", repo, ::select)
             when (tab) {
                 "Repositories" -> {
-                    Action("Who am I? · IP and peer command") { request(listOf("whoami"), "whoami", valid) }
+                    Action("Who am I? · IP and peer command") { request(listOf("device", "show"), "whoami", valid) }
                     Action("Choose shared folder") { folder.launch(null) }
-                    Action("List remembered repositories") { request(listOf("repos", "--porcelain"), "repos") }
+                    Action("List remembered repositories") { request(listOf("repo", "list", "--porcelain"), "repos") }
                     runCatching { records(state["repos"] as? String ?: "", "repos") }.getOrDefault(emptyList()).forEach { (_, path) ->
                         Action(path) { select(path) }
                     }
@@ -159,23 +160,45 @@ class MainActivity : ComponentActivity() {
                             }) { Text("Forget") } },
                             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
                         )
-                        var peer by rememberSaveable { mutableStateOf("") }
-                        var target by rememberSaveable { mutableStateOf("") }
-                        Field("Peer name", peer) { peer = it }
-                        Field("Peer directory or SSH alias:/path", target) { target = it }
-                        Action("Save peer", valid && peer.isNotBlank() && target.isNotBlank()) {
-                            request(listOf("peer", peer, target), "peer", true)
-                        }
+
                     }
                     Action("Inspect a file") { inspect.launch(arrayOf("*/*")) }
                 }
+                "Peers" -> key(repo) {
+                    var peer by rememberSaveable { mutableStateOf("") }
+                    var target by rememberSaveable { mutableStateOf("") }
+                    fun listPeers() { request(listOf("peer", "list", "--porcelain"), "peers", true) }
+                    LaunchedEffect(repo, granted, state["peers:mutation"]) {
+                        if (valid && granted) listPeers()
+                    }
+                    Action("List configured peers", valid) { listPeers() }
+                    if (state["peers:repo"] == repo) {
+                        val peers = records(state["peers"] as? String ?: "", "peers")
+                        if (peers.isEmpty()) Text("No configured peers.")
+                        peers.forEach { (name, address) ->
+                            Action(name) { peer = name; target = address }
+                        }
+                    }
+                    Field("Peer name", peer) { peer = it }
+                    Field("Local path or SSH host:/worktree", target) { target = it }
+                    for (action in listOf("create", "update")) {
+                        Action(action.replaceFirstChar { it.uppercase() } + " peer",
+                            valid && peer.isNotBlank() && target.isNotBlank()) {
+                            request(listOf("peer", action, peer, target), "peer", true)
+                        }
+                    }
+                    Action("Delete peer", valid && peer.isNotBlank()) {
+                        request(listOf("peer", "delete", peer), "peer", true)
+                    }
+                    Text("Existing delivery jobs keep their destination. Manage them in Jobs.")
+                }
                 "Disk" -> {
-                    Action("Status", valid) { request(listOf("status"), "status", true) }
-                    Action("Integrate changes", valid) { request(listOf("sync"), "sync", true) }
+                    Action("Status", valid) { request(listOf("repo", "show", repo), "status") }
+                    Action("Integrate changes", valid) { request(listOf("repo", "sync"), "sync", true) }
                     Text("Resolve conflicts with Git in Termux, then retry integration.")
-                    Action("Conflicts resolved · retry", valid) { request(listOf("sync"), "sync", true) }
+                    Action("Conflicts resolved · retry", valid) { request(listOf("repo", "sync"), "sync", true) }
                     Action("Prepare commit and review changes", valid) {
-                        reviewId = request(listOf("changes", "--sync", "--porcelain"), "changes", true)
+                        reviewId = request(listOf("repo", "changes", "--sync", "--porcelain"), "changes", true)
                     }
                     val reviewed = reviewMatches(reviewId, repo, state)
                     val changes = if (reviewed) records(state["changes"] as String, "changes") else emptyList()
@@ -192,26 +215,26 @@ class MainActivity : ComponentActivity() {
                     }
                     Action("Commit reviewed changes", valid && reviewed) {
                         if (!reviewMatches(reviewId, repo, prefs.all)) return@Action
-                        val args = mutableListOf("commit")
+                        val args = mutableListOf("repo", "commit")
                         for (index in selectedRows) {
                             val (kind, path) = changes[index]
                             args.addAll(listOf(if (kind == "missing") "--delete" else "--restore", path))
                         }
                         request(args, "commit", true)
                     }
-                    Action("Transfer repository blobs", valid) { request(listOf("transfer"), "transfer", true) }
+                    Action("Transfer repository blobs", valid) { request(listOf("job", "enqueue"), "transfer", true) }
                 }
                 else -> {
-                    Action("Show jobs and worker status", valid) { request(listOf("status"), "status", true) }
+                    Action("List delivery jobs", valid) { request(listOf("job", "list"), "jobs", true) }
                     var job by rememberSaveable(repo) { mutableStateOf("") }
-                    Field("Job ID from status", job) { job = it }
+                    Field("Job ID", job) { job = it }
                     listOf("pause", "resume", "cancel", "retry").forEach { op ->
                         Action(op.replaceFirstChar { it.uppercase() }, valid && job.isNotBlank()) {
-                            request(listOf(op, job), op, true)
+                            request(listOf("job", op, job), op, true)
                         }
                     }
-                    Action("Start worker for all repositories") { request(listOf("daemon"), "daemon") }
-                    Action("Process this repository once", valid) { request(listOf("work"), "work", true) }
+                    Action("Start worker for all repositories") { request(listOf("worker", "run"), "daemon") }
+                    Action("Process this repository once", valid) { request(listOf("worker", "once"), "work", true) }
                 }
             }
         }

@@ -64,7 +64,7 @@ func (r *Repo) integrate() (integration, error) {
 		return plan, err
 	}
 	ref := "refs/heads/" + r.Branch
-	for _, p := range r.peerNames() {
+	for _, p := range r.PeerNames() {
 		target := r.Peers[p]
 		out, err := r.git("ls-remote", "--symref", "--", target, "HEAD", ref)
 		if err != nil {
