@@ -50,6 +50,7 @@ phase="Android command permission and settings fallback"
 adb shell am start -W -n dev.uberdever.muhdisk/.MainActivity
 ui() { python3 .github/tests/android-ui.py "$@"; }
 controller=$(adb shell cmd package resolve-activity --brief -a android.content.pm.action.REQUEST_PERMISSIONS | tail -1 | cut -d/ -f1 | tr -d '\r')
+ui tap 'Set up Termux'
 ui tap 'Grant Termux command access'
 ui tap ':id/permission_deny_button' "$controller"
 ui wait 'Open muh-disk settings'
@@ -61,8 +62,9 @@ ui tap 'Grant shared folder access'
 ui wait 'Open Termux settings'
 ui tap 'Cancel'
 phase="initial Termux callback"
-ui tap 'List remembered repositories'
+ui tap 'Use already installed tools'
 ui wait 'Repository list refreshed.'
+ui tap '‹ Back'
 
 phase="Termux Git installation and CLI transfer"
 termux_env="run-as com.termux /system/bin/env HOME=$home PREFIX=$prefix TMPDIR=$prefix/tmp PATH=$prefix/bin:/system/bin LD_PRELOAD=$prefix/lib/libtermux-exec.so"
@@ -88,10 +90,30 @@ cmp "$a/note.txt" "$b/note.txt"
 muh-disk --repo "$a" work
 cmp "$a/photo.png" "$b/photo.png"
 TERMUX
+phase="create and open a repository in the Android UI"
+ui tap 'New repository'
+ui tap 'Folder path in Termux'
+adb shell input text "$home/created-in-ui"
+adb shell input keyevent KEYCODE_BACK
+ui tap 'Create repository'
+ui wait 'created-in-ui'
+ui tap 'Add peer'
+ui wait 'Pair via SSH'
+ui tap 'Enter a known path manually'
+ui tap 'Peer name'
+adb shell input text tablet
+ui tap 'Local path or user@host:/path'
+adb shell input text "$home/tablet"
+adb shell input keyevent KEYCODE_BACK
+ui tap 'Save peer'
+ui wait tablet
+ui tap '‹ Back'
+ui tap '‹ Back'
+
 phase="remembered repository callback"
 expected=$(adb shell "$termux_env $prefix/bin/realpath $home/phone" | tr -d '\r')
 test -n "$expected"
-python3 .github/tests/android-ui.py tap 'List remembered repositories'
+python3 .github/tests/android-ui.py tap 'Refresh repositories'
 python3 .github/tests/android-ui.py wait "$expected"
 
 phase="Android commit"
@@ -102,15 +124,15 @@ echo 'committed from Android' > ui-note.txt
 echo 'sent from Android' > ui-shot.png
 TERMUX
 ui tap "$expected"
-ui tap Disk
-ui tap 'Prepare commit and review changes'
+ui tap 'Review and commit changes'
 ui wait 'No deletions or restorations need confirmation.'
 ui tap 'Commit reviewed changes'
 timeout 75 bash -c 'until adb shell run-as com.termux test -f "$1"; do sleep 1; done' _ "$home/tablet/ui-note.txt"
 adb shell "$termux_env cmp $home/phone/ui-note.txt $home/tablet/ui-note.txt"
 adb shell "run-as com.termux test ! -f $home/tablet/ui-shot.png"
 phase="Android delivery"
-ui tap Jobs
+ui tap '‹ Back'
+ui tap 'Delivery jobs'
 ui tap 'Process this repository once'
 timeout 75 bash -c 'until adb shell run-as com.termux test -f "$1"; do sleep 1; done' _ "$home/tablet/ui-shot.png"
 adb shell "$termux_env cmp $home/phone/ui-shot.png $home/tablet/ui-shot.png"

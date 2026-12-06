@@ -32,19 +32,19 @@ muh-disk repo update --stage=false ~/disk
 muh-disk repo delete ~/disk
 ```
 
-On Android, open **Repositories**. Enter a folder or select a remembered path, then choose **Create repository**, **Show repository**, **Update repository**, or **Forget repository**. Forget removes the path from this device’s list and future daemon sweeps. The files, Git history, settings and peer configuration stay on disk. Create enrolls the folder again.
+On Android, tap **New repository**, choose or enter a folder, then tap **Create repository**. It opens immediately. To reopen it later, tap its path on the home screen. Inside the repository, **Status** shows its details and **Repository settings** lets you update or forget it. Forgetting keeps your files and Git history on disk.
 
 ## Install on Android
 
 1. Install the APK and Termux in the same Android profile. Open Termux once to initialize it, then return to muh-disk.
-2. Tap **Grant Termux command access** and allow it. If Android skips the prompt, tap **Open muh-disk settings → Permissions → Additional permissions → Run commands in Termux environment → Allow** and return to muh-disk. If external commands are disabled, tap **Enable Termux commands** and select **Termux → .termux → termux.properties** in the Android file picker. This enables external commands for apps you grant Termux command permission.
+2. Tap **Set up Termux → Grant Termux command access** and allow it. If Android skips the prompt, tap **Open muh-disk settings → Permissions → Additional permissions → Run commands in Termux environment → Allow** and return to muh-disk. If external commands are disabled, tap **Enable Termux commands** and select **Termux → .termux → termux.properties** in the Android file picker. This enables external commands for apps you grant Termux command permission.
 3. Tap **Install Termux tools**. The app installs its bundled helper for your CPU and requests Git and OpenSSH from Termux’s package repository. For photos or other shared files, tap **Grant shared folder access → Open Termux settings → Permissions**. On GrapheneOS, enable **Storage Scopes** for Termux and add your repository folder.
-4. In **Repositories**, select or create your worktree. Under **Peers**, enter the remote IP (or `user@IP`) and tap **Pair via SSH**. Verify the destination’s SSH fingerprint, answer the login or key prompts, and pick a repository if prompted. These dialogs appear inside muh-disk.
-5. Under **Disk**, tap **Sync now** to exchange committed Git changes and send available media. For new phone files, tap **Prepare commit and review changes**, **Commit reviewed changes**, then **Sync now**. Delivery progress appears in **Jobs**.
+4. Go back to **Repositories** and open or create your worktree. Tap **Add peer**, enter the remote IP (or `user@IP`) and tap **Pair via SSH**. Verify the destination’s SSH fingerprint, answer the login or key prompts, and pick a repository if prompted. These dialogs appear inside muh-disk.
+5. Inside the repository, tap **Sync now** to exchange committed Git changes and send available media. For new phone files, tap **Review and commit changes**, **Commit reviewed changes**, then **Sync now**. Delivery progress appears in **Delivery jobs**.
 
 ## Manage peers and jobs
 
-A peer is a named connection from one worktree to another. Run these commands in the local worktree, or put `--repo DIRECTORY` before the resource name. Android exposes the same connections in **Peers** for the selected repository.
+A peer is a named connection from one worktree to another. Run these commands in the local worktree, or put `--repo DIRECTORY` before the resource name. Use `peer pair` when you know the other device’s IP. It checks SSH access, helps install a key if needed, finds enrolled repositories and saves your choice. Use `peer create` when you already know the exact local or SSH worktree path. It saves that destination directly. Both configure the current repository on this device. On Android these options are **Add peer → Pair via SSH** and **Add peer → Enter a known path manually**.
 
 ```sh
 muh-disk peer create tablet tablet:/home/me/disk
@@ -60,13 +60,13 @@ Updating or deleting a peer changes future syncs and new deliveries. Existing jo
 
 On each destination, run an SSH server, install `muh-disk` in `~/.local/bin` or on its SSH PATH and enroll a folder. On a Termux destination run `sshd` and set a login password with `passwd` if you use password authentication for the first login.
 
-From your local enrolled worktree, run `muh-disk peer pair 192.168.1.12`. Use `user@IP` for a different SSH login or `--port 8022` before the address for a Termux destination. On Android open **Peers**, enter the address and tap **Pair via SSH**. muh-disk displays the SSH prompts in the app.
+From your local enrolled worktree, run `muh-disk peer pair 192.168.1.12`. Use `user@IP` for a different SSH login or `--port 8022` before the address for a Termux destination. On Android open the repository, tap **Add peer**, enter the address and tap **Pair via SSH**. muh-disk displays the SSH prompts in the app.
 
 Verify the SSH host fingerprint and sign in when prompted. Pair uses existing unattended SSH access when available. Otherwise it uses `ssh-copy-id` to install a local public key, offering to generate one if needed. For a passphrase-protected key, pairing asks OpenSSH to cache the unlocked key in your current agent. If you have no agent, run `eval "$(ssh-agent -s)"` and retry from that shell. Pair uses the sole enrolled remote folder or asks you to pick one. Run `muh-disk repo sync` to exchange changes. To initiate sync from the second device, pair from that device too.
 
 ## Sync two devices
 
-Run `muh-disk device show` on each device. On Android, open **Repositories → Who am I? · IP and peer command** with the matching Termux helper installed. Choose an IP reachable from the other device (usually Wi-Fi). Copy the displayed peer command into the other worktree. On Termux, run `sshd` to accept incoming SSH connections. The suggested SSH configuration uses Termux’s default port 8022. Configure SSH access between your devices. The destination needs Git and `muh-disk` on its noninteractive SSH PATH. Use an SSH host alias for the username, SSH key and port (Termux sshd commonly uses 8022). Verify the host key during your first interactive SSH connection. Both worktrees must be enrolled and use the same branch.
+Run `muh-disk device show` on each device. On Android, open **Device setup → Who am I? · IP and peer command** with the matching Termux helper installed. Choose an IP reachable from the other device (usually Wi-Fi). Copy the displayed peer command into the other worktree. On Termux, run `sshd` to accept incoming SSH connections. The suggested SSH configuration uses Termux’s default port 8022. Configure SSH access between your devices. The destination needs Git and `muh-disk` on its noninteractive SSH PATH. Use an SSH host alias for the username, SSH key and port (Termux sshd commonly uses 8022). Verify the host key during your first interactive SSH connection. Both worktrees must be enrolled and use the same branch.
 
 ```sh
 muh-disk peer create tablet tablet:/absolute/path/to/tablet/worktree

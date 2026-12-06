@@ -14,11 +14,12 @@ private const val prefix = "com.termux.RUN_COMMAND_"
 internal fun Context.bridgeState() = getSharedPreferences("termux", Context.MODE_PRIVATE)
 
 internal fun Context.execute(args: List<String>, purpose: String, repo: String = "", input: String? = null,
-    executable: String = "muh-disk"): String? {
+    executable: String = "muh-disk", quiet: Boolean = false): String? {
     val id = UUID.randomUUID().toString()
     val callback = Intent(this, CommandResult::class.java).apply {
         data = Uri.parse("muhdisk://command/$id")
         putExtra("purpose", purpose)
+        putExtra("quiet", quiet)
         putExtra("repo", repo)
     }
     val pending = PendingIntent.getBroadcast(this, 0, callback,
@@ -35,14 +36,14 @@ internal fun Context.execute(args: List<String>, purpose: String, repo: String =
     prefs.edit().putString("latest:$purpose", id).apply()
     return try {
         check(startService(command) != null) { "Install Termux with RUN_COMMAND support." }
-        prefs.edit().putString("message", if (purpose == "daemon")
+        if (!quiet) prefs.edit().putString("message:repo", repo).putString("message", if (purpose == "daemon")
             "Worker requested. Termux reports its result when the worker exits."
             else if (purpose == "pair") "Connecting over SSH…"
             else "Waiting for Termux. If no result arrives, check allow-external-apps and the Termux notification.").apply()
         id
     } catch (e: Exception) {
         pending.cancel()
-        prefs.edit().putString("message", e.message ?: "Could not start Termux.").apply()
+        prefs.edit().putString("message:repo", repo).putString("message", e.message ?: "Could not start Termux.").apply()
         null
     }
 }
@@ -66,7 +67,9 @@ class CommandResult : BroadcastReceiver() {
             truncatedOutput(bundle?.getString("stderr_original_length"), stderr)
         val invalid = ok && machine && !truncated && runCatching { records(out, purpose) }.isFailure
         val edit = prefs.edit()
-        if (purpose == "pair" || purpose == "install") edit.putString("$purpose:finished", id)
+        if (purpose in setOf("create", "delete", "peer", "pair", "install")) {
+            edit.putString("$purpose:finished", id).putBoolean("$purpose:success", ok)
+        }
         if (ok && purpose == "install") edit.putString("helperVersion", "0.2.7")
         if (ok && (purpose == "peer" || purpose == "pair")) edit.putString("peers:mutation", id)
         if (ok && purpose in setOf("create", "update", "delete")) {
@@ -77,7 +80,11 @@ class CommandResult : BroadcastReceiver() {
             edit.putString("$purpose:result", id)
             edit.putString("$purpose:repo", intent.getStringExtra("repo"))
         }
-        edit.putString("message", when {
+        if (intent.getBooleanExtra("quiet", false) && ok && !invalid && !truncated) {
+            edit.apply()
+            return
+        }
+        edit.putString("message:repo", intent.getStringExtra("repo")).putString("message", when {
             purpose == "pair" -> if (ok) "Peer paired." else stderr.trim().takeLast(1400).ifEmpty {
                 bundle?.getString("errmsg") ?: "Pairing failed. Check SSH access and the installed helper."
             }
