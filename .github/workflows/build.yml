@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: builds-${{ github.workflow }}-${{ github.ref }}
@@ -69,7 +70,8 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs dist/muh-disk.apk
           cd dist
           sha256sum muh-disk-linux-amd64.tar.gz muh-disk.apk > SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - id: bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: muh-disk-${{ github.run_number }}
           path: |
@@ -79,10 +81,17 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Fetch the published artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: muh-disk-${{ github.run_number }}
-          path: downloaded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.bundle.outputs.artifact-id }}
+        run: |
+          for delay in 1 5 15; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/bundle.zip"; then
+              break
+            fi
+            sleep "$delay"
+          done
+          unzip -q "$RUNNER_TEMP/bundle.zip" -d downloaded
       - name: Verify the downloads
         working-directory: downloaded
         run: |
