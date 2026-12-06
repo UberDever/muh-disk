@@ -41,7 +41,7 @@ Flow
 
 - User selects "commit repo"
 - goto SyncRepo, and back
-- goto ConfirmDeletions, and back
+- goto ConfirmDeletionsOrAdditions, and back
 - On failure:
     + goto: ResolveConflits
 - System creates a commit with a generated message locally
@@ -103,12 +103,15 @@ Brief: System asynchronously transfers files TO the destination
 - User enters device identity
 - User provides (additional settings?)
 
-## UC8 ConfirmDeletions
+## UC8 ConfirmDeletionsOrAdditions
 
-- Brief: User confirms deletions of files
+- Brief: User confirms deletions or back additions of deleted files
 
 - System discovers local paths in the repo
 - System discovers paths known to git
-- System marks certain paths missing
+- System marks certain paths missing ({known} - {local})
 - User marks missing paths as deleted ones
 - System records this paths as git deleted
+- System marks certain paths readded ({local} - {known})
+- User marks readded files as added back
+- System records this paths as git added
