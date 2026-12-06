@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +37,62 @@ Within an enrolled worktree, or with muh-disk --repo DIRECTORY:
   pause|resume|cancel|retry ID
                          Control an individual delivery
 `
+
+const setupUsage = `Usage: muh-disk setup [options] DIRECTORY
+
+Enroll a new or existing Git worktree. DIRECTORY is where your files live.
+Use . from the root of an existing worktree. A new worktree uses branch main.
+Put options before DIRECTORY. Run setup again to update only the options you pass.
+Use --stage=false or --stage false to disable staging. Use -- before a
+directory named true or false when using a bare --stage flag.
+
+Examples:
+  muh-disk setup .
+  muh-disk setup --device laptop --stage=false "$HOME/disk"
+  muh-disk setup --git-dir "$HOME/disk.git" "$HOME/disk"
+
+Use --git-dir only to choose a separate Git directory for a new worktree.
+Use a path outside DIRECTORY. Omit it to keep Git metadata in DIRECTORY/.git.
+
+To sync devices, enroll each worktree on the same Git branch. From each
+worktree, run muh-disk peer NAME TARGET for the other device. TARGET is an
+absolute local path or SSH host:/absolute/worktree. For SSH, the remote
+needs git and muh-disk on its SSH PATH.
+Run muh-disk commit from your worktree to publish changes and queue blobs.
+Run muh-disk work to process the queue once, or muh-disk daemon for ongoing
+delivery. Run muh-disk status to see peers and delivery progress.
+
+Options:
+`
+
+// Go's flag parser leaves a space-separated boolean value as a positional
+// argument. Consume it before parsing so it cannot become the worktree path.
+func setupArgs(fs *flag.FlagSet, args []string) []string {
+	args = append([]string(nil), args...)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		name, _, assigned := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if fs.Lookup(name) == nil {
+			break
+		}
+		if assigned || i+1 == len(args) {
+			continue
+		}
+		if name != "stage" {
+			i++
+			continue
+		}
+		switch args[i+1] {
+		case "true", "false":
+			args[i] += "=" + args[i+1]
+			args = append(args[:i+1], args[i+2:]...)
+		}
+	}
+	return args
+}
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -67,6 +124,9 @@ func run(args []string, w io.Writer) error {
 		return e
 	}
 	args = global.Args()
+	if len(args) == 2 && args[0] == "help" && args[1] == "setup" {
+		args = []string{"setup", "--help"}
+	}
 	if len(args) == 0 || args[0] == "help" {
 		fmt.Fprint(w, usage)
 		return nil
@@ -78,15 +138,22 @@ func run(args []string, w io.Writer) error {
 	case "setup":
 		opt := disk.Defaults()
 		device := fs.String("device", opt.Device, "local device identity")
-		history := fs.String("history", opt.History, "initial fetch history")
-		mime := fs.String("mime", opt.MIME, "comma-separated blob MIME rules")
-		stage := fs.Bool("stage", opt.Stage, "retain copies for delivery")
+		history := fs.String("history", opt.History, "initial fetch history: full, none (latest snapshot), or a duration such as 30d")
+		mime := fs.String("mime", opt.MIME, "comma-separated MIME rules for external blobs (empty stores all files in Git)")
+		stage := fs.Bool("stage", opt.Stage, "keep a source copy for delivery; use --stage=false to rely on the original file")
 		gitdir := fs.String("git-dir", "", "separate Git directory for a new worktree")
-		if e := fs.Parse(args); e != nil {
+		fs.Usage = func() {
+			fmt.Fprint(w, setupUsage)
+			fs.PrintDefaults()
+		}
+		if e := fs.Parse(setupArgs(fs, args)); e != nil {
+			if errors.Is(e, flag.ErrHelp) {
+				return nil
+			}
 			return e
 		}
 		if fs.NArg() != 1 {
-			return errors.New("usage: muh-disk setup [options] DIRECTORY")
+			return errors.New("setup requires one worktree DIRECTORY; run muh-disk setup --help")
 		}
 		if existing, e := disk.Open(fs.Arg(0)); e == nil {
 			opt = existing.Options
