@@ -8,8 +8,10 @@ android {
     namespace = "dev.uberdever.muhdisk"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
+    ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "dev.uberdever.muhdisk"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         minSdk = 26
         targetSdk = 36
         versionCode = 1
