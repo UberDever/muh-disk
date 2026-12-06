@@ -69,6 +69,35 @@ func (r *Repo) Status() (string, error) {
 		return "", err
 	}
 	out.WriteString(jobs)
+	entries, e := os.ReadDir(filepath.Join(r.State, "incoming"))
+	if e != nil && !errors.Is(e, os.ErrNotExist) {
+		return "", e
+	}
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".info")
+		if !ok {
+			continue
+		}
+		part := filepath.Join(r.State, "incoming", id)
+		raw, e := os.ReadFile(part + ".info")
+		if e != nil {
+			return "", e
+		}
+		f, e := decode(raw)
+		if e != nil || len(f) != 4 {
+			return "", errors.New("invalid incoming transfer record")
+		}
+		count := f[2]
+		if f[3] != "complete" {
+			count = "0"
+			if st, e := os.Stat(part); e == nil {
+				count = number(st.Size())
+			} else if !errors.Is(e, os.ErrNotExist) {
+				return "", e
+			}
+		}
+		fmt.Fprintf(&out, "Incoming %q %s %s/%s bytes sha256=%s attempt=%s\n", f[0], f[3], count, f[2], f[1], id)
+	}
 	return strings.TrimSpace(out.String()), nil
 }
 func Daemon(ctx context.Context, w io.Writer, interval time.Duration) error {

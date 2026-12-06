@@ -37,6 +37,10 @@ func TestPartialDeliveryControls(t *testing.T) {
 	if e != nil || done || n != transferChunk {
 		t.Fatal(n, done, e)
 	}
+	state, e := b.Status()
+	if e != nil || !strings.Contains(state, "in-progress "+number(n)+"/"+number(j.Size)+" bytes") {
+		t.Fatalf("receiver progress: %s %v", state, e)
+	}
 	if _, _, e = exchange(j, "chunk", []byte("duplicate")); e == nil {
 		t.Fatal("accepted duplicate chunk")
 	}

@@ -56,7 +56,11 @@ func Receive(arg string, input io.Reader, output io.Writer) error {
 	if e != nil {
 		return e
 	}
-	if filepath.Clean(f[0]) != r.Root {
+	selected, e := filepath.EvalSymlinks(f[0])
+	if e != nil {
+		return e
+	}
+	if selected != r.Root {
 		return errors.New("receiver must identify the enrolled repository root")
 	}
 	p := Payload{f[1], f[2], size}
@@ -81,6 +85,11 @@ func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []b
 	if tracked != p {
 		return "", 0, errors.New("receiver tracks a different payload")
 	}
+	dir := filepath.Join(r.State, "incoming")
+	path := filepath.Join(dir, deliveryID(p.Path, p.Hash, attempt))
+	receipt := func(state string) error {
+		return atomicFile(path+".info", encode(p.Path, p.Hash, number(p.Size), state))
+	}
 	// Inspect on the initial probe and again during publication. Avoid hashing
 	// a previous multi-gigabyte destination once per incoming chunk.
 	if op == "probe" {
@@ -92,7 +101,10 @@ func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []b
 				return "", 0, err
 			}
 			if digest == p.Hash && count == p.Size {
-				return "complete", p.Size, r.setBaseline(p)
+				if e = r.setBaseline(p); e != nil {
+					return "", 0, e
+				}
+				return "complete", p.Size, receipt("complete")
 			}
 			if err = r.matchBaseline(Payload{p.Path, digest, count}); err != nil {
 				return "", 0, err
@@ -101,11 +113,13 @@ func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []b
 			return "", 0, err
 		}
 	}
-	dir := filepath.Join(r.State, "incoming")
-	if e = os.MkdirAll(dir, 0700); e != nil {
+	if _, e = os.Stat(path + ".info"); errors.Is(e, os.ErrNotExist) || op == "probe" {
+		if e = receipt("in-progress"); e != nil {
+			return "", 0, e
+		}
+	} else if e != nil {
 		return "", 0, e
 	}
-	path := filepath.Join(dir, deliveryID(p.Path, p.Hash, attempt))
 	partial, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
 		return "", 0, e
@@ -140,7 +154,10 @@ func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []b
 	if e = os.Remove(path); e != nil {
 		return "", 0, e
 	}
-	return "complete", n, r.setBaseline(p)
+	if e = r.setBaseline(p); e != nil {
+		return "", 0, e
+	}
+	return "complete", n, receipt("complete")
 }
 
 // Git state may live on a different filesystem. Verify while copying to a

@@ -62,5 +62,6 @@ muh-disk --repo "$a" work
 cmp "$a/photo.png" "$b/photo.png"
 TERMUX
 expected=$(adb shell "$termux_env $prefix/bin/realpath $home/phone" | tr -d '\r')
+test -n "$expected"
 python3 .github/tests/android-ui.py tap 'List remembered repositories'
 python3 .github/tests/android-ui.py wait "$expected"
