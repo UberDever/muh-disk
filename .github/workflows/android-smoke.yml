@@ -29,11 +29,10 @@ jobs:
           curl --fail --location --retry 3 --output termux.apk \
             'https://github.com/termux/termux-app/releases/download/v0.118.3/termux-app_v0.118.3%2Bgithub-debug_x86_64.apk'
           echo '3550e61f4d9eb49b712fd1bd9519dc37085a4d8eb597c57a340f0a64859b7144  termux.apk' | sha256sum -c -
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: ''
       - name: Install Android emulator and create virtual device
-        run: |
-          sudo chmod a+rw /dev/kvm
-          image='system-images;android-30;google_apis;x86_64'
-          sdkmanager --install emulator platform-tools "$image"
-          echo no | avdmanager create avd --name smoke --package "$image" --device pixel_2
+        run: bash .github/tests/android-avd.sh
       - name: Exercise packaged helper and Android callback
         run: bash .github/tests/android-smoke.sh

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+source .github/tests/android-diagnostics.sh
+phase="emulator boot"
 
 emulator="$ANDROID_HOME/emulator/emulator"
 "$emulator" -avd smoke -port 5554 -accel on -no-window -no-audio -no-snapshot \
@@ -8,13 +10,16 @@ emulator_pid=$!
 export ANDROID_SERIAL=emulator-5554
 cleanup() {
     if (( $? != 0 )); then
+        if [[ $phase == "emulator boot" ]]; then
+            annotate_error "Emulator output" "$(tail -c 1500 "$RUNNER_TEMP/emulator.log")"
+        fi
         tail -80 "$RUNNER_TEMP/emulator.log"
         timeout 10 adb logcat -d -t 350 || true
         timeout 10 adb shell cat /sdcard/window.xml || true
     fi
     kill "$emulator_pid" 2>/dev/null || true
 }
-trap cleanup EXIT
+trap 'cleanup; cat "$android_log" >&3' EXIT
 
 timeout 180 adb wait-for-device
 timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
@@ -22,9 +27,11 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell wm size 1200x2200
 adb shell wm density 240
+phase="APK installation and permissions"
 adb install -g dist/termux.apk
 adb install dist/muh-disk.apk
 adb shell pm grant dev.uberdever.muhdisk com.termux.permission.RUN_COMMAND
+phase="Termux bootstrap"
 adb shell am start -W -n com.termux/.app.TermuxActivity
 prefix=/data/data/com.termux/files/usr
 home=/data/data/com.termux/files/home
@@ -35,12 +42,15 @@ adb shell -T "run-as com.termux sh -c 'mkdir -p $home/.termux && echo allow-exte
 adb shell am force-stop com.termux
 adb shell am start -W -n com.termux/.app.TermuxActivity
 
+phase="initial Termux callback"
 # Start with an empty registry so the automatic refresh cannot satisfy the tap assertion.
 adb shell am start -W -n dev.uberdever.muhdisk/.MainActivity
 python3 .github/tests/android-ui.py wait 'Repository list refreshed.'
 
+phase="Termux Git installation and CLI transfer"
 termux_env="run-as com.termux /system/bin/env HOME=$home PREFIX=$prefix TMPDIR=$prefix/tmp PATH=$prefix/bin:/system/bin LD_PRELOAD=$prefix/lib/libtermux-exec.so"
 timeout 360 adb shell -T "$termux_env $prefix/bin/bash -se" <<'TERMUX'
+trap 'echo "Termux command failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$HOME"
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=3 update
@@ -61,11 +71,13 @@ cmp "$a/note.txt" "$b/note.txt"
 muh-disk --repo "$a" work
 cmp "$a/photo.png" "$b/photo.png"
 TERMUX
+phase="remembered repository callback"
 expected=$(adb shell "$termux_env $prefix/bin/realpath $home/phone" | tr -d '\r')
 test -n "$expected"
 python3 .github/tests/android-ui.py tap 'List remembered repositories'
 python3 .github/tests/android-ui.py wait "$expected"
 
+phase="Android commit"
 # Drive a second commit and its delivery through the Android UI itself.
 adb shell -T "$termux_env $prefix/bin/bash -se" <<'TERMUX'
 cd "$HOME/phone"
@@ -81,6 +93,7 @@ ui tap 'Commit reviewed changes'
 timeout 75 bash -c 'until adb shell run-as com.termux test -f "$1"; do sleep 1; done' _ "$home/tablet/ui-note.txt"
 adb shell "$termux_env cmp $home/phone/ui-note.txt $home/tablet/ui-note.txt"
 adb shell "run-as com.termux test ! -f $home/tablet/ui-shot.png"
+phase="Android delivery"
 ui tap Jobs
 ui tap 'Process this repository once'
 timeout 75 bash -c 'until adb shell run-as com.termux test -f "$1"; do sleep 1; done' _ "$home/tablet/ui-shot.png"
