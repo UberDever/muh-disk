@@ -13,7 +13,7 @@ import (
 	"github.com/UberDever/muh-disk/native/gitstore"
 )
 
-func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, providers []content.Peer) error {
+func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, providers []content.Peer, automatic bool) error {
 	if t.Commit == "" || e.view().Applied[id] == t.Commit {
 		return nil
 	}
@@ -28,8 +28,13 @@ func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, provid
 	if _, err = f.Seek(0, 0); err != nil {
 		return err
 	}
-	if err = gitstore.Integrate(e.root, id, t.Commit, f); err != nil {
-		if errors.Is(err, gitstore.ErrConflict) {
+	if automatic {
+		err = e.integrateScheduled(id, t.Commit, f)
+	} else {
+		err = gitstore.Integrate(e.root, id, t.Commit, f)
+	}
+	if err != nil {
+		if !automatic && errors.Is(err, gitstore.ErrConflict) {
 			if save := e.update(func(s *record) { s.Conflict = id; s.Commit = false; s.Push = false; s.LastError = err.Error() }); save != nil {
 				return errors.Join(err, save)
 			}
@@ -51,7 +56,7 @@ func (e *Engine) fetch(ctx context.Context) error {
 		incoming := s.Incoming[p.ID]
 		hadNew := incoming.Commit != "" && s.Applied[p.ID] != incoming.Commit
 		if hadNew {
-			if err := e.integrate(ctx, p.ID, incoming, nil); err != nil {
+			if err := e.integrate(ctx, p.ID, incoming, nil, false); err != nil {
 				return err
 			}
 		}
@@ -73,13 +78,17 @@ func (e *Engine) fetch(ctx context.Context) error {
 			}
 			continue
 		}
-		if err = e.integrate(ctx, p.ID, tip, []content.Peer{p}); err != nil {
+		if err = e.integrate(ctx, p.ID, tip, []content.Peer{p}, false); err != nil {
 			return fmt.Errorf("%s: %w", p.Address, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 func (e *Engine) publish(ctx context.Context) error {
+	return e.publishTo(ctx, e.view().Peers, 0)
+}
+
+func (e *Engine) publishTo(ctx context.Context, peers []content.Peer, slot int64) error {
 	head, err := gitstore.Head(e.root)
 	if err != nil {
 		return err
@@ -101,8 +110,9 @@ func (e *Engine) publish(ctx context.Context) error {
 			return err
 		}
 	}
+	tip.Slot = slot
 	var failures []error
-	for _, p := range e.view().Peers {
+	for _, p := range peers {
 		if e.view().Sent[p.ID] == head {
 			continue
 		}
@@ -183,7 +193,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 	e.unlock()
 	var errs []error
 	for _, j := range e.view().Jobs {
-		if j.State == "queued" || j.State == "waiting" || j.State == "transferring" {
+		if !j.Scheduled && (j.State == "queued" || j.State == "waiting" || j.State == "transferring") {
 			if ctx.Err() != nil {
 				break
 			}

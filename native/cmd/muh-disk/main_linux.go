@@ -82,6 +82,17 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		return fmt.Errorf("unknown command %q; run muh-disk --help", name)
 	}
 	params := args[parts:]
+	bootStatus := name == "daemon status" && len(params) > 0 && params[0] == "--boot"
+	if name == "daemon install" || name == "daemon uninstall" || bootStatus {
+		if bootStatus {
+			params = params[1:]
+		}
+		options, err := parseBootOptions(params)
+		if err != nil {
+			return fmt.Errorf("%w\nUsage: muh-disk %s %s", err, name, cmd.args)
+		}
+		return bootCommand(ctx, args[1], options, out, diag)
+	}
 	if name == "daemon run" && len(params) == 1 && params[0] == "--all" {
 		return serveRegistry(ctx, diag, 3*time.Second)
 	}
@@ -329,6 +340,10 @@ func parseSetup(args []string) (setup, error) {
 
 func checkArgs(cmd usage, params []string) error {
 	switch cmd.name {
+	case "daemon status":
+		if len(params) != 0 {
+			return errors.New("expected no arguments or --boot")
+		}
 	case "daemon run":
 		if len(params) != 0 && !slices.Equal(params, []string{"--all"}) {
 			return errors.New("expected no arguments or --all")
@@ -417,11 +432,12 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 	defer ln.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	diag = &daemonLog{w: diag}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- e.ServeListener(ctx, peerListener) }()
 	var workers sync.WaitGroup
 	var stopped sync.Once
-	workers.Add(2)
+	workers.Add(3)
 	go func() {
 		defer workers.Done()
 		serveLocal(ctx, ln, func(args []string) result {
@@ -450,6 +466,21 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 			}
 			return result{Output: text}
 		})
+	}()
+	go func() {
+		defer workers.Done()
+		tick := time.NewTicker(5 * time.Second)
+		defer tick.Stop()
+		for {
+			if err := e.RunScheduled(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				fmt.Fprintln(diag, "Scheduled work:", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
 	}()
 	go func() {
 		defer workers.Done()

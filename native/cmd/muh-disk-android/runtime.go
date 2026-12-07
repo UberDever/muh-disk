@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/UberDever/muh-disk/native/engine"
 )
@@ -54,8 +55,27 @@ type session struct {
 	retryStop   context.CancelFunc
 	retryWake   chan struct{}
 	workersDone sync.WaitGroup
-	started     bool
+	passOnce    sync.Once
+	pass        chan struct{}
 	held        bool
+	workIssue   string
+}
+
+// A foreground retry and an Android wakeup may target the same repository.
+func (s *session) withPass(ctx context.Context, fn func(context.Context)) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	s.passOnce.Do(func() { s.pass = make(chan struct{}, 1) })
+	select {
+	case s.pass <- struct{}{}:
+		defer func() { <-s.pass }()
+	case <-ctx.Done():
+		return
+	}
+	if ctx.Err() == nil {
+		fn(ctx)
+	}
 }
 
 func (s *session) addWorker() bool {
@@ -99,21 +119,32 @@ func (s *session) onHold() bool {
 	return s.held
 }
 
+func (s *session) backgroundIssue() string {
+	s.serviceMu.Lock()
+	defer s.serviceMu.Unlock()
+	return s.workIssue
+}
+
 type repositoryEntry struct {
-	session *session
-	serving bool
-	err     error
+	session        *session
+	serving        bool
+	cancelListener context.CancelFunc
+	listenerDone   chan struct{}
+	err            error
 }
 
 // ops serializes changes to enrollment, selected pointers, and engine
 // lifetimes. mu only protects short snapshots used by the UI and listeners.
 type repoRuntime struct {
-	ops     sync.Mutex
-	mu      sync.Mutex
-	entries map[string]repositoryEntry
-	done    chan struct{}
-	closed  bool
-	service serviceGroup
+	ops          sync.Mutex
+	mu           sync.Mutex
+	entries      map[string]repositoryEntry
+	done         chan struct{}
+	closed       bool
+	paused       bool
+	clock        func() time.Time
+	scheduleWake func()
+	service      serviceGroup
 }
 
 func (r *repoRuntime) closing() <-chan struct{} {
@@ -191,6 +222,12 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 			r.put(root, repositoryEntry{err: e})
 			return nil, engine.Status{}, e
 		}
+		if r.clock != nil {
+			repo.SetScheduleClock(r.clock)
+		}
+		if r.scheduleWake != nil {
+			repo.SetScheduleWake(r.scheduleWake)
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		s = &session{repo: repo, root: canonical, ctx: ctx, stop: cancel, group: &r.service}
 	}
@@ -208,24 +245,31 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 		entry.session = s
 		r.put(canonical, entry)
 	}
-	if !entry.serving {
-		ln, e := s.repo.Listen(s.ctx)
+	if !r.listenersPaused() && !entry.serving {
+		listenCtx, cancel := context.WithCancel(s.ctx)
+		ln, e := s.repo.Listen(listenCtx)
 		if e != nil {
+			cancel()
 			entry.err = e
 			r.put(canonical, entry)
 		} else {
+			done := make(chan struct{})
+			entry.cancelListener, entry.listenerDone = cancel, done
 			entry.serving = true
 			entry.err = nil
 			r.put(canonical, entry)
 			s.workersDone.Add(1)
 			go func() {
 				defer s.workersDone.Done()
-				err := s.repo.ServeListener(s.ctx, ln)
+				defer close(done)
+				defer cancel()
+				err := s.repo.ServeListener(listenCtx, ln)
 				r.mu.Lock()
 				last := r.entries[canonical]
-				if last.session == s {
+				if last.session == s && last.listenerDone == done {
 					last.serving = false
-					if s.ctx.Err() == nil && err != nil {
+					last.cancelListener, last.listenerDone = nil, nil
+					if listenCtx.Err() == nil && err != nil {
 						last.err = fmt.Errorf("peer listener: %w", err)
 					}
 					r.entries[canonical] = last
@@ -238,6 +282,105 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 		}
 	}
 	return s, st, nil
+}
+
+// A foreground service wake restores the registry even in a fresh process with
+// no Activity. Work runs independently across repositories and serially per repo.
+func (r *repoRuntime) cycle(ctx context.Context, roots []string, now time.Time, lanContext func(context.Context) (context.Context, error), notify func()) []engine.ScheduleStatus {
+	r.ops.Lock()
+	r.mu.Lock()
+	r.paused = false
+	r.mu.Unlock()
+	var sessions []*session
+	for _, root := range roots {
+		if ctx.Err() != nil {
+			break
+		}
+		entry := r.get(root)
+		s := entry.session
+		if s == nil || !entry.serving || s.repo.CheckIdentity() != nil {
+			var err error
+			s, _, err = r.open(root, notify)
+			if err != nil {
+				continue
+			}
+		}
+		if s.addWorker() {
+			sessions = append(sessions, s)
+		}
+	}
+	r.ops.Unlock()
+	notify()
+
+	schedules := make([]engine.ScheduleStatus, len(sessions))
+	var passes sync.WaitGroup
+	for i, s := range sessions {
+		passes.Add(1)
+		go func() {
+			defer passes.Done()
+			defer s.workersDone.Done()
+			s.withPass(ctx, func(ctx context.Context) {
+				// Platform errors return a scoped, empty LAN. The engine
+				// records a due schedule as waiting for an eligible peer.
+				var issue error
+				if s.repo.ScheduleStatus().At != "" {
+					local, networkErr := lanContext(ctx)
+					issue = errors.Join(networkErr, s.repo.RunScheduled(local, now))
+				}
+				if ctx.Err() == nil && !s.onHold() {
+					issue = errors.Join(issue, s.repo.Tick(ctx))
+				}
+				if ctx.Err() == nil {
+					s.serviceMu.Lock()
+					s.workIssue = ""
+					if issue != nil {
+						s.workIssue = issue.Error()
+					}
+					s.serviceMu.Unlock()
+				}
+			})
+			schedules[i] = s.repo.ScheduleStatus()
+		}()
+	}
+	passes.Wait()
+	notify()
+	return schedules
+}
+
+func (r *repoRuntime) listenersPaused() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.paused
+}
+
+// Leave the worktrees open for browsing while stopping every network listener.
+func (r *repoRuntime) suspend() {
+	r.ops.Lock()
+	defer r.ops.Unlock()
+	r.mu.Lock()
+	r.paused = true
+	var listeners []chan struct{}
+	var sessions []*session
+	for _, entry := range r.entries {
+		if entry.cancelListener != nil {
+			entry.cancelListener()
+			listeners = append(listeners, entry.listenerDone)
+		}
+		if entry.session != nil {
+			sessions = append(sessions, entry.session)
+		}
+	}
+	r.mu.Unlock()
+	for _, s := range sessions {
+		s.serviceMu.Lock()
+		if s.retryStop != nil {
+			s.retryStop()
+		}
+		s.serviceMu.Unlock()
+	}
+	for _, done := range listeners {
+		<-done
+	}
 }
 
 // remove closes only one repository. Other engines and the global foreground

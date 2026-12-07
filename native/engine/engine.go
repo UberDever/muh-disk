@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/content"
@@ -25,6 +26,7 @@ const DefaultPort = 4771
 var ErrDetached = errors.New("repository is detached; create it again at this path to re-enroll")
 
 type Job struct {
+	Scheduled     bool   `json:",omitempty"`
 	ReceivedBytes int64  `json:"-"`
 	TransferPhase string `json:"-"`
 	ACKKnown      bool   `json:",omitempty"`
@@ -36,6 +38,7 @@ type Job struct {
 type LocalFile = catalog.LocalFile
 
 type Status struct {
+	Schedule       ScheduleStatus
 	LocalFiles     []LocalFile
 	Rules          catalog.Rules
 	Name, Root, ID string
@@ -49,6 +52,7 @@ type Status struct {
 	LastError      string
 }
 type record struct {
+	Schedule            ScheduleStatus
 	StagesMigrated      bool
 	Version             int
 	Name                string
@@ -65,6 +69,11 @@ type record struct {
 	Jobs                []Job
 }
 type Engine struct {
+	scheduleWake    func()
+	scheduleMu      sync.Mutex
+	scheduleClock   func() time.Time
+	scheduleCancel  context.CancelFunc
+	retrySchedule   time.Time
 	root, statePath string
 	identity        repoIdentity
 	node            *content.Node
@@ -344,7 +353,7 @@ func (e *Engine) Snapshot() (Status, error) {
 		return Status{}, err
 	}
 	s := e.view()
-	v := Status{Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: e.TransferJobs(), LastError: s.LastError}
+	v := Status{Schedule: e.ScheduleStatus(), Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: e.TransferJobs(), LastError: s.LastError}
 	if s.Fetch {
 		v.Pending = append(v.Pending, "fetch")
 	}
@@ -411,12 +420,16 @@ func (e *Engine) ServeListener(ctx context.Context, ln net.Listener) error {
 		},
 		Head: func(context.Context) (content.Tip, error) { return e.view().Published, nil },
 		Announce: func(_ context.Context, id string, t content.Tip) error {
-			return e.update(func(s *record) {
+			err := e.update(func(s *record) {
 				if s.Incoming == nil {
 					s.Incoming = map[string]content.Tip{}
 				}
 				s.Incoming[id] = t
 			})
+			if err == nil {
+				e.notifyScheduledArrival(t)
+			}
+			return err
 		},
 	})
 }

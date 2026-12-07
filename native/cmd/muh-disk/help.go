@@ -46,8 +46,13 @@ var commands = []usage{
 	{"job cancel", "RELPATH", "Cancel the saved transfer and retain received blocks."},
 	{"job retry", "RELPATH", "Alias for job resume. Continue a saved transfer and reuse verified blocks."},
 	{"daemon run", "[--all]", "Serve the selected repo and retry pending work. With --all, serve every repo in repo list and pick up new enrollments while running. Run in a terminal or foreground service. Use Ctrl-C to stop the process."},
-	{"daemon status", "", "Show whether the local daemon for this repo is running."},
+	{"daemon install", "[--user NAME] [--config-home DIR]", "Install and start a Debian/Devuan SysVinit boot service for all your registered repos. Run as the repo owner and approve the sudo prompt. Run again after upgrading muh-disk. An administrator can set the repo owner with --user and a custom XDG_CONFIG_HOME with --config-home."},
+	{"daemon status", "[--boot [--user NAME]]", "Show whether the daemon for this repo is running. Use --boot to check the SysVinit service for your account from any directory."},
+	{"daemon uninstall", "[--user NAME]", "Stop and remove your SysVinit boot service. Run as the repo owner and approve the sudo prompt, or specify --user as an administrator. Your registered repos stay available."},
 	{"daemon stop", "", "Stop this repo's local daemon. Saved work can resume the next time it runs."},
+	{"schedule show", "", "Show the daily schedule, latest run and pending work for this repo."},
+	{"schedule set", "HH:MM", "Choose a daily local time (for example 02:30). When a paired LAN peer is reachable, the daemon integrates metadata, records eligible local changes, publishes and receives missing blobs. Use schedule show for results or items that need review. Use daemon install to run at boot."},
+	{"schedule off", "", "Turn off this repo’s daily schedule."},
 }
 
 const repoOverview = `muh-disk repo
@@ -82,7 +87,8 @@ func help(topic []string) (string, error) {
   mime     Manage file types routed to blob storage
   blob     List or download media
   job      Inspect and control transfers
-  daemon   Serve one or all repos and retry pending transfers
+  daemon   Serve repos and install a Linux boot service
+  schedule Set a daily local time for this repo's background work
   whoami   Show this device's LAN pairing addresses
 
 Start on Linux

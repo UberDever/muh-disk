@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/UberDever/muh-disk/native/catalog"
+	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/gitstore"
 	"slices"
 )
@@ -67,7 +68,14 @@ func (e *Engine) jobAction(ctx context.Context, action, path string) error {
 	case "cancel":
 		state = "cancelled"
 	}
-	if err := e.update(func(s *record) { k := jobIndex(s.Jobs, path); s.Jobs[k].State = state; s.Jobs[k].Error = "" }); err != nil {
+	if err := e.update(func(s *record) {
+		k := jobIndex(s.Jobs, path)
+		s.Jobs[k].State = state
+		s.Jobs[k].Error = ""
+		if state == "queued" {
+			s.Jobs[k].Scheduled = false
+		}
+	}); err != nil {
 		return err
 	}
 	e.mu.Lock()
@@ -82,6 +90,11 @@ func (e *Engine) deliver(ctx context.Context, path string) (*bool, error) {
 }
 
 func (e *Engine) deliverVersion(ctx context.Context, path, expectedCID string) (*bool, error) {
+	return e.deliverFrom(ctx, path, expectedCID, nil)
+}
+
+// An automatic job may run only with providers selected on the current LAN.
+func (e *Engine) deliverFrom(ctx context.Context, path, expectedCID string, lan []content.Peer) (*bool, error) {
 	// Register a single active writer for this path, including during simultaneous Tick and a manual pull.
 	if err := e.lock(ctx); err != nil {
 		return nil, err
@@ -93,7 +106,7 @@ func (e *Engine) deliverVersion(ctx context.Context, path, expectedCID string) (
 		return nil, nil
 	}
 	j := s.Jobs[i]
-	if expectedCID != "" && j.CID != expectedCID {
+	if j.Scheduled != (lan != nil) || (expectedCID != "" && j.CID != expectedCID) {
 		e.unlock()
 		return nil, nil
 	}
@@ -134,7 +147,16 @@ func (e *Engine) deliverVersion(ctx context.Context, path, expectedCID string) (
 		e.progress[path] = transferProgress{cid: b.CID, phase: phase, bytes: bytes}
 		e.mu.Unlock()
 	}
-	err = catalog.InstallWithProgress(ctx, e.root, b, e.node, s.Peers, report)
+	providers := s.Peers
+	if lan != nil {
+		providers = trustedSubset(lan, s.Peers)
+		if len(providers) == 0 {
+			err = errors.New("scheduled peers are no longer paired")
+		}
+	}
+	if err == nil {
+		err = catalog.InstallWithProgress(ctx, e.root, b, e.node, providers, report)
+	}
 	if err == nil {
 		report("finalizing", b.Size)
 	}

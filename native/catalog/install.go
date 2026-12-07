@@ -12,6 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ErrDestinationOccupied identifies a local collision which needs a user's decision.
+var ErrDestinationOccupied = errors.New("already exists with different contents; move it before retrying")
+
 const baselines = ".git/muh-disk-native/catalog/local"
 
 func remember(root string, b Blob) error {
@@ -52,7 +55,7 @@ func checkExisting(ctx context.Context, d *os.File, name string, b Blob) error {
 			return unchanged(f, d, name, before)
 		}
 	}
-	return fmt.Errorf("%q already exists with different contents; move it before retrying", b.Path)
+	return fmt.Errorf("%q %w", b.Path, ErrDestinationOccupied)
 }
 
 // renameat2 is supported on Android shared storage where hardlinks may be

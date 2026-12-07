@@ -206,13 +206,46 @@ func Probe(ctx context.Context, address string) (string, error) {
 	return id, nil
 }
 
-func (n *Node) client(p Peer) (*http.Client, error) {
+type peerDialer func(context.Context, string, string) (net.Conn, error)
+
+type networkClients struct {
+	node    *Node
+	dial    peerDialer
+	clients map[Peer]*http.Client
+}
+
+type networkClientsKey struct{}
+
+// WithDialer isolates a cycle's connections from the normal transport pool.
+// TLS authentication is identical, and every new connection uses dial.
+func (n *Node) WithDialer(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error)) context.Context {
+	scope := &networkClients{node: n, dial: dial, clients: make(map[Peer]*http.Client)}
+	context.AfterFunc(ctx, func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		for _, client := range scope.clients {
+			client.CloseIdleConnections()
+		}
+		clear(scope.clients)
+	})
+	return context.WithValue(ctx, networkClientsKey{}, scope)
+}
+
+func (n *Node) client(ctx context.Context, p Peer) (*http.Client, error) {
 	if err := ValidatePeer(p); err != nil {
 		return nil, err
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if client := n.clients[p]; client != nil {
+	clients := n.clients
+	dial := (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	if scoped, ok := ctx.Value(networkClientsKey{}).(*networkClients); ok {
+		if scoped.node != n || scoped.dial == nil {
+			return nil, errors.New("invalid network binding for repository")
+		}
+		clients, dial = scoped.clients, scoped.dial
+	}
+	if client := clients[p]; client != nil {
 		return client, nil
 	}
 	cfg := peerConfig(func(id string) error {
@@ -223,13 +256,13 @@ func (n *Node) client(p Peer) (*http.Client, error) {
 	})
 	cfg.Certificates = []tls.Certificate{n.cert}
 	t := &http.Transport{
-		DialContext:     (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:     dial,
 		TLSClientConfig: cfg, TLSHandshakeTimeout: 8 * time.Second,
 		IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 2, ResponseHeaderTimeout: 2 * time.Minute,
 		DisableCompression: true,
 	}
 	client := &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	n.clients[p] = client
+	clients[p] = client
 	return client, nil
 }
 

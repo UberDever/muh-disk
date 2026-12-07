@@ -34,6 +34,7 @@ func (p *panel) home(g layout.Context) {
 		p.repositoryForm(g)
 		return
 	}
+	p.daemonControls(g)
 	p.button(g, "new-repository", "Create repository", true, p.busy == "", func() {
 		root := p.defaultFolder
 		for i := 2; root != "" && slices.Contains(p.locations.Folders, root); i++ {
@@ -53,7 +54,7 @@ func (p *panel) home(g layout.Context) {
 	})
 	for _, root := range p.locations.Folders {
 		selected := p.current != nil && root == p.state.Root
-		port, problem, serving := p.runtime.info(root)
+		port, problem, serving := p.repos().info(root)
 		name := filepath.Base(root)
 		p.label(name, 19, textColor, font.SemiBold)
 		p.note(root)
@@ -63,6 +64,8 @@ func (p *panel) home(g layout.Context) {
 			state = fmt.Sprintf("Serving on port %d", port)
 		case problem != "":
 			state = "Unavailable"
+		case p.repos().listenersPaused():
+			state = "Listener stopped"
 		case port > 0:
 			state = fmt.Sprintf("Starting listener on port %d", port)
 		}

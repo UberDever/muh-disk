@@ -97,7 +97,6 @@ type outcome struct {
 
 	mimeAction               string
 	mimeRules                []string
-	maintenance              bool
 	foundPeer, probeText     string
 	savedInvite              string
 	jobsUpdated, queuedFiles bool
@@ -123,37 +122,42 @@ func (p *panel) deliver(r outcome) {
 	select {
 	case p.results <- r:
 		p.window.Invalidate()
-	case <-p.runtime.closing():
+	case <-p.viewDone:
+	case <-p.repos().closing():
 	case <-stopped:
 	}
 }
 
-func (p *panel) shutdown() { p.runtime.stopAll() }
+func (p *panel) shutdown() {
+	p.view = 0
+	deviceWindow.CompareAndSwap(p.window, nil)
+	if p.viewDone != nil {
+		close(p.viewDone)
+	}
+}
 
 func (p *panel) restore(v places) {
-	p.runtime.service.begin, p.runtime.service.end = beginService, finishService
 	if len(v.Folders) == 0 && v.Selected == "" {
 		return
 	}
 	p.busy = "Opening repositories…"
 	deliver := p.foregroundResult()
 	go func() {
-		p.runtime.ops.Lock()
-		defer p.runtime.ops.Unlock()
+		p.repos().ops.Lock()
+		defer p.repos().ops.Unlock()
 		order := slices.Clone(v.Folders)
 		if v.Selected != "" {
 			order = append([]string{v.Selected}, slices.DeleteFunc(order, func(root string) bool { return root == v.Selected })...)
 		}
 		result := outcome{registry: true, locations: v}
 		for _, root := range order {
-			s, st, err := p.runtime.open(root, p.window.Invalidate)
+			s, st, err := p.repos().open(root, notifyDeviceUI)
 			if err != nil {
 				if root == v.Selected {
 					result.err = fmt.Errorf("open %s: %w", root, err)
 				}
 				continue
 			}
-			p.startSession(s, st)
 			if root == v.Selected {
 				result.session = s
 				result.status = st
@@ -176,8 +180,8 @@ func (p *panel) open(root, name string, port int, create bool) {
 	p.busy = "Opening repository…"
 	deliver := p.foregroundResult()
 	go func() {
-		p.runtime.ops.Lock()
-		defer p.runtime.ops.Unlock()
+		p.repos().ops.Lock()
+		defer p.repos().ops.Unlock()
 		v, err := readPlaces()
 		if err == nil && create {
 			err = engine.CreateWithRegistry(root, name, port, ttl, v.Folders)
@@ -186,7 +190,7 @@ func (p *panel) open(root, name string, port int, create bool) {
 			deliver(outcome{err: err})
 			return
 		}
-		s, st, err := p.runtime.open(root, p.window.Invalidate)
+		s, st, err := p.repos().open(root, notifyDeviceUI)
 		if err != nil {
 			deliver(outcome{err: err})
 			return
@@ -195,13 +199,15 @@ func (p *panel) open(root, name string, port int, create bool) {
 		v, err = remember(st.Root, "")
 		if err != nil {
 			if !known {
-				p.runtime.remove(st.Root)
+				p.repos().remove(st.Root)
 			}
 			deliver(outcome{err: err})
 			return
 		}
-		p.startSession(s, st)
-		deliver(outcome{session: s, opened: true, status: st, locations: v, registry: true})
+		// First enrollment starts the daemon while the Activity is visible.
+		// Subsequent opens also wake it; a saved manual stop is respected.
+		startErr := daemonOpen()
+		deliver(outcome{session: s, opened: true, status: st, locations: v, registry: true, err: startErr})
 	}()
 }
 
@@ -214,8 +220,8 @@ func (p *panel) closeRepo() {
 	p.busy = "Deselecting repository…"
 	deliver := p.foregroundResult()
 	go func() {
-		p.runtime.ops.Lock()
-		defer p.runtime.ops.Unlock()
+		p.repos().ops.Lock()
+		defer p.repos().ops.Unlock()
 		v, err := remember("", "")
 		deliver(outcome{closed: err == nil, session: s, locations: v, registry: err == nil, err: err})
 	}()
@@ -232,22 +238,19 @@ func (p *panel) forget(root string) {
 func (p *panel) removeFolder(root string, detach bool) {
 	deliver := p.foregroundResult()
 	go func() {
-		p.runtime.ops.Lock()
-		defer p.runtime.ops.Unlock()
+		p.repos().ops.Lock()
+		defer p.repos().ops.Unlock()
 		v, err := readPlaces()
 		if err != nil {
 			deliver(outcome{err: err})
 			return
 		}
-		entry := p.runtime.get(root)
+		entry := p.repos().get(root)
 		if detach && entry.session != nil {
 			entry.session.stopWorkers()
 			if _, err := entry.session.repo.Do(context.Background(), "repo", "delete"); err != nil {
-				p.runtime.remove(root)
-				reopened, st, openErr := p.runtime.open(root, p.window.Invalidate)
-				if reopened != nil {
-					p.startSession(reopened, st)
-				}
+				p.repos().remove(root)
+				reopened, st, openErr := p.repos().open(root, notifyDeviceUI)
 				result := outcome{session: reopened, opened: reopened != nil, locations: v, registry: true, status: st, err: errors.Join(err, openErr), keepPage: true}
 				if reopened == nil {
 					result.closed, result.session = true, entry.session
@@ -256,7 +259,7 @@ func (p *panel) removeFolder(root string, detach bool) {
 				return
 			}
 		}
-		closeErr := p.runtime.remove(root)
+		closeErr := p.repos().remove(root)
 		selected := v.Selected
 		if selected == root {
 			selected = ""
@@ -273,23 +276,20 @@ func (p *panel) repairPort(root string, port int) {
 	p.busy = "Updating listener port…"
 	deliver := p.foregroundResult()
 	go func() {
-		p.runtime.ops.Lock()
-		defer p.runtime.ops.Unlock()
+		p.repos().ops.Lock()
+		defer p.repos().ops.Unlock()
 		v, err := readPlaces()
 		if err != nil {
 			deliver(outcome{err: err})
 			return
 		}
-		previous := p.runtime.get(root).session
-		if err = p.runtime.remove(root); err != nil {
+		previous := p.repos().get(root).session
+		if err = p.repos().remove(root); err != nil {
 			deliver(outcome{err: err})
 			return
 		}
 		setErr := engine.SetListenPort(root, port, v.Folders)
-		s, st, openErr := p.runtime.open(root, p.window.Invalidate)
-		if s != nil {
-			p.startSession(s, st)
-		}
+		s, st, openErr := p.repos().open(root, notifyDeviceUI)
 		result := outcome{registry: true, locations: v, err: errors.Join(setErr, openErr), keepPage: true}
 		if v.Selected == root {
 			if s != nil {
@@ -345,7 +345,7 @@ func (p *panel) run(label string, background bool, args ...string) {
 			}
 			if background {
 				if err == nil && ctx.Err() == nil && hasWork(engine.Status{Jobs: s.repo.TransferJobs()}) {
-					p.continueWork(s, true)
+					continueWork(s, true)
 				}
 				err = errors.Join(err, s.releaseService())
 			}
@@ -358,6 +358,9 @@ func (p *panel) run(label string, background bool, args ...string) {
 			return
 		} else {
 			msg, err = s.repo.Do(ctx, args...)
+			if err == nil && args[0] == "schedule" && args[1] != "show" {
+				err = daemonWake()
+			}
 		}
 		var savedInvite string
 		if err == nil && len(args) == 3 && args[0] == "peer" && args[1] == "pair" {
@@ -378,7 +381,7 @@ func (p *panel) run(label string, background bool, args ...string) {
 		status, snapErr := s.repo.Snapshot()
 		err = errors.Join(err, snapErr)
 		if background && ctx.Err() == nil && snapErr == nil && hasWork(status) {
-			p.continueWork(s, false)
+			continueWork(s, false)
 		}
 		if background {
 			err = errors.Join(err, s.releaseService())
@@ -389,12 +392,12 @@ func (p *panel) run(label string, background bool, args ...string) {
 
 func (p *panel) accept(r outcome) {
 	if r.passive {
-		if r.maintenance && p.refreshing == r.session {
+		if p.refreshing == r.session {
 			p.refreshing = nil
 			if p.current == r.session {
-				p.maintenanceError = ""
+				p.refreshError = ""
 				if r.err != nil && !errors.Is(r.err, context.Canceled) {
-					p.maintenanceError = r.err.Error()
+					p.refreshError = r.err.Error()
 				}
 			}
 		}
@@ -421,7 +424,7 @@ func (p *panel) accept(r outcome) {
 		p.goTo("home")
 	}
 	if r.opened && (fresh || (r.keepPage && p.state.Root == r.status.Root)) {
-		p.maintenanceError = ""
+		p.refreshError = ""
 		p.current, p.state = r.session, r.status
 		p.hold = r.session.onHold()
 		p.peer.SetText("")
@@ -504,6 +507,9 @@ func hasWork(status engine.Status) bool {
 		return true
 	}
 	for _, job := range status.Jobs {
+		if job.Scheduled {
+			continue
+		}
 		switch job.State {
 		case "queued", "transferring", "waiting":
 			return true
@@ -525,9 +531,8 @@ func (p *panel) refresh() {
 	}
 	go func() {
 		defer s.workersDone.Done()
-		maintenanceErr := s.repo.Maintain(s.ctx)
 		st, err := s.repo.Snapshot()
-		p.deliver(outcome{session: s, passive: true, maintenance: true, status: st, refreshed: err == nil, err: errors.Join(maintenanceErr, err)})
+		p.deliver(outcome{session: s, passive: true, status: st, refreshed: err == nil, err: err})
 	}()
 }
 
@@ -547,33 +552,6 @@ func watchService(ctx context.Context, cancel context.CancelFunc) {
 		}
 	}
 }
-func (p *panel) startSession(s *session, st engine.Status) {
-	s.serviceMu.Lock()
-	if s.started || s.ctx.Err() != nil {
-		s.serviceMu.Unlock()
-		return
-	}
-	s.started = true
-	s.workersDone.Add(1)
-	s.serviceMu.Unlock()
-	go func() {
-		defer s.workersDone.Done()
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-s.ctx.Done():
-				return
-			case <-ticker.C:
-				_ = s.repo.Maintain(s.ctx)
-			}
-		}
-	}()
-	if hasWork(st) {
-		p.continueWork(s, true)
-	}
-}
-
 func (p *panel) resumeWork() {
 	p.nextPoll = time.Now().Add(12 * time.Second)
 	s := p.current
@@ -586,13 +564,13 @@ func (p *panel) resumeWork() {
 	s.serviceMu.Lock()
 	s.held = false
 	s.serviceMu.Unlock()
-	p.continueWork(s, true)
+	continueWork(s, true)
 	if err := s.releaseService(); err != nil {
 		p.message, p.failed = err.Error(), true
 	}
 }
 
-func (p *panel) continueWork(s *session, immediate bool) {
+func continueWork(s *session, immediate bool) {
 	s.serviceMu.Lock()
 	if s.retryStop != nil || s.ctx.Err() != nil {
 		if immediate && s.retryWake != nil {
@@ -619,7 +597,7 @@ func (p *panel) continueWork(s *session, immediate bool) {
 	s.serviceMu.Unlock()
 	go func() {
 		defer s.workersDone.Done()
-		defer p.window.Invalidate()
+		defer notifyDeviceUI()
 		defer s.releaseService()
 		defer cancel()
 		go watchService(ctx, cancel)
@@ -638,16 +616,11 @@ func (p *panel) continueWork(s *session, immediate bool) {
 			}
 			remaining := false
 			if ctx.Err() == nil {
-				_ = s.repo.Tick(ctx)
+				s.withPass(ctx, func(ctx context.Context) { _ = s.repo.Tick(ctx) })
 				st, err := s.repo.Snapshot()
 				if err == nil {
 					remaining = hasWork(st)
-					// The screen may be asleep. The next visible poll reads current state.
-					select {
-					case p.results <- outcome{session: s, passive: true, status: st, refreshed: true}:
-						p.window.Invalidate()
-					default:
-					}
+					notifyDeviceUI()
 				}
 			}
 			// A new enqueue can wake this worker while its last snapshot is finishing.

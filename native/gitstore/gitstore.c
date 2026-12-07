@@ -44,7 +44,7 @@ int muh_init(const char *root) {
 }
 
 /* Return NULL for an unborn branch. All other lookup failures propagate. */
-static int head_commit(git_commit **commit, git_repository *repo) {
+int muh_head_commit(git_commit **commit, git_repository *repo) {
     git_oid id;
     int ret = git_reference_name_to_id(&id, repo, "HEAD");
     if (ret == GIT_ENOTFOUND || ret == GIT_EUNBORNBRANCH) {
@@ -72,7 +72,7 @@ int muh_head_index(git_index **out, git_repository *repo) {
     git_tree *tree = NULL;
     git_index *index = NULL;
     int ret = git_index_new(&index);
-    if (ret < 0 || (ret = head_commit(&head, repo)) < 0) goto done;
+    if (ret < 0 || (ret = muh_head_commit(&head, repo)) < 0) goto done;
     if (head && ((ret = git_commit_tree(&tree, head)) < 0 ||
             (ret = git_index_read_tree(index, tree)) < 0)) goto done;
     *out = index;
@@ -89,7 +89,7 @@ int muh_commit_index(git_repository *repo, git_index *index, const char *message
     git_tree *tree = NULL;
     git_oid id;
     int ret = git_index_write_tree_to(&id, index, repo);
-    if (ret < 0 || (ret = head_commit(&parent, repo)) < 0) goto done;
+    if (ret < 0 || (ret = muh_head_commit(&parent, repo)) < 0) goto done;
     if (parent && git_oid_equal(&id, git_commit_tree_id(parent))) goto done;
     if ((ret = git_tree_lookup(&tree, repo, &id)) < 0) goto done;
     const git_commit *parents[] = { parent };
@@ -97,6 +97,60 @@ int muh_commit_index(git_repository *repo, git_index *index, const char *message
 done:
     git_tree_free(tree);
     git_commit_free(parent);
+    return ret;
+}
+
+/* Keep HEAD's symbolic target and the branch tip stable through publication.
+   The expected value belongs to the HEAD tree used to build the private index. */
+int muh_commit_index_expected(git_repository *repo, git_index *index,
+        const char *message, const char *expected_head) {
+    git_transaction *head_lock = NULL, *txn = NULL;
+    git_reference *head = NULL, *ref = NULL;
+    git_commit *parent = NULL;
+    git_tree *tree = NULL;
+    git_oid expected, id;
+    const git_oid *current = NULL;
+    int ret;
+    if (!expected_head || (*expected_head && (strlen(expected_head) != GIT_OID_SHA1_HEXSIZE ||
+            git_oid_fromstr(&expected, expected_head) < 0))) {
+        git_error_set(GIT_ERROR_REFERENCE, "invalid expected HEAD commit");
+        return GIT_EINVALIDSPEC;
+    }
+    if ((ret = git_transaction_new(&head_lock, repo)) < 0 ||
+            (ret = git_transaction_lock_ref(head_lock, "HEAD")) < 0 ||
+            (ret = git_reference_lookup(&head, repo, "HEAD")) < 0) goto done;
+    const char *branch = git_reference_symbolic_target(head);
+    if (!branch || strncmp(branch, "refs/heads/", 11)) {
+        git_error_set(GIT_ERROR_REFERENCE, "HEAD no longer points to a local branch");
+        ret = GIT_EMODIFIED;
+        goto done;
+    }
+    if ((ret = git_transaction_new(&txn, repo)) < 0 ||
+            (ret = git_transaction_lock_ref(txn, branch)) < 0) goto done;
+    ret = git_reference_lookup(&ref, repo, branch);
+    if (ret == 0) current = git_reference_target(ref);
+    else if (ret != GIT_ENOTFOUND) goto done;
+    if ((ref && !current) || (current && (!*expected_head || !git_oid_equal(current, &expected))) ||
+            (!current && *expected_head)) {
+        git_error_set(GIT_ERROR_REFERENCE, "branch changed while preparing additions; retry sync");
+        ret = GIT_EMODIFIED;
+        goto done;
+    }
+    if (current && (ret = git_commit_lookup(&parent, repo, current)) < 0) goto done;
+    if ((ret = git_index_write_tree_to(&id, index, repo)) < 0 ||
+            (parent && git_oid_equal(&id, git_commit_tree_id(parent))) ||
+            (ret = git_tree_lookup(&tree, repo, &id)) < 0) goto done;
+    const git_commit *parents[] = { parent };
+    if ((ret = new_commit(&id, repo, NULL, tree, message, parent ? 1 : 0, parents)) < 0 ||
+            (ret = git_transaction_set_target(txn, branch, &id, NULL, message)) < 0) goto done;
+    ret = git_transaction_commit(txn);
+done:
+    git_tree_free(tree);
+    git_commit_free(parent);
+    git_reference_free(ref);
+    git_reference_free(head);
+    git_transaction_free(txn);
+    git_transaction_free(head_lock);
     return ret;
 }
 
@@ -232,15 +286,19 @@ static int index_matches(const git_index_entry *entry, const git_diff_file *file
     return entry->mode == file->mode && git_oid_equal(&entry->id, &file->id);
 }
 
+extern int muhGoCheckWorktree(git_repository *, git_diff *, git_diff *, git_index *, int);
+
 static int protect_staged(git_index **baseline, git_repository *repo,
         const git_commit *local, git_commit *next, int resolving) {
     git_index *index = NULL;
     git_tree *before = NULL, *after = NULL;
-    git_diff *diff = NULL;
+    git_diff *diff = NULL, *pending = NULL;
     int ret = git_repository_index(&index, repo);
     if (ret < 0 || (local && (ret = git_commit_tree(&before, local)) < 0) ||
             (ret = git_commit_tree(&after, next)) < 0 ||
-            (ret = git_diff_tree_to_tree(&diff, repo, before, after, NULL)) < 0)
+            (ret = git_diff_tree_to_tree(&diff, repo, before, after, NULL)) < 0 ||
+            (ret = git_diff_tree_to_index(&pending, repo, before, index, NULL)) < 0 ||
+            (ret = muhGoCheckWorktree(repo, diff, pending, index, resolving)) < 0)
         goto done;
     if (git_index_has_conflicts(index)) {
         git_error_set(GIT_ERROR_INDEX, "resolve the existing index conflict before syncing");
@@ -264,6 +322,7 @@ static int protect_staged(git_index **baseline, git_repository *repo,
         if (ret < 0) goto done;
     }
 done:
+    git_diff_free(pending);
     git_diff_free(diff);
     git_tree_free(after);
     git_tree_free(before);
@@ -289,16 +348,28 @@ done:
     return ret;
 }
 
+static int checkout_conflict(git_checkout_notify_t reason, const char *path,
+        const git_diff_file *baseline, const git_diff_file *target,
+        const git_diff_file *workdir, void *payload) {
+    char **first = (char **)payload;
+    if (!*first && path) *first = strdup(path);
+    return 0;
+}
+
 /* Lock the checked-out branch across checkout and ref update. SAFE checkout
    protects unrelated staged/unstaged files, including ignored media. */
 static int checkout_commit(git_repository *repo, git_commit *local, git_commit *next,
         git_commit *remote, int choice) {
+    char *conflict_path = NULL;
     git_reference *head = NULL;
     git_transaction *txn = NULL;
     git_commit *current = NULL, *resolved = NULL;
     git_index *baseline = NULL;
     git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
     opts.checkout_strategy = GIT_CHECKOUT_SAFE | GIT_CHECKOUT_DONT_OVERWRITE_IGNORED;
+    opts.notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT;
+    opts.notify_cb = checkout_conflict;
+    opts.notify_payload = &conflict_path;
     int ret = git_reference_lookup(&head, repo, "HEAD");
     if (ret < 0) goto done;
     const char *branch = git_reference_symbolic_target(head);
@@ -309,7 +380,7 @@ static int checkout_commit(git_repository *repo, git_commit *local, git_commit *
     }
     if ((ret = git_transaction_new(&txn, repo)) < 0 ||
             (ret = git_transaction_lock_ref(txn, branch)) < 0 ||
-            (ret = head_commit(&current, repo)) < 0) goto done;
+            (ret = muh_head_commit(&current, repo)) < 0) goto done;
     if (((local == NULL) != (current == NULL)) || (local && git_oid_cmp(git_commit_id(local), git_commit_id(current)))) {
         git_error_set(GIT_ERROR_REFERENCE, "local branch changed; retry sync");
         ret = GIT_EMODIFIED;
@@ -326,6 +397,9 @@ static int checkout_commit(git_repository *repo, git_commit *local, git_commit *
             (ret = git_checkout_tree(repo, (git_object *)next, &opts)) < 0) goto done;
     ret = git_transaction_commit(txn);
 done:
+    if (ret == GIT_ECONFLICT && conflict_path)
+        git_error_set(GIT_ERROR_CHECKOUT, "incoming change overlaps worktree path %s", conflict_path);
+    free(conflict_path);
     git_index_free(baseline);
     git_commit_free(resolved);
     git_commit_free(current);
@@ -334,16 +408,44 @@ done:
     return ret;
 }
 
-int muh_integrate(git_repository *repo, const char *tracking, const char *hex, int choice) {
+int muh_fetch(git_repository *repo, const char *tracking, const char *hex) {
     git_reference *ref = NULL;
+    git_commit *remote = NULL;
+    git_oid id;
+    int ret = git_oid_fromstr(&id, hex);
+    if (ret == 0 && (ret = git_commit_lookup(&remote, repo, &id)) == 0 &&
+            (ret = validate_commit(repo, remote)) == 0)
+        ret = git_reference_create(&ref, repo, tracking, &id, 1, "muh-disk fetch");
+    git_reference_free(ref);
+    git_commit_free(remote);
+    return ret;
+}
+
+/* Commit only the projected additions against the local branch. Later manual
+   integration must still see the complete peer branch as unmerged. */
+int muh_project(git_repository *repo, git_commit *local, git_commit *remote, git_index *index) {
+    git_tree *tree = NULL;
+    git_commit *projected = NULL;
+    const git_commit *parents[] = {local};
+    git_oid id;
+    int ret = git_index_write_tree_to(&id, index, repo);
+    if (ret == 0 && (ret = git_tree_lookup(&tree, repo, &id)) == 0 &&
+            (ret = new_commit(&id, repo, NULL, tree, "Integrate peer additions",
+                local ? 1 : 0, parents)) == 0 &&
+            (ret = git_commit_lookup(&projected, repo, &id)) == 0)
+        ret = checkout_commit(repo, local, projected, remote, 0);
+    git_commit_free(projected);
+    git_tree_free(tree);
+    return ret;
+}
+
+int muh_integrate(git_repository *repo, const char *tracking, int choice) {
     git_commit *remote = NULL, *local = NULL, *merged = NULL;
     git_oid id;
-    int ret = hex ? git_oid_fromstr(&id, hex) : git_reference_name_to_id(&id, repo, tracking);
+    int ret = git_reference_name_to_id(&id, repo, tracking);
     if (ret < 0 || (ret = git_commit_lookup(&remote, repo, &id)) < 0 ||
             (ret = validate_commit(repo, remote)) < 0) goto done;
-    if (hex && (ret = git_reference_create(&ref, repo, tracking, &id, 1, "muh-disk fetch")) < 0)
-        goto done;
-    if ((ret = head_commit(&local, repo)) < 0) goto done;
+    if ((ret = muh_head_commit(&local, repo)) < 0) goto done;
     if (local) {
         if (git_oid_equal(git_commit_id(local), &id)) goto done;
         ret = git_graph_descendant_of(repo, git_commit_id(local), &id);
@@ -358,7 +460,6 @@ done:
     git_commit_free(merged);
     git_commit_free(local);
     git_commit_free(remote);
-    git_reference_free(ref);
     return ret;
 }
 
@@ -463,7 +564,7 @@ int muh_history(git_repository *repo, const char *tracking, int rebase) {
     int ret = git_reference_name_to_id(&id, repo, tracking);
     if (ret < 0 || (ret = git_commit_lookup(&peer, repo, &id)) < 0 ||
             (ret = validate_commit(repo, peer)) < 0 ||
-            (ret = head_commit(&local, repo)) < 0 || (ret = clean_tracked(repo)) < 0) goto done;
+            (ret = muh_head_commit(&local, repo)) < 0 || (ret = clean_tracked(repo)) < 0) goto done;
     if (local) {
         if (git_oid_equal(git_commit_id(local), &id)) goto done;
         if (rebase) {

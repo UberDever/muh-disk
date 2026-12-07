@@ -19,6 +19,8 @@ import (
 )
 
 type Tip struct {
+	// Slot identifies a daily scheduled publication. Older peers ignore it.
+	Slot   int64 `json:",omitempty"`
 	Commit string
 	CID    string
 }
@@ -85,6 +87,14 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 	})
 	mux.HandleFunc("POST /muh-disk/v1/publish", func(w http.ResponseWriter, r *http.Request) {
 		tip := Tip{Commit: r.URL.Query().Get("commit"), CID: r.URL.Query().Get("cid")}
+		if slot := r.URL.Query().Get("slot"); slot != "" {
+			value, err := strconv.ParseInt(slot, 10, 64)
+			if err != nil || value <= 0 {
+				http.Error(w, "invalid schedule slot", http.StatusBadRequest)
+				return
+			}
+			tip.Slot = value
+		}
 		if !tip.valid() {
 			http.Error(w, "invalid tip", http.StatusBadRequest)
 			return
@@ -129,7 +139,7 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 }
 
 func (n *Node) request(ctx context.Context, p Peer, method, path string, body io.Reader) (*http.Response, error) {
-	client, err := n.client(p)
+	client, err := n.client(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -224,6 +234,9 @@ func (n *Node) Announce(ctx context.Context, p Peer, tip Tip) error {
 	defer reader.Close()
 	go func() { writer.CloseWithError(n.Write(ctx, tip.CID, writer, nil)) }()
 	query := url.Values{"commit": {tip.Commit}, "cid": {tip.CID}}
+	if tip.Slot > 0 {
+		query.Set("slot", strconv.FormatInt(tip.Slot, 10))
+	}
 	resp, err := n.request(ctx, p, http.MethodPost, "/muh-disk/v1/publish?"+query.Encode(), reader)
 	if err != nil {
 		return err

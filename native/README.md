@@ -1,6 +1,6 @@
 # muh-disk native prototype
 
-Use two native devices on the same LAN. Each owns a Git worktree. A repo commit records and shares local changes. By default, small text files go straight into Git. Media and files at least 8 MiB get a pointer in Git and can be downloaded separately. A metadata sync exchanges commits. Choose **Receive all** on the receiving device when you want the media itself.
+Use two native devices on the same LAN. Each owns a Git worktree. A repo commit records and shares local changes. By default, small text files go straight into Git. Media and files at least 8 MiB get a pointer in Git and can be downloaded separately. A metadata sync exchanges commits. Choose **Receive all** on the receiving device for an immediate download, or set a daily automatic update for that repo.
 
 Start with a fresh worktree on each device. To try files from the Termux prototype, copy the user files into the new worktree and commit them there.
 
@@ -20,10 +20,12 @@ For future login shells, add the export line to `~/.profile` if needed. The exec
 muh-disk repo create "$HOME/disk" --device "$(hostname)"
 cd "$HOME/disk"
 muh-disk whoami
-muh-disk daemon run
+muh-disk daemon install
 ```
 
-Leave the daemon running in its terminal or under your service manager.
+On Debian/Devuan with SysVinit, run `daemon install` once as the user who owns the repos. It requests administrator access, starts the service now, and registers it to run as that user after a reboot. Check it from anywhere with `muh-disk daemon status --boot`. Run the install command again after upgrading the CLI. Use `muh-disk daemon uninstall` to remove the boot service. For a terminal-only session, run `muh-disk daemon run --all` instead.
+
+When upgrading an older manually started `daemon run --all`, stop it in its terminal first. For an older per-repo daemon, run `muh-disk -C PATH daemon stop` so the installed service can take over.
 
 ### Multiple repos on one machine
 
@@ -51,7 +53,25 @@ If two older repos use the same port, stop the daemons serving one of them (incl
 
 Install the native arm64 APK. Tap **Set up storage access**. On GrapheneOS grant Storage Scopes for your chosen folder. Choose **Create repository** or **Open existing folder** in shared storage. Each repo keeps its files and Git state in that folder. Leave **Listen port** on **Auto** unless you need a specific port.
 
+Open the app with an enrolled repo to start its LAN peer service. The repo overview shows **Daemon running** or **Daemon stopped**, with a **Stop daemon** or **Start daemon** button. Allow notifications to see the ongoing **muh-disk** notification. You can leave the app while the service listens and transfers. An explicit stop stays in effect until you start the service again. Android can delay scheduled work during deep sleep. After an Android force-stop, open the app again.
+
 Tap **Switch repository** to see registered folders and their listening ports. Switching folders keeps the others serving and their downloads running.
+
+## Daily automatic update
+
+Set a time separately on each repo and device that should run the full cycle. On Linux, run these commands inside the repo.
+
+```sh
+muh-disk schedule set 21:30
+muh-disk schedule show
+muh-disk schedule off   # when you want to disable it
+```
+
+On Android, open **Settings → Daily schedule**, enter **Local time (24 hour)** and tap **Save schedule**. Use **Turn off schedule** to disable it. Both platforms use the device’s local 24-hour clock. The next occurrence is shown in `schedule show`. A missed run catches up when the daemon can reach a paired peer on the LAN.
+
+Each run fetches from reachable paired peers, commits newly added local files, publishes metadata, and downloads missing blobs. Local edits, removals, restored names awaiting approval, staged changes and disputed files stay available for manual review. Unrelated new files continue syncing. When two 0.1.5 devices use the same scheduled time, each also receives a late publication from the other’s run. A matching local TTL removal stays removed. Paused and cancelled downloads stay under your control. Full-retention receivers record delivery receipts for the next metadata exchange.
+
+Use **Review and commit** or `muh-disk repo review` for changes the schedule left for you. Use **Sync metadata** or `muh-disk repo sync` any time for a manual exchange.
 
 ## Pair and transfer
 
@@ -116,7 +136,7 @@ For example, set the phone and laptop to **7d** and the storage machine to **ful
 
 A receipt already issued under full retention remains a promise to retain those exact bytes even if you later enable expiry.
 
-The Linux daemon checks for due work on its five-second tick. Android checks while the repo is active and catches up when you reopen it.
+The Linux daemon checks for due work on its five-second tick. The Android service checks while running and catches up after sleep or restart.
 
 ## Manage a worktree
 

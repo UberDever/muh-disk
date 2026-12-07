@@ -382,6 +382,10 @@ func trackingRef(peer string) string {
 // Integrate imports a full pack and advertised tip, then fast-forwards or
 // three-way merges. A failed transfer never advances refs.
 func Integrate(root, peer, tip string, src io.Reader) error {
+	return integrate(root, peer, tip, src, false, nil)
+}
+
+func integrate(root, peer, tip string, src io.Reader, scheduled bool, allow AdditionFilter) error {
 	if peer == "" || len(tip) != 40 {
 		return errors.New("peer and SHA-1 Git commit ID required")
 	}
@@ -399,7 +403,13 @@ func Integrate(root, peer, tip string, src io.Reader) error {
 		defer C.free(unsafe.Pointer(ref))
 		hex := C.CString(tip)
 		defer C.free(unsafe.Pointer(hex))
-		return result("integrate peer", C.muh_integrate(r, ref, hex, 0))
+		if err := result("record fetched peer", C.muh_fetch(r, ref, hex)); err != nil {
+			return err
+		}
+		if scheduled {
+			return scheduledIntegration(r, ref, hex, allow)
+		}
+		return result("integrate peer", C.muh_integrate(r, ref, 0))
 	})
 }
 
@@ -418,7 +428,7 @@ func Resolve(root, peer, choice string) error {
 	return edit(root, func(r *C.git_repository) error {
 		ref := C.CString(trackingRef(peer))
 		defer C.free(unsafe.Pointer(ref))
-		return result("resolve peer", C.muh_integrate(r, ref, nil, side))
+		return result("resolve peer", C.muh_integrate(r, ref, side))
 	})
 }
 

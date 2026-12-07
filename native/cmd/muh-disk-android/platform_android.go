@@ -47,6 +47,10 @@ func openStorageSettings() error {
 }
 
 func withTransferService(call func(jni.Env, jni.Class, jni.Object) error) error {
+	return withAppClass("dev.uberdever.muhdisk.nativeapp.TransferService", call)
+}
+
+func withAppClass(name string, call func(jni.Env, jni.Class, jni.Object) error) error {
 	return jni.Do(jni.JVMFor(app.JavaVM()), func(e jni.Env) error {
 		ctx := jni.Object(app.AppContext())
 		getLoader := jni.GetMethodID(e, jni.GetObjectClass(e, ctx), "getClassLoader", "()Ljava/lang/ClassLoader;")
@@ -54,7 +58,7 @@ func withTransferService(call func(jni.Env, jni.Class, jni.Object) error) error 
 		if err != nil {
 			return err
 		}
-		cls, err := jni.LoadClass(e, loader, "dev.uberdever.muhdisk.nativeapp.TransferService")
+		cls, err := jni.LoadClass(e, loader, name)
 		if err != nil {
 			return err
 		}

@@ -156,6 +156,13 @@ Brief: System publishes metadata to other peers
 - On inaccessible peer:
     + enqueue publish task, retry later
 
+## UC10 Daily automatic update
+
+- The user sets a daily local time per device and repo. Linux registers its per-user SysVinit service with `daemon install`. Opening the Android app starts the service for enrolled repos.
+- When due, wait for the local network and a reachable paired peer. A missed run catches up when those conditions return.
+- Fetch metadata, commit new local files only, publish, and pull missing blobs. Preserve staged user changes, locally edited files, unconfirmed deletions and expired copies. Leave disputed paths for manual review while syncing unrelated additions.
+- The next metadata push shares delivery receipts. The user can inspect the last run or disable the schedule.
+
 # System Requirements Specification
 
 ## Software stack

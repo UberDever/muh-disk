@@ -31,11 +31,11 @@ func main() {
 	go func() {
 		w := new(app.Window)
 		w.Option(app.Title("muh-disk"), app.StatusColor(backgroundColor), app.NavigationColor(backgroundColor))
-		p := &panel{viewGeneration: 1, window: w, theme: material.NewTheme(), results: make(chan outcome, 16), page: "home", buttons: make(map[string]*widget.Clickable)}
+		p := &panel{runtime: &deviceRepos, viewDone: make(chan struct{}), viewGeneration: 1, window: w, theme: material.NewTheme(), results: make(chan outcome, 16), page: "home", buttons: make(map[string]*widget.Clickable)}
 		p.theme.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
 		p.theme.Palette = material.Palette{Fg: textColor, Bg: backgroundColor, ContrastBg: accentColor, ContrastFg: onAccent}
 		p.scroll.Axis = layout.Vertical
-		for _, e := range []*widget.Editor{&p.folder, &p.device, &p.port, &p.peer, &p.receivePattern, &p.mime, &p.threshold, &p.originalTTL} {
+		for _, e := range []*widget.Editor{&p.scheduleTime, &p.folder, &p.device, &p.port, &p.peer, &p.receivePattern, &p.mime, &p.threshold, &p.originalTTL} {
 			e.SingleLine = true
 		}
 		p.device.SetText("phone")
@@ -61,9 +61,15 @@ type decision struct {
 	selected   widget.Bool
 }
 type panel struct {
+	notificationsChecked, notificationsBlocked               bool
 	viewGeneration, busyView                                 uint64
 	viewSession                                              *session
-	runtime                                                  repoRuntime
+	runtime                                                  *repoRuntime
+	scheduleTime                                             widget.Editor
+	daemonNext                                               time.Time
+	daemonStatus, daemonDetail                               string
+	viewDone                                                 chan struct{}
+	startOnFrame                                             bool
 	defaultFolder                                            string
 	chooseFiles, moreSyncOptions                             bool
 	receivePattern                                           widget.Editor
@@ -71,7 +77,7 @@ type panel struct {
 	editingMIME                                              string
 	mimeList                                                 []string
 	refreshing                                               *session
-	maintenanceError                                         string
+	refreshError                                             string
 	reviewLines                                              []string
 	foundPeer, probeText, historyPeer, resetPeer             string
 	localAddresses                                           []string
@@ -101,10 +107,14 @@ func (p *panel) display() {
 		switch ev := p.window.Event().(type) {
 		case app.AndroidViewEvent:
 			p.view = ev.View
-		case app.DestroyEvent:
-			if p.interrupt != nil {
-				p.interrupt()
+			if ev.View == 0 {
+				deviceWindow.CompareAndSwap(p.window, nil)
+			} else {
+				deviceWindow.Store(p.window)
+				p.startOnFrame = true
+				p.daemonNext = time.Time{}
 			}
+		case app.DestroyEvent:
 			p.shutdown()
 			return
 		case app.FrameEvent:
@@ -123,6 +133,14 @@ func (p *panel) display() {
 				}
 				p.locations = v
 				p.restore(v)
+			}
+			if p.startOnFrame {
+				p.startOnFrame = false
+				if len(p.locations.Folders) > 0 {
+					if err := daemonOpen(); err != nil {
+						p.message, p.failed = err.Error(), true
+					}
+				}
 			}
 			for draining := true; draining; {
 				select {
@@ -151,6 +169,7 @@ func (p *panel) goTo(page string) {
 	p.resetPeer, p.historyPeer = "", ""
 	if page == "settings" && from != "mime" {
 		p.threshold.SetText(strconv.FormatInt(p.state.Rules.MinBytes, 10))
+		p.scheduleTime.SetText(p.state.Schedule.At)
 		p.setRetentionMode(p.state.Rules.OriginalTTL)
 		p.device.SetText(p.state.Name)
 	}
@@ -290,8 +309,8 @@ func (p *panel) render(g layout.Context) {
 			}
 			p.label(p.message, 14, c, font.Normal)
 		}
-		if p.maintenanceError != "" && (p.page == "repo" || p.page == "settings") {
-			p.label("Local storage cleanup failed. "+p.maintenanceError, 14, errorColor, font.Normal)
+		if p.refreshError != "" && (p.page == "repo" || p.page == "settings") {
+			p.label("Could not refresh repository status. "+p.refreshError, 14, errorColor, font.Normal)
 		}
 		switch p.page {
 		case "repo":
@@ -313,7 +332,7 @@ func (p *panel) render(g layout.Context) {
 				case p.current.retrying():
 					// The worker already runs maintenance and refreshes the full status.
 					p.nextPoll = time.Now().Add(12 * time.Second)
-				case !p.hold && hasWork(p.state):
+				case !p.hold && !p.repos().listenersPaused() && hasWork(p.state):
 					p.resumeWork()
 				default:
 					p.refresh()
@@ -350,6 +369,7 @@ func counted(n int, noun string) string {
 	return fmt.Sprintf("%d %s", n, noun)
 }
 func (p *panel) overview(g layout.Context) {
+	p.daemonControls(g)
 	p.note(strings.Join([]string{p.state.Name, counted(len(p.state.Peers), "peer"), counted(len(p.state.Blobs), "media file")}, "  ·  "))
 	if len(p.state.Pending) > 0 {
 		p.note("Pending: " + strings.Join(p.state.Pending, ", "))
@@ -363,8 +383,12 @@ func (p *panel) overview(g layout.Context) {
 	} else if p.hold && hasWork(p.state) {
 		p.button(g, "start-retries", "Resume queued work", false, p.busy == "", p.resumeWork)
 	}
-	if p.state.LastError != "" && len(p.state.Pending) > 0 && p.message == "" {
-		p.label(p.state.LastError, 14, errorColor, font.Normal)
+	if p.message == "" {
+		if issue := p.current.backgroundIssue(); issue != "" {
+			p.label("Background work · "+issue, 14, errorColor, font.Normal)
+		} else if p.state.LastError != "" && len(p.state.Pending) > 0 {
+			p.label(p.state.LastError, 14, errorColor, font.Normal)
+		}
 	}
 	p.button(g, "review", "Review and commit", true, p.busy == "", func() { p.goTo("review"); p.run("Reviewing changes…", false, "repo", "review") })
 	p.note("Committing also syncs metadata with your peers.")
@@ -387,7 +411,7 @@ func (p *panel) overview(g layout.Context) {
 	}
 }
 func (p *panel) peers(g layout.Context) {
-	_, listenerError, _ := p.runtime.info(p.state.Root)
+	_, listenerError, _ := p.repos().info(p.state.Root)
 	if listenerError != "" {
 		p.label(listenerError, 14, errorColor, font.Normal)
 		p.note("Open Switch repository to see listener options for this folder.")
@@ -541,7 +565,7 @@ func (p *panel) review(g layout.Context) {
 	p.act(g, "review-again", "Refresh review", false, false, "repo", "review")
 }
 func (p *panel) blobs(g layout.Context) {
-	if p.current.retrying() || p.busy != "" {
+	if len(p.state.Jobs) > 0 || p.current.retrying() || p.busy != "" {
 		now := time.Now()
 		if !now.Before(p.nextJobPoll) {
 			p.state.Jobs = p.current.repo.TransferJobs()
@@ -689,6 +713,7 @@ func formatSize(n int64) string {
 	}
 }
 func (p *panel) settings(g layout.Context) {
+	p.scheduleControls(g)
 	p.field("This device’s name", "phone", &p.device)
 	p.button(g, "rename", "Save name", false, p.busy == "", func() { p.run("Updating name…", false, "repo", "update", strings.TrimSpace(p.device.Text())) })
 	p.retentionForm(g)

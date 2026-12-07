@@ -38,6 +38,9 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		}
 		return out, err
 	}
+	if args[0] == "schedule" {
+		return e.scheduleCommand(args[1], params)
+	}
 	if action == "blob pull" {
 		return e.pull(ctx, params)
 	}
@@ -246,6 +249,13 @@ func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool) (string
 	runErr := e.runMetadata(ctx)
 	newHead, readAfter := gitstore.Head(e.root)
 	after := e.view()
+	if readBefore != nil || readAfter != nil {
+		return "", errors.Join(runErr, readBefore, readAfter)
+	}
+	return syncSummary(oldHead, newHead, before, after, runErr), runErr
+}
+
+func syncSummary(oldHead, newHead string, before, after record, runErr error) string {
 	published := 0
 	for peer, commit := range after.Sent {
 		if before.Sent[peer] != commit {
@@ -253,15 +263,13 @@ func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool) (string
 		}
 	}
 	var lines []string
-	if readBefore == nil && readAfter == nil {
-		switch {
-		case oldHead != newHead:
-			lines = append(lines, fmt.Sprintf("Local history changed from %s to %s.", commitLabel(oldHead), commitLabel(newHead)))
-		case published != 0 || runErr != nil || after.Published.Commit != before.Published.Commit:
-			lines = append(lines, "Local history unchanged ("+commitLabel(newHead)+").")
-		default:
-			lines = append(lines, "No metadata changes ("+commitLabel(newHead)+").")
-		}
+	switch {
+	case oldHead != newHead:
+		lines = append(lines, fmt.Sprintf("Local history changed from %s to %s.", commitLabel(oldHead), commitLabel(newHead)))
+	case published != 0 || runErr != nil || after.Published.Commit != before.Published.Commit:
+		lines = append(lines, "Local history unchanged ("+commitLabel(newHead)+").")
+	default:
+		lines = append(lines, "No metadata changes ("+commitLabel(newHead)+").")
 	}
 	if published == 1 {
 		lines = append(lines, "Published to 1 peer.")
@@ -276,7 +284,7 @@ func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool) (string
 	if runErr != nil {
 		lines = append(lines, "Metadata work remains pending. See repo status.")
 	}
-	return strings.Join(lines, " "), errors.Join(runErr, readBefore, readAfter)
+	return strings.Join(lines, " ")
 }
 
 func commitLabel(oid string) string {
@@ -370,6 +378,9 @@ func (e *Engine) describe(action string) (string, error) {
 			pending = "none"
 		}
 		out = append(out, fmt.Sprintf("%s\n%s\nPeers: %d   Blobs: %d   Transfers: %d\nPending: %s", v.Name, v.Root, len(v.Peers), len(v.Blobs), len(v.Jobs), pending))
+		if v.Schedule.At != "" {
+			out = append(out, v.Schedule.String())
+		}
 		if v.LastError != "" {
 			out = append(out, "Last error: "+v.LastError)
 		}
