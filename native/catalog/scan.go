@@ -27,7 +27,7 @@ type Rules struct {
 }
 
 func DefaultRules() Rules {
-	return Rules{MIME: "*/*", MinBytes: 8 << 20}
+	return Rules{MIME: "image/*,video/*,audio/*,application/octet-stream", MinBytes: 8 << 20}
 }
 
 type inventory struct {
@@ -195,6 +195,34 @@ type changeSet struct {
 	origins []originState
 }
 
+type blobChange int
+
+const (
+	localVersion blobChange = iota
+	peerVersion
+	bothChanged
+)
+
+// Compare the local bytes with the current pointer and the last materialized
+// version before either updating that pointer or converting the file to Git.
+func compareBlob(root string, pointer Blob, localCID string) (blobChange, error) {
+	if localCID == pointer.CID {
+		return localVersion, nil
+	}
+	prior, err := readRecord(root, path.Join(baselines, key(pointer.Path)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return localVersion, err
+	}
+	switch string(prior) {
+	case localCID:
+		return peerVersion, nil
+	case pointer.CID:
+		return localVersion, nil
+	default:
+		return bothChanged, nil
+	}
+}
+
 func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n *content.Node, rules Rules) error {
 	d, err := openDir(root, path.Dir(p), false)
 	if err != nil {
@@ -216,11 +244,8 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 	}
 	ptr := path.Join(pointers, key(p))
 	prev, wasBlob := s.blobs[p]
-	if !isBlob {
+	if !isBlob && !wasBlob {
 		cs.stage = append(cs.stage, p)
-		if wasBlob {
-			cs.remove = append(cs.remove, ptr)
-		}
 		return nil
 	}
 	id, err := identify(f)
@@ -239,17 +264,22 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 		return fmt.Errorf("file %q changed during scan; retry", p)
 	}
 	b := Blob{Path: p, CID: cid, Size: st.Size()}
-	if wasBlob && prev != b {
-		prior, err := readRecord(root, path.Join(baselines, key(p)))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if wasBlob {
+		change, err := compareBlob(root, prev, cid)
+		if err != nil {
 			return err
 		}
-		if string(prior) == cid {
+		switch change {
+		case peerVersion:
 			return nil
-		} // A newer remote pointer arrived; preserve it.
-		if string(prior) != prev.CID {
+		case bothChanged:
 			return fmt.Errorf("local and catalog versions differ for %q; move your copy aside and pull the catalog version before reconciling changes", p)
 		}
+	}
+	if !isBlob {
+		cs.stage = append(cs.stage, p)
+		cs.remove = append(cs.remove, ptr)
+		return nil
 	}
 	state, err := prepareOrigin(ctx, root, n, f, b, id, !wasBlob || prev != b)
 	if err != nil {

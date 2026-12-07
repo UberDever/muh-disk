@@ -17,9 +17,10 @@ func TestMIMECRUDAndBulkRulesShareStoredSettings(t *testing.T) {
 		}
 		return out
 	}
-	if got := run("mime", "list"); got != "*/*" {
+	if got := run("mime", "list"); got != "image/*\nvideo/*\naudio/*\napplication/octet-stream" {
 		t.Fatalf("new repo defaults %q", got)
 	}
+	run("repo", "rules", "--mime", "*/*")
 	run("mime", "update", "*/*", "IMAGE/*")
 	run("mime", "create", " text/plain ")
 	if got := run("mime", "list"); got != "image/*\ntext/plain" {
@@ -61,7 +62,7 @@ func TestMIMECRUDAndBulkRulesShareStoredSettings(t *testing.T) {
 
 func TestNewDefaultDoesNotChangeExistingRepositories(t *testing.T) {
 	e := testRepo(t, "existing")
-	const old = "image/*,video/*,audio/*,application/octet-stream"
+	const old = "*/*"
 	if err := e.update(func(s *record) { s.Rules.MIME = old }); err != nil {
 		t.Fatal(err)
 	}

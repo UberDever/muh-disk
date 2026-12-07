@@ -33,13 +33,42 @@ func TestAllMIMEAndSizeThreshold(t *testing.T) {
 		rules Rules
 		want  bool
 	}{
-		{DefaultRules(), true}, {Rules{MIME: "text/*"}, true}, {Rules{MIME: "text/plain"}, true},
+		{DefaultRules(), false}, {Rules{MIME: "*/*"}, true}, {Rules{MIME: "text/*"}, true}, {Rules{MIME: "text/plain"}, true},
 		{Rules{MIME: "image/*"}, false}, {Rules{MIME: "image/*", MinBytes: 5}, true},
 		{Rules{MinBytes: 6}, false}, {Rules{}, false},
 	} {
 		got, err := tc.rules.external(p, f, 5)
 		if err != nil || got != tc.want {
 			t.Fatalf("%+v => %v %v", tc.rules, got, err)
+		}
+	}
+}
+
+func TestDefaultRulesRouteMediaAndLargeFiles(t *testing.T) {
+	rules := DefaultRules()
+	if rules.MinBytes != 8<<20 {
+		t.Fatalf("new repo threshold %d", rules.MinBytes)
+	}
+	f, err := os.CreateTemp(t.TempDir(), "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err = f.Write([]byte{0, 1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		path string
+		size int64
+		want bool
+	}{
+		{"photo.jpg", 4, true}, {"clip.mp4", 4, true}, {"track.mp3", 4, true},
+		{"unknown-binary", 4, true}, {"note.txt", rules.MinBytes - 1, false},
+		{"note.txt", rules.MinBytes, true}, {"document.pdf", 32, false},
+	} {
+		got, err := rules.external(test.path, f, test.size)
+		if err != nil || got != test.want {
+			t.Errorf("%s (%d bytes): blob = %t, %v, want %t", test.path, test.size, got, err, test.want)
 		}
 	}
 }

@@ -79,7 +79,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		return "Updated device label", e.update(func(s *record) { s.Name = params[0] })
 	case "repo rules":
 		return e.rules(params)
-	case "mime list", "mime create", "mime update", "mime delete":
+	case "mime list", "mime create", "mime update", "mime delete", "mime defaults":
 		return e.mime(args[1], params)
 	case "repo review":
 		if len(params) != 0 {

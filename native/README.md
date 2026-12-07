@@ -1,6 +1,6 @@
 # muh-disk native prototype
 
-Use two native devices on the same LAN. Each owns a Git worktree. A repo commit records the files you review. A fresh repo routes all file types to blob storage and commits their pointers. Configure MIME rules to store selected small files directly in Git. A metadata sync exchanges commits. Choose **Download** on the receiving device when you want the media itself.
+Use two native devices on the same LAN. Each owns a Git worktree. A repo commit records the files you review. By default, small text files go straight into Git. Media and files at least 8 MiB get a pointer in Git and can be downloaded separately. A metadata sync exchanges commits. Choose **Download** on the receiving device when you want the media itself.
 
 Start with a fresh worktree on each device. To try files from the Termux prototype, copy the user files into the new worktree and commit them there.
 
@@ -31,11 +31,15 @@ Install the native arm64 APK. Tap **Set up storage access**. On GrapheneOS grant
 
 ## Pair and transfer
 
-1. On each device, open the repo. Open **Manage peers → This device** or run `muh-disk whoami`. Copy the address starting with the reachable LAN IP, including the port, `#`, and the entire fingerprint.
-2. On Linux, enter `muh-disk peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk peer pair 'HOST:PORT#ID'` with the other device’s address. On the other device, enter the Linux address under **Manage peers → Pair a peer**. This authorizes both identities for this repo.
+1. On each device, open the repo. Open **Manage peers → This device** and tap **Copy invitation** beside the reachable LAN address, or run `muh-disk whoami` on Linux. The full invitation includes the IP, port, `#` and device fingerprint.
+2. On Linux, enter `muh-disk peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk peer pair 'HOST:PORT#ID'` with the other device’s address. On Android open **Manage peers → Add a peer**, enter the Linux IP, tap **Find peer**, compare the ID, then tap **Trust this peer**. If you paste a full invitation, tap **Trust this pairing address**. Pair both directions for this repo.
 3. Put a photo in the source repo. Use **Review and commit → Commit reviewed changes**, or run `muh-disk repo review` followed by `muh-disk repo commit`. Keep the source daemon or serving Android app available.
 4. On the receiver, run `muh-disk repo sync` and `muh-disk blob list`, or choose **Sync metadata → Files and transfers**. Tap **Download** beside the photo, or run `muh-disk blob pull 'photos/example.jpg'` with its exact listed path.
-5. A receiver set to full retention (TTL off) writes a receipt after verifying the file. A receiver with expiry enabled finishes the download without issuing a receipt. Choose **Publish receipts and metadata**, or publish receipts with `muh-disk repo push` and integrate them with `muh-disk repo fetch` on the source.
+5. A receiver set to full retention (TTL off) writes a receipt after verifying the file. A receiver with expiry enabled finishes the download without issuing a receipt. Choose **Publish metadata and recorded receipts**, or publish receipts with `muh-disk repo push` and integrate them with `muh-disk repo fetch` on the source.
+
+Several addresses carrying the same fingerprint are different ways to reach the same device on this repo. Choose one reachable address for that device. **Peers trusted by this repository** lists the distinct devices you have added.
+
+Pair each device that should exchange files directly. For a phone, laptop and tablet, add and verify the other two addresses on each device. `muh-disk peer list` shows the directly trusted peers for the current repo.
 
 ## Working offline
 
@@ -45,16 +49,19 @@ Use `job list`, `job pause RELPATH`, `job resume RELPATH`, `job cancel RELPATH` 
 
 ## File routing
 
-Fresh repos start with the MIME rule `*/*`. To store small text files in Git and route images and videos to blob storage, replace the wildcard and add a rule. Existing repos keep their saved rules. On Android, open **Manage blob MIME types** inside a repo to add, edit or remove a rule.
+New repos route `image/*`, `video/*`, `audio/*`, and `application/octet-stream` to blob storage. A file at or above the size threshold also goes to blob storage. The initial threshold is **8 MiB**. Set it with `muh-disk repo rules --min-bytes N`, or use `0` to select by MIME alone.
+
+Existing repos keep their saved settings when you upgrade. If `mime list` shows `*/*`, switch to the media defaults on the **source device** holding the files. On Android choose **Manage blob MIME types → Replace rules with media defaults**, then **Review and commit**. On Linux run these commands.
 
 ```sh
-muh-disk mime list
-muh-disk mime update '*/*' 'image/*'
-muh-disk mime create 'video/*'
-muh-disk mime delete 'video/*'
+muh-disk mime defaults
+muh-disk repo review
+muh-disk repo commit
 ```
 
-A matching MIME type or a file at or above the size threshold selects blob storage. Configure the threshold with `muh-disk repo rules --min-bytes N`. Set it to `0` to select by MIME alone.
+This changes only MIME routing. The next commit reclassifies files present on that device, keeping the existing size threshold and retention policy. Run `repo sync` on your other devices to integrate that commit. To change how those devices classify their own future commits, set their local MIME rules too.
+
+To customize the list, use `mime list`, `mime create 'application/pdf'`, `mime update 'audio/*' 'audio/ogg'`, and `mime delete 'application/pdf'`. Quote patterns so your shell passes them to muh-disk literally. On Android, open **Manage blob MIME types** inside the repo.
 
 ## Original files and delivery receipts
 

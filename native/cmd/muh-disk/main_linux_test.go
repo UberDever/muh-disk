@@ -117,10 +117,24 @@ func TestMIMECommandsAndRetentionOnCreate(t *testing.T) {
 	if out := must("repo", "rules"); !strings.Contains(out, "7d") {
 		t.Fatal(out)
 	}
-	if out := must("mime", "list"); out != "*/*" {
+	const defaults = "image/*\nvideo/*\naudio/*\napplication/octet-stream"
+	if out := must("mime", "list"); out != defaults {
 		t.Fatalf("new-repo MIME rules = %q", out)
 	}
-	must("mime", "update", "*/*", "image/*")
+	// Existing wildcard repositories keep that setting until explicitly reset.
+	must("repo", "rules", "--mime", "*/*", "--min-bytes", "123")
+	if _, err := call("mime", "defaults", "extra"); err == nil {
+		t.Fatal("unexpected argument accepted")
+	}
+	must("mime", "defaults")
+	if out := must("mime", "list"); out != defaults {
+		t.Fatalf("defaults: %q", out)
+	}
+	if out := must("repo", "rules"); !strings.Contains(out, "Minimum bytes: 123") || !strings.Contains(out, "7d") {
+		t.Fatalf("reset unrelated rules: %s", out)
+	}
+	must("repo", "rules", "--mime", "image/png")
+	must("mime", "update", "image/png", "image/*")
 	must("mime", "create", "audio/*")
 	if out := must("mime", "list"); !strings.Contains(out, "image/*") || !strings.Contains(out, "audio/*") || strings.Contains(out, "*/*") {
 		t.Fatal(out)

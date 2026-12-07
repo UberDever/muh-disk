@@ -8,6 +8,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/widget/material"
+	"github.com/UberDever/muh-disk/native/catalog"
 )
 
 func (p *panel) setRetentionMode(ttl time.Duration) {
@@ -106,7 +107,7 @@ func (p *panel) mimeLink(g layout.Context) {
 }
 
 func (p *panel) mimePage(g layout.Context) {
-	p.note("Matching files use blob storage. The default rule */* matches every MIME type. The size threshold is set in Repository settings.")
+	p.note("Matching files use blob storage. Set the size threshold separately in Repository settings.")
 	if p.editingMIME != "" {
 		p.field("Replace "+p.editingMIME, "image/*", &p.mime)
 		p.button(g, "update-mime", "Save MIME rule", true, p.busy == "" && strings.TrimSpace(p.mime.Text()) != "", func() {
@@ -119,7 +120,10 @@ func (p *panel) mimePage(g layout.Context) {
 			p.run("Adding MIME rule…", false, "mime", "create", strings.TrimSpace(p.mime.Text()))
 		})
 	}
-	p.heading("Rules")
+	p.heading("Media defaults")
+	p.note("New repositories use " + strings.ReplaceAll(catalog.DefaultRules().MIME, ",", ", ") + ".")
+	p.act(g, "defaults-mime", "Replace rules with media defaults", false, false, "mime", "defaults")
+	p.heading("Current rules")
 	if p.busy == "" && len(p.mimeList) == 0 {
 		p.note("No MIME rules configured.")
 	}

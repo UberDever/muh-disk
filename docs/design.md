@@ -7,8 +7,11 @@ Tasks should be executed in this order: Fetch, Commit, Push.
 These are per repo. If one succeeds, and other is pending, other
 launches.
 
-Blobs are considered by mime types; there should be a config, provided
-by default, with all mime types considered a blob.
+New repositories route `image/*`, `video/*`, `audio/*` and
+`application/octet-stream` to blob storage. Files at or above the size
+threshold (8 MiB by default) also go to blob storage. Git stores the
+contents of other files directly. Each repository can edit its rules
+or select `*/*` to route every file to blob storage.
 
 # Usecases
 
@@ -121,7 +124,9 @@ Brief: System asynchronously transfers files FROM the destination
 Brief: User pairs a device into distributed registry
 
 - User selects a repository
-- User enters device identity and pairs
+- User enters the other device’s address and trusts its identity for this
+  repository. Repeat for each direct peer. Each peer also pairs this
+  repository on its device.
 - User provides (additional settings?)
 - goto: FetchMeta, then PushMeta
 

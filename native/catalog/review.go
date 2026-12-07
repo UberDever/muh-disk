@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path"
 	"slices"
@@ -89,19 +88,21 @@ func reviewBlob(ctx context.Context, root string, working, committed Blob, rules
 		return "", err
 	}
 	defer f.Close()
-	if !external {
-		return "modified", nil
-	}
 	cid, err := content.Hash(ctx, f)
-	if err != nil || cid == committed.CID {
+	if err != nil {
 		return "", err
 	}
-	baseline, err := readRecord(root, path.Join(baselines, key(working.Path)))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	change, err := compareBlob(root, working, cid)
+	if err != nil {
 		return "", err
 	}
-	if string(baseline) == cid {
-		// The catalog advanced on a peer while this copy stayed unchanged.
+	switch change {
+	case peerVersion:
+		return "", nil
+	case bothChanged:
+		return "conflict", nil
+	}
+	if external && cid == committed.CID {
 		return "", nil
 	}
 	return "modified", nil

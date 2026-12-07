@@ -332,8 +332,14 @@ func (p *panel) accessButton(g layout.Context) {
 		}
 	})
 }
+func counted(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
+}
 func (p *panel) overview(g layout.Context) {
-	p.note(fmt.Sprintf("%s  ·  %d peers  ·  %d media files", p.state.Name, len(p.state.Peers), len(p.state.Blobs)))
+	p.note(strings.Join([]string{p.state.Name, counted(len(p.state.Peers), "peer"), counted(len(p.state.Blobs), "media file")}, "  ·  "))
 	if len(p.state.Pending) > 0 {
 		p.note("Pending: " + strings.Join(p.state.Pending, ", "))
 	}
@@ -365,8 +371,36 @@ func (p *panel) overview(g layout.Context) {
 	}
 }
 func (p *panel) peers(g layout.Context) {
+	p.heading("Add a peer")
+	p.note("This repository trusts " + counted(len(p.state.Peers), "peer") + ". Add each device here using its own address.")
+	p.field("Peer’s IP or pairing address", "192.168.1.20", &p.peer)
+	input := strings.TrimSpace(p.peer.Text())
+	if p.probeText != input {
+		p.foundPeer = ""
+	}
+	if p.foundPeer != "" {
+		_, id, _ := strings.Cut(p.foundPeer, "#")
+		p.note("Compare this ID with the device ID on the peer’s screen.")
+		p.note(id)
+		p.button(g, "trust", "Trust this peer", true, p.busy == "", func() {
+			p.run("Pairing peer…", true, "peer", "pair", p.foundPeer)
+		})
+	} else {
+		label := "Find peer"
+		fullInvite := strings.Contains(input, "#")
+		if fullInvite {
+			label = "Trust this pairing address"
+		}
+		p.button(g, "pair", label, true, p.busy == "" && input != "", func() {
+			if fullInvite {
+				p.run("Pairing peer…", true, "peer", "pair", input)
+				return
+			}
+			p.findPeer(input)
+		})
+	}
 	p.heading("This device")
-	p.note(p.state.Name + " · Copy an address to the other device, then pair its address here.")
+	p.note(p.state.Name + " · On the other device, open its repository and add this pairing address.")
 	p.note("Device ID · " + p.state.ID)
 	addrs := p.state.Invitations
 	if len(addrs) == 0 {
@@ -380,38 +414,17 @@ func (p *panel) peers(g layout.Context) {
 	}
 	if len(addrs) == 0 {
 		p.note("Connect to your local network to see this device’s pairing address.")
+	} else if len(addrs) > 1 {
+		p.note("These are addresses for the same device. Choose one on the network you share with the peer.")
 	}
 	for _, invite := range addrs {
 		addr, _, _ := strings.Cut(invite, "#")
-		p.button(g, "copy-"+invite, "Copy "+addr, false, true, func() {
+		p.button(g, "copy-"+invite, "Copy invitation · "+addr, false, true, func() {
 			g.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(invite))})
 			p.message, p.failed = "Pairing address copied.", false
 		})
 	}
-	p.heading("Pair a peer")
-	p.field("Peer’s IP or pairing address", "192.168.1.20", &p.peer)
-	input := strings.TrimSpace(p.peer.Text())
-	if p.probeText != input {
-		p.foundPeer = ""
-	}
-	if p.foundPeer != "" {
-		_, id, _ := strings.Cut(p.foundPeer, "#")
-		p.note("Compare this ID with the one shown on the other device: " + id)
-		p.button(g, "trust", "Trust this peer", true, p.busy == "", func() {
-			invite := p.foundPeer
-			p.foundPeer = ""
-			p.run("Pairing peer…", true, "peer", "pair", invite)
-		})
-	} else {
-		p.button(g, "pair", "Pair peer", true, p.busy == "" && input != "", func() {
-			if strings.Contains(input, "#") {
-				p.run("Pairing peer…", true, "peer", "pair", input)
-				return
-			}
-			p.findPeer(input)
-		})
-	}
-	p.heading("Paired peers")
+	p.heading("Peers trusted by this repository")
 	if len(p.state.Peers) == 0 {
 		p.note("No peers paired with this repository yet.")
 	}

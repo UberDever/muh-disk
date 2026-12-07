@@ -98,6 +98,7 @@ type outcome struct {
 	mimeRules            []string
 	maintenance          bool
 	foundPeer, probeText string
+	savedInvite          string
 	locations            places
 	review               bool
 	changes              []string
@@ -207,6 +208,10 @@ func (p *panel) run(label string, background bool, args ...string) {
 		} else {
 			msg, err = s.repo.Do(ctx, args...)
 		}
+		var savedInvite string
+		if err == nil && len(args) == 3 && args[0] == "peer" && args[1] == "pair" {
+			savedInvite = args[2]
+		}
 		deleting := len(args) == 2 && args[0] == "repo" && args[1] == "delete" && err == nil
 		if deleting {
 			s.stop()
@@ -240,7 +245,7 @@ func (p *panel) run(label string, background bool, args ...string) {
 		if background {
 			err = errors.Join(err, s.releaseService())
 		}
-		p.deliver(outcome{session: s, status: status, refreshed: snapErr == nil, text: msg, err: err, mimeAction: mimeAction, mimeRules: mimeRules})
+		p.deliver(outcome{session: s, status: status, refreshed: snapErr == nil, text: msg, err: err, mimeAction: mimeAction, mimeRules: mimeRules, savedInvite: savedInvite})
 	}()
 }
 
@@ -269,6 +274,13 @@ func (p *panel) accept(r outcome) {
 	p.busy, p.interrupt = "", nil
 	if r.foundPeer != "" && p.current == r.session {
 		p.foundPeer, p.probeText = r.foundPeer, r.probeText
+	}
+	if r.savedInvite != "" && p.current == r.session {
+		input := strings.TrimSpace(p.peer.Text())
+		if input == r.savedInvite || (r.savedInvite == p.foundPeer && input == p.probeText) {
+			p.peer.SetText("")
+		}
+		p.foundPeer, p.probeText = "", ""
 	}
 	if r.closed {
 		p.current, p.state, p.page = nil, engine.Status{}, "home"
