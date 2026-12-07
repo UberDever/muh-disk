@@ -1,0 +1,326 @@
+package catalog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/UberDever/muh-disk/native/content"
+	"github.com/UberDever/muh-disk/native/gitstore"
+)
+
+type Rules struct {
+	MIME     string
+	MinBytes int64
+}
+
+func DefaultRules() Rules {
+	return Rules{MIME: "image/*,video/*,audio/*,application/octet-stream", MinBytes: 8 << 20}
+}
+
+type inventory struct {
+	small   map[string]bool
+	blobs   map[string]Blob
+	deleted map[string]bool
+	local   map[string]bool
+}
+
+func collect(root string) (inventory, error) {
+	s := inventory{map[string]bool{}, map[string]Blob{}, map[string]bool{}, map[string]bool{}}
+	tracked, err := gitstore.Tracked(root)
+	if err != nil {
+		return s, err
+	}
+	for _, p := range tracked {
+		if strings.HasPrefix(p, ".muh-disk/") {
+			continue
+		}
+		if !safePath(p) {
+			return s, fmt.Errorf("unsafe tracked path %q", p)
+		}
+		s.small[p] = true
+	}
+	blobs, err := listFrom(root, eachRecord)
+	if err != nil {
+		return s, err
+	}
+	for _, b := range blobs {
+		s.blobs[b.Path] = b
+	}
+	err = eachRecord(root, tombstones, func(name string, raw []byte) error {
+		f, err := decode(raw, 'd', 1)
+		if err != nil {
+			return err
+		}
+		if !safePath(f[0]) || name != key(f[0]) {
+			return errors.New("invalid tombstone")
+		}
+		s.deleted[f[0]] = true
+		return nil
+	})
+	if err != nil {
+		return s, err
+	}
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if !safePath(rel) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !s.small[rel] && s.blobs[rel].Path == "" && !s.deleted[rel] {
+			ignore, err := gitstore.Ignored(root, rel)
+			if err != nil {
+				return err
+			}
+			if ignore {
+				return nil
+			}
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("move or ignore unsupported entry %q before committing", rel)
+		}
+		s.local[rel] = true
+		return nil
+	})
+	return s, err
+}
+
+func (s inventory) missing(p string) bool {
+	return !s.local[p] && (s.small[p] || s.blobs[p].Path != "")
+}
+
+func Decisions(root string) (missing, reappeared []string, err error) {
+	s, err := collect(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	for p := range s.small {
+		if s.missing(p) {
+			missing = append(missing, p)
+		}
+	}
+	for p := range s.blobs {
+		if s.missing(p) && !s.small[p] {
+			missing = append(missing, p)
+		}
+	}
+	for p := range s.deleted {
+		if s.local[p] {
+			reappeared = append(reappeared, p)
+		}
+	}
+	slices.Sort(missing)
+	slices.Sort(reappeared)
+	return missing, reappeared, nil
+}
+
+func Review(root string) ([]string, error) {
+	missing, _, err := Decisions(root)
+	return missing, err
+}
+
+func (r Rules) external(p string, f *os.File, size int64) (bool, error) {
+	if r.MinBytes > 0 && size >= r.MinBytes {
+		return true, nil
+	}
+	typ := mime.TypeByExtension(path.Ext(p))
+	if typ == "" {
+		var header [512]byte
+		n, err := f.ReadAt(header[:], 0)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		typ = http.DetectContentType(header[:n])
+	}
+	typ, _, _ = strings.Cut(typ, ";")
+	for _, rule := range strings.Split(r.MIME, ",") {
+		rule = strings.TrimSpace(rule)
+		if rule == typ || strings.HasSuffix(rule, "/*") && strings.HasPrefix(typ, strings.TrimSuffix(rule, "*")) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func Scan(ctx context.Context, root string, n *content.Node, confirmedDeletes []string) ([]string, error) {
+	return ScanWithRules(ctx, root, n, confirmedDeletes, DefaultRules())
+}
+
+func ScanWithRules(ctx context.Context, root string, n *content.Node, confirmedDeletes []string, rules Rules) ([]string, error) {
+	return ScanDecisions(ctx, root, n, confirmedDeletes, nil, rules)
+}
+
+type changeSet struct {
+	write   map[string][]byte
+	remove  []string
+	stage   []string
+	untrack []string
+	seen    []Blob
+}
+
+func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n *content.Node, rules Rules) error {
+	d, err := openDir(root, path.Dir(p), false)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	f, err := openRegular(d, path.Base(p))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	isBlob, err := rules.external(p, f, st.Size())
+	if err != nil {
+		return err
+	}
+	ptr := path.Join(pointers, key(p))
+	prev, wasBlob := s.blobs[p]
+	if !isBlob {
+		cs.stage = append(cs.stage, p)
+		if wasBlob {
+			cs.remove = append(cs.remove, ptr)
+		}
+		return nil
+	}
+	cid, err := n.Add(ctx, f)
+	if err != nil {
+		return err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) {
+		return fmt.Errorf("file %q changed during scan; retry", p)
+	}
+	b := Blob{Path: p, CID: cid, Size: st.Size()}
+	if wasBlob && prev != b {
+		prior, err := readRecord(root, path.Join(baselines, key(p)))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if string(prior) == cid {
+			return nil
+		} // A newer remote pointer arrived; preserve it.
+		if string(prior) != prev.CID {
+			return fmt.Errorf("local and catalog versions differ for %q; move your copy aside and pull the catalog version before reconciling changes", p)
+		}
+	}
+	raw, err := encode('b', p, cid, strconv.FormatInt(st.Size(), 10))
+	if err != nil {
+		return err
+	}
+	cs.write[ptr] = raw
+	cs.stage = append(cs.stage, ptr)
+	cs.seen = append(cs.seen, b)
+	if s.small[p] {
+		cs.untrack = append(cs.untrack, p)
+	}
+	return nil
+}
+
+func ScanDecisions(ctx context.Context, root string, n *content.Node, deletes, restores []string, rules Rules) ([]string, error) {
+	if rules.MinBytes < 0 {
+		return nil, errors.New("minimum blob size must be nonnegative")
+	}
+	s, err := collect(root)
+	if err != nil {
+		return nil, err
+	}
+	cs := changeSet{write: map[string][]byte{}}
+	restore := map[string]bool{}
+	for _, p := range restores {
+		if !s.deleted[p] || !s.local[p] {
+			return nil, fmt.Errorf("%q is no longer a restore candidate", p)
+		}
+		if !restore[p] {
+			cs.remove = append(cs.remove, path.Join(tombstones, key(p)))
+		}
+		restore[p] = true
+	}
+	for _, p := range deletes {
+		if !s.missing(p) {
+			return nil, fmt.Errorf("%q is no longer missing", p)
+		}
+		marker := path.Join(tombstones, key(p))
+		if _, ok := cs.write[marker]; ok {
+			continue
+		}
+		raw, err := encode('d', p)
+		if err != nil {
+			return nil, err
+		}
+		cs.write[marker] = raw
+		cs.stage = append(cs.stage, marker)
+		if s.blobs[p].Path != "" {
+			cs.remove = append(cs.remove, path.Join(pointers, key(p)))
+		}
+		if s.small[p] {
+			cs.stage = append(cs.stage, p)
+		}
+	}
+	for p := range s.local {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if s.deleted[p] && !restore[p] {
+			continue
+		}
+		if err := cs.record(ctx, root, p, s, n, rules); err != nil {
+			return nil, err
+		}
+	}
+	for p, raw := range cs.write {
+		if err := putRecord(root, p, raw); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range cs.remove {
+		if err := removeRecord(root, p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		cs.stage = append(cs.stage, p)
+	}
+	slices.Sort(cs.stage)
+	if len(cs.untrack) > 0 {
+		// Commit representation changes to the index together. The worktree
+		// continues to contain the original media file.
+		if err := gitstore.StageChanges(root, cs.stage, cs.untrack); err != nil {
+			return nil, err
+		}
+	}
+	for _, b := range cs.seen {
+		if err := remember(root, b); err != nil {
+			return nil, err
+		}
+	}
+	return cs.stage, nil
+}

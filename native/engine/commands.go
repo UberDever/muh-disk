@@ -1,0 +1,278 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"github.com/UberDever/muh-disk/native/catalog"
+	"github.com/UberDever/muh-disk/native/content"
+	"github.com/UberDever/muh-disk/native/gitstore"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
+	if e.view().Detached {
+		return "", ErrDetached
+	}
+	if len(args) == 1 && args[0] == "whoami" {
+		s := e.view()
+		return fmt.Sprintf("%s\nDevice ID: %s\nPairing addresses:\n%s", s.Name, e.node.ID(), strings.Join(e.invitations(s.Port), "\n")), nil
+	}
+	if len(args) < 2 {
+		return "", errors.New("expected a resource and command")
+	}
+	action, params := strings.Join(args[:2], " "), args[2:]
+	if action == "job pause" || action == "job cancel" || action == "job resume" || action == "job retry" {
+		if len(params) != 1 {
+			return "", errors.New("expected a transfer path")
+		}
+		err := e.jobAction(args[1], params[0])
+		if err == nil && (args[1] == "retry" || args[1] == "resume") {
+			err = e.deliver(ctx, params[0])
+		}
+		return "Transfer " + params[0], err
+	}
+	if action == "blob pull" {
+		if len(params) != 1 {
+			return "", errors.New("expected a blob path")
+		}
+		if err := e.lock(ctx); err != nil {
+			return "", err
+		}
+		err := e.queue(params[0])
+		e.unlock()
+		if err != nil {
+			return "", err
+		}
+		if err = e.deliver(ctx, params[0]); err != nil {
+			return "Transfer saved for retry", err
+		}
+		return "Transfer " + params[0] + " (see job list)", nil
+	}
+	if action == "repo status" || action == "peer list" || action == "job list" || action == "blob list" {
+		if len(params) != 0 {
+			return "", errors.New("unexpected arguments")
+		}
+		return e.describe(action)
+	}
+	if err := e.lock(ctx); err != nil {
+		return "", err
+	}
+	defer e.unlock()
+	if e.view().Detached {
+		return "", ErrDetached
+	}
+	switch action {
+	case "repo delete":
+		if len(params) != 0 {
+			break
+		}
+		err := e.update(func(s *record) { s.Detached = true })
+		if err == nil {
+			e.stop()
+		}
+		return "Detached " + e.root, err
+	case "repo update":
+		if len(params) != 1 || strings.TrimSpace(params[0]) == "" {
+			break
+		}
+		return "Updated device label", e.update(func(s *record) { s.Name = params[0] })
+	case "repo rules":
+		return e.rules(params)
+	case "repo review":
+		if len(params) != 0 {
+			break
+		}
+		lines, err := catalog.Changes(ctx, e.root, e.view().Rules)
+		if err != nil {
+			return "", err
+		}
+		if len(lines) == 0 {
+			return "No local file changes", nil
+		}
+		return strings.Join(lines, "\n"), nil
+	case "repo commit":
+		if e.view().Conflict != "" {
+			return "", errors.New("resolve the pending merge conflict before committing")
+		}
+		var deletes, restores []string
+		for i := 0; i < len(params); i++ {
+			switch params[i] {
+			case "--delete", "--restore":
+				flag := params[i]
+				i++
+				if i == len(params) {
+					return "", fmt.Errorf("%s requires a path", flag)
+				}
+				if flag == "--delete" {
+					deletes = append(deletes, params[i])
+				} else {
+					restores = append(restores, params[i])
+				}
+			default:
+				deletes = append(deletes, params[i])
+			}
+		}
+		paths, err := catalog.ScanDecisions(ctx, e.root, e.node, deletes, restores, e.view().Rules)
+		if err != nil {
+			return "", err
+		}
+		if err = gitstore.Stage(e.root, paths); err != nil {
+			return "", err
+		}
+		return e.schedule(ctx, true, true, true)
+	case "repo sync", "repo fetch", "repo push":
+		if len(params) != 0 {
+			break
+		}
+		return e.schedule(ctx, action != "repo push", false, action != "repo fetch")
+	case "repo resolve":
+		if len(params) != 2 {
+			break
+		}
+		s := e.view()
+		if s.Conflict == "" || s.Conflict != params[0] {
+			return "", errors.New("select the peer listed under pending conflicts")
+		}
+		if err := gitstore.Resolve(e.root, params[0], params[1]); err != nil {
+			return "", err
+		}
+		if err := e.update(func(s *record) { s.Conflict = ""; s.LastError = "" }); err != nil {
+			return "", err
+		}
+		return e.schedule(ctx, true, false, true)
+	case "peer pair":
+		if len(params) != 1 {
+			break
+		}
+		addr, id, found := strings.Cut(strings.TrimSpace(params[0]), "#")
+		if !found {
+			return "", errors.New("paste the address#ID from the other device’s whoami")
+		}
+		p := content.Peer{Address: addr, ID: id}
+		if err := content.ValidatePeer(p); err != nil {
+			return "", err
+		}
+		if p.ID == e.node.ID() {
+			return "", errors.New("this invitation belongs to this repo on this device")
+		}
+		if err := e.update(func(s *record) {
+			i := slices.IndexFunc(s.Peers, func(q content.Peer) bool { return q.ID == p.ID })
+			if i < 0 {
+				s.Peers = append(s.Peers, p)
+			} else {
+				s.Peers[i] = p
+			}
+			s.Fetch = true
+			s.Push = true
+		}); err != nil {
+			return "", err
+		}
+		return "Paired " + p.Address + ". Add this device on the other peer. Metadata sync queued.", nil
+	case "peer remove":
+		if len(params) != 1 {
+			break
+		}
+		id := params[0]
+		s := e.view()
+		if !slices.ContainsFunc(s.Peers, func(p content.Peer) bool { return p.ID == id }) {
+			return "", errors.New("unknown peer ID")
+		}
+		return "Removed peer " + id, e.update(func(s *record) {
+			s.Peers = slices.DeleteFunc(s.Peers, func(p content.Peer) bool { return p.ID == id })
+			delete(s.Sent, id)
+			delete(s.Incoming, id)
+			delete(s.Applied, id)
+		})
+	}
+	return "", fmt.Errorf("unknown command or incorrect arguments for %q", action)
+}
+func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool) (string, error) {
+	if err := e.update(func(s *record) { s.Fetch = s.Fetch || fetch; s.Commit = s.Commit || commit; s.Push = s.Push || push }); err != nil {
+		return "", err
+	}
+	if err := e.runMetadata(ctx); err != nil {
+		return "Pending metadata work (see repo status)", err
+	}
+	head, err := gitstore.Head(e.root)
+	if head == "" {
+		return "Metadata is up to date (empty repo)", err
+	}
+	return "Metadata is up to date at " + head, err
+}
+func (e *Engine) rules(args []string) (string, error) {
+	r := e.view().Rules
+	for i := 0; i < len(args); i += 2 {
+		if i+1 == len(args) {
+			return "", errors.New("missing rule value")
+		}
+		switch args[i] {
+		case "--mime":
+			r.MIME = args[i+1]
+		case "--min-bytes":
+			v, err := strconv.ParseInt(args[i+1], 10, 64)
+			if err != nil || v < 0 {
+				return "", errors.New("minimum size must be a nonnegative byte count")
+			}
+			r.MinBytes = v
+		default:
+			return "", errors.New("expected --mime or --min-bytes")
+		}
+	}
+	if len(args) > 0 {
+		if err := e.update(func(s *record) { s.Rules = r }); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("MIME rules: %s\nMinimum bytes: %d", r.MIME, r.MinBytes), nil
+}
+func (e *Engine) describe(action string) (string, error) {
+	s := e.view()
+	var out []string
+	switch action {
+	case "peer list":
+		for _, p := range s.Peers {
+			out = append(out, p.Address+"#"+p.ID)
+		}
+		if len(out) == 0 {
+			return "No peers paired", nil
+		}
+	case "job list":
+		for _, j := range s.Jobs {
+			out = append(out, strings.TrimSpace(fmt.Sprintf("%s\t%s\t%s\t%s", j.State, j.Path, j.CID, j.Error)))
+		}
+		if len(out) == 0 {
+			return "No transfers", nil
+		}
+	case "blob list":
+		bs, err := catalog.List(e.root)
+		if err != nil {
+			return "", err
+		}
+		for _, b := range bs {
+			out = append(out, fmt.Sprintf("%s\t%d\t%s", b.Path, b.Size, b.CID))
+		}
+		if len(out) == 0 {
+			return "No committed blobs", nil
+		}
+	case "repo status":
+		v, err := e.Snapshot()
+		if err != nil {
+			return "", err
+		}
+		pending := strings.Join(v.Pending, ", ")
+		if pending == "" {
+			pending = "none"
+		}
+		out = append(out, fmt.Sprintf("%s\n%s\nPeers: %d   Blobs: %d   Transfers: %d\nPending: %s", v.Name, v.Root, len(v.Peers), len(v.Blobs), len(v.Jobs), pending))
+		if v.LastError != "" {
+			out = append(out, "Last error: "+v.LastError)
+		}
+		for _, receipt := range v.Receipts {
+			out = append(out, fmt.Sprintf("Received: %s\t%s\t%s", receipt.Device, receipt.Path, receipt.CID))
+		}
+	}
+	return strings.Join(out, "\n"), nil
+}

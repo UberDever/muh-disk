@@ -1,0 +1,503 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"image/color"
+	"io"
+	"net"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"gioui.org/app"
+	"gioui.org/font"
+	"gioui.org/font/gofont"
+	"gioui.org/io/clipboard"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/paint"
+	"gioui.org/text"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+	"github.com/UberDever/muh-disk/native/engine"
+)
+
+func main() {
+	go func() {
+		w := new(app.Window)
+		w.Option(app.Title("muh-disk"))
+		p := &panel{window: w, theme: material.NewTheme(), results: make(chan outcome, 16), page: "home", buttons: make(map[string]*widget.Clickable)}
+		p.theme.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
+		p.theme.Palette = material.Palette{Fg: ink, Bg: paper, ContrastBg: teal, ContrastFg: white}
+		p.scroll.Axis = layout.Vertical
+		for _, e := range []*widget.Editor{&p.folder, &p.device, &p.port, &p.peer, &p.mime, &p.threshold} {
+			e.SingleLine = true
+		}
+		p.device.SetText("phone")
+		p.port.SetText(strconv.Itoa(engine.DefaultPort))
+		p.display()
+	}()
+	app.Main()
+}
+
+var (
+	paper = color.NRGBA{R: 246, G: 248, B: 247, A: 255}
+	white = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	ink   = color.NRGBA{R: 27, G: 45, B: 54, A: 255}
+	muted = color.NRGBA{R: 72, G: 92, B: 100, A: 255}
+	teal  = color.NRGBA{R: 15, G: 92, B: 84, A: 255}
+	pale  = color.NRGBA{R: 223, G: 237, B: 231, A: 255}
+	warn  = color.NRGBA{R: 140, G: 46, B: 37, A: 255}
+)
+
+type decision struct {
+	path, flag string
+	selected   widget.Bool
+}
+type panel struct {
+	locations                                   places
+	choices                                     []*decision
+	reviewed                                    bool
+	window                                      *app.Window
+	theme                                       *material.Theme
+	buttons                                     map[string]*widget.Clickable
+	folder, device, port, peer, mime, threshold widget.Editor
+	scroll                                      widget.List
+	results                                     chan outcome
+	current                                     *session
+	state                                       engine.Status
+	page, message, busy                         string
+	failed, loaded, deleteArmed, hold           bool
+	view                                        uintptr
+	interrupt                                   context.CancelFunc
+	nextPoll                                    time.Time
+	rows                                        []layout.Widget
+}
+
+func (p *panel) display() {
+	var ops op.Ops
+	for {
+		switch ev := p.window.Event().(type) {
+		case app.AndroidViewEvent:
+			p.view = ev.View
+		case app.DestroyEvent:
+			if p.interrupt != nil {
+				p.interrupt()
+			}
+			if p.current != nil {
+				p.current.stop()
+			}
+			return
+		case app.FrameEvent:
+			g := app.NewContext(&ops, ev)
+			if !p.loaded {
+				p.loaded = true
+				volume, err := sharedVolume()
+				if err != nil {
+					p.message, p.failed = err.Error(), true
+				} else {
+					p.folder.SetText(filepath.Join(volume, "Documents", "muh-disk"))
+				}
+				v, err := readPlaces()
+				if err != nil {
+					p.message, p.failed = "Could not read repository list: "+err.Error(), true
+				}
+				p.locations = v
+				if v.Selected != "" {
+					p.folder.SetText(v.Selected)
+					p.open(v.Selected, "", 0, false)
+				}
+			}
+			for draining := true; draining; {
+				select {
+				case r := <-p.results:
+					p.accept(r)
+				default:
+					draining = false
+				}
+			}
+			p.render(g)
+			ev.Frame(g.Ops)
+		}
+	}
+}
+
+func (p *panel) goTo(page string) {
+	p.page = page
+	if page == "settings" {
+		p.mime.SetText(p.state.Rules.MIME)
+		p.threshold.SetText(strconv.FormatInt(p.state.Rules.MinBytes, 10))
+		p.device.SetText(p.state.Name)
+	}
+	p.scroll.Position = layout.Position{}
+	p.deleteArmed = false
+	p.window.Invalidate()
+}
+
+func (p *panel) label(s string, size unit.Sp, c color.NRGBA, weight font.Weight) {
+	l := material.Label(p.theme, size, s)
+	l.Color, l.Font.Weight = c, weight
+	p.rows = append(p.rows, l.Layout)
+}
+func (p *panel) title(s string)   { p.label(s, 30, ink, font.Bold) }
+func (p *panel) heading(s string) { p.label(s, 20, ink, font.SemiBold) }
+func (p *panel) note(s string)    { p.label(s, 15, muted, font.Normal) }
+
+func (p *panel) button(g layout.Context, id, label string, primary, enabled bool, clicked func()) {
+	b := p.buttons[id]
+	if b == nil {
+		b = new(widget.Clickable)
+		p.buttons[id] = b
+	}
+	if b.Clicked(g) && enabled {
+		clicked()
+		p.window.Invalidate()
+	}
+	style := material.Button(p.theme, b, label)
+	style.CornerRadius, style.TextSize = 9, 15
+	style.Inset = layout.Inset{Top: 11, Bottom: 11, Left: 14, Right: 14}
+	if !primary {
+		style.Background, style.Color = pale, ink
+	}
+	p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
+		if !enabled {
+			g = g.Disabled()
+		}
+		return style.Layout(g)
+	})
+}
+func (p *panel) field(label, hint string, editor *widget.Editor) {
+	p.label(label, 14, ink, font.Medium)
+	p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
+		g.Constraints.Min.X = g.Constraints.Max.X
+		return widget.Border{Color: color.NRGBA{R: 164, G: 182, B: 179, A: 255}, Width: 1, CornerRadius: 8}.Layout(g, func(g layout.Context) layout.Dimensions {
+			return layout.UniformInset(11).Layout(g, material.Editor(p.theme, editor, hint).Layout)
+		})
+	})
+}
+func (p *panel) act(g layout.Context, id, label string, primary, background bool, args ...string) {
+	p.button(g, id, label, primary, p.busy == "", func() { p.hold = false; p.run(label, background, args...) })
+}
+func (p *panel) nav(g layout.Context, page, title string) {
+	p.button(g, "nav-"+page, title, false, true, func() { p.goTo(page) })
+}
+
+func (p *panel) render(g layout.Context) {
+	paint.Fill(g.Ops, paper)
+	p.rows = p.rows[:0]
+	if p.current == nil {
+		p.home(g)
+	} else {
+		if p.page == "repo" {
+			p.title(filepath.Base(p.state.Root))
+			p.note(p.state.Root)
+		} else {
+			p.nav(g, "repo", "‹  "+filepath.Base(p.state.Root))
+			switch p.page {
+			case "peers":
+				p.title("Peers")
+			case "blobs":
+				p.title("Transfers")
+			case "review":
+				p.title("Review changes")
+			case "settings":
+				p.title("Repository settings")
+			}
+		}
+		if p.busy != "" {
+			p.label(p.busy, 15, teal, font.Medium)
+			if p.interrupt != nil {
+				p.button(g, "stop", "Stop this operation", false, true, func() {
+					p.interrupt()
+					p.hold = true
+				})
+			}
+		}
+		if p.message != "" {
+			c := teal
+			if p.failed {
+				c = warn
+			}
+			p.label(p.message, 14, c, font.Normal)
+		}
+		switch p.page {
+		case "repo":
+			p.overview(g)
+		case "peers":
+			p.peers(g)
+		case "blobs":
+			p.blobs(g)
+		case "review":
+			p.review(g)
+		case "settings":
+			p.settings(g)
+		}
+		if p.busy == "" {
+			if time.Now().After(p.nextPoll) {
+				if !p.hold && !p.current.retrying() && hasWork(p.state) {
+					p.run("Retrying queued work…", true)
+				} else {
+					p.refresh()
+				}
+			}
+			g.Execute(op.InvalidateCmd{At: p.nextPoll})
+		}
+	}
+	layout.UniformInset(18).Layout(g, func(g layout.Context) layout.Dimensions {
+		return material.List(p.theme, &p.scroll).Layout(g, len(p.rows), func(g layout.Context, i int) layout.Dimensions {
+			return layout.Inset{Bottom: 8}.Layout(g, p.rows[i])
+		})
+	})
+}
+
+func (p *panel) home(g layout.Context) {
+	p.title("Repositories")
+	if p.message != "" {
+		c := teal
+		if p.failed {
+			c = warn
+		}
+		p.label(p.message, 15, c, font.Normal)
+	}
+	if p.busy != "" {
+		p.note(p.busy)
+	}
+	for _, root := range p.locations.Folders {
+		p.button(g, "folder-"+root, "Open "+root, false, p.busy == "", func() { p.folder.SetText(root); p.open(root, "", 0, false) })
+	}
+	p.field("Repository folder", "/storage/emulated/0/Documents/muh-disk", &p.folder)
+	p.button(g, "open", "Open repository", true, p.busy == "", func() {
+		path, err := p.readPath()
+		if err != nil {
+			p.message, p.failed = err.Error(), true
+			return
+		}
+		p.open(path, "", 0, false)
+	})
+	p.heading("New repository")
+	p.field("This device’s name", "phone", &p.device)
+	p.field("Listen port", "4771", &p.port)
+	p.button(g, "create", "Create repository", false, p.busy == "", func() {
+		path, err := p.readPath()
+		if err != nil {
+			p.message, p.failed = err.Error(), true
+			return
+		}
+		port, err := strconv.Atoi(strings.TrimSpace(p.port.Text()))
+		if err != nil || port < 1 || port > 65535 {
+			p.message, p.failed = "Enter a port between 1 and 65535.", true
+			return
+		}
+		p.open(path, strings.TrimSpace(p.device.Text()), port, true)
+	})
+	p.heading("Storage access")
+	p.note("On GrapheneOS, choose Storage Scopes and add your repository folder. On Android, allow all files access for muh-disk.")
+	p.accessButton(g)
+}
+func (p *panel) readPath() (string, error) {
+	path := strings.TrimSpace(p.folder.Text())
+	if !filepath.IsAbs(path) || filepath.Clean(path) == "/" {
+		return "", fmt.Errorf("enter the full path of a repository folder")
+	}
+	return filepath.Clean(path), nil
+}
+func (p *panel) accessButton(g layout.Context) {
+	p.button(g, "storage", "Set up storage access", false, p.busy == "", func() {
+		if err := openStorageSettings(); err != nil {
+			p.message, p.failed = "Open Settings → Apps → Special app access → All files access → muh-disk. "+err.Error(), true
+		}
+	})
+}
+func (p *panel) overview(g layout.Context) {
+	p.note(fmt.Sprintf("%s  ·  %d peers  ·  %d media files", p.state.Name, len(p.state.Peers), len(p.state.Blobs)))
+	if len(p.state.Pending) > 0 {
+		p.note("Pending: " + strings.Join(p.state.Pending, ", "))
+	}
+	if p.current.retrying() {
+		p.button(g, "stop-retries", "Stop background retries", false, true, func() {
+			p.hold = true
+			p.current.stopRetries()
+			p.message = "Queued work is saved. Resume it here when ready."
+		})
+	} else if p.hold && hasWork(p.state) {
+		p.button(g, "start-retries", "Resume queued work", false, p.busy == "", func() { p.hold = false; p.run("Resuming queued work…", true) })
+	}
+	if p.state.LastError != "" && p.message == "" {
+		p.label(p.state.LastError, 14, warn, font.Normal)
+	}
+	p.act(g, "sync", "Sync metadata", true, true, "repo", "sync")
+	p.button(g, "review", "Review and commit", false, p.busy == "", func() { p.goTo("review"); p.run("Reviewing changes…", false, "repo", "review") })
+	p.nav(g, "peers", "Manage peers")
+	p.nav(g, "blobs", "Files and transfers")
+	p.nav(g, "settings", "Repository settings")
+	for _, task := range p.state.Pending {
+		if id, ok := strings.CutPrefix(task, "resolve "); ok {
+			p.heading("Integration conflict")
+			p.note("Choose which version to keep for conflicting files from " + id + ".")
+			p.act(g, "ours-"+id, "Keep local version", false, true, "repo", "resolve", id, "local")
+			p.act(g, "theirs-"+id, "Keep peer version", false, true, "repo", "resolve", id, "peer")
+		}
+	}
+}
+func (p *panel) peers(g layout.Context) {
+	p.heading("This device")
+	p.note(p.state.Name + " · Copy an address to the other device, then pair its address here.")
+	addrs := p.state.Invitations
+	if len(addrs) == 0 {
+		if addresses, err := lanAddresses(); err == nil {
+			for _, ip := range addresses {
+				addrs = append(addrs, net.JoinHostPort(ip, strconv.Itoa(p.state.Port))+"#"+p.state.ID)
+			}
+		}
+	}
+	if len(addrs) == 0 {
+		p.note("Connect to your local network to see this device’s pairing address.")
+	}
+	for _, invite := range addrs {
+		p.note(invite)
+		addr, _, _ := strings.Cut(invite, "#")
+		p.button(g, "copy-"+invite, "Copy "+addr, false, true, func() {
+			g.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(invite))})
+			p.message, p.failed = "Pairing address copied.", false
+		})
+	}
+	p.heading("Pair a peer")
+	p.field("Peer’s pairing address", "IP:port#device-ID", &p.peer)
+	p.button(g, "pair", "Pair peer", true, p.busy == "" && strings.TrimSpace(p.peer.Text()) != "", func() {
+		p.run("Pairing peer…", true, "peer", "pair", strings.TrimSpace(p.peer.Text()))
+	})
+	p.heading("Paired peers")
+	if len(p.state.Peers) == 0 {
+		p.note("No peers paired with this repository yet.")
+	}
+	for _, peer := range p.state.Peers {
+		p.label(peer.Address, 16, ink, font.Medium)
+		p.note(peer.ID)
+		p.act(g, "rm-"+peer.ID, "Remove "+peer.Address, false, false, "peer", "remove", peer.ID)
+	}
+}
+func (p *panel) clearDecisions() { p.choices = nil; p.reviewed = false }
+func (p *panel) review(g layout.Context) {
+	if p.reviewed && len(p.choices) == 0 {
+		p.note("No missing or restored files to confirm.")
+	}
+	if len(p.choices) > 0 {
+		p.note("Select any missing files to mark deleted and any restored files to add back.")
+	}
+	for _, d := range p.choices {
+		action := "Delete"
+		if d.flag == "--restore" {
+			action = "Restore"
+		}
+		check := material.CheckBox(p.theme, &d.selected, action+" "+d.path)
+		p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
+			if p.busy != "" {
+				g = g.Disabled()
+			}
+			return check.Layout(g)
+		})
+	}
+	p.button(g, "commit", "Commit reviewed changes", true, p.busy == "" && p.reviewed, func() {
+		args := []string{"repo", "commit"}
+		for _, d := range p.choices {
+			if d.selected.Value {
+				args = append(args, d.flag, d.path)
+			}
+		}
+		p.clearDecisions()
+		p.goTo("repo")
+		p.run("Committing changes…", true, args...)
+	})
+	p.act(g, "review-again", "Refresh review", false, false, "repo", "review")
+}
+func (p *panel) blobs(g layout.Context) {
+	p.heading("Media")
+	if len(p.state.Blobs) == 0 {
+		p.note("Sync metadata to see media from your peers.")
+	}
+	for _, b := range p.state.Blobs {
+		p.label(b.Path, 17, ink, font.Medium)
+		p.note(formatSize(b.Size))
+		p.act(g, "pull-"+b.Path, "Download "+filepath.Base(b.Path), false, true, "blob", "pull", b.Path)
+	}
+	if len(p.state.Jobs) > 0 {
+		p.heading("Transfer queue")
+	}
+	for _, j := range p.state.Jobs {
+		p.label(j.Path, 16, ink, font.Medium)
+		p.note(j.State)
+		if j.Error != "" {
+			p.label(j.Error, 14, warn, font.Normal)
+		}
+		switch j.State {
+		case "paused", "cancelled":
+			p.act(g, "resume-"+j.Path, "Resume transfer", false, true, "job", "resume", j.Path)
+		case "waiting", "queued", "transferring":
+			p.act(g, "retry-"+j.Path, "Retry transfer", false, true, "job", "retry", j.Path)
+			p.act(g, "pause-"+j.Path, "Pause transfer", false, false, "job", "pause", j.Path)
+			p.act(g, "cancel-"+j.Path, "Cancel transfer", false, false, "job", "cancel", j.Path)
+		}
+	}
+	if len(p.state.Receipts) > 0 {
+		p.heading("Receipts")
+		for _, r := range p.state.Receipts {
+			name := r.Device
+			if name == p.state.ID {
+				name = p.state.Name
+			} else if len(name) > 18 {
+				name = name[:15] + "…"
+			}
+			p.note(r.Path + " · " + name)
+		}
+	}
+	p.act(g, "receipts", "Publish receipts and metadata", false, true, "repo", "push")
+}
+func formatSize(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d bytes", n)
+	}
+}
+func (p *panel) settings(g layout.Context) {
+	p.field("This device’s name", "phone", &p.device)
+	p.button(g, "rename", "Save name", false, p.busy == "", func() { p.run("Updating name…", false, "repo", "update", strings.TrimSpace(p.device.Text())) })
+	p.heading("Blob rules")
+
+	p.field("MIME types", "image/*,video/*,audio/*", &p.mime)
+	p.field("Size threshold in bytes", "8388608", &p.threshold)
+	p.button(g, "save-rules", "Save rules", false, p.busy == "" && (p.mime.Text() != "" || p.threshold.Text() != ""), func() {
+		args := []string{"repo", "rules", "--mime", strings.TrimSpace(p.mime.Text())}
+		if p.threshold.Text() != "" {
+			args = append(args, "--min-bytes", strings.TrimSpace(p.threshold.Text()))
+		}
+		p.run("Saving rules…", false, args...)
+	})
+	p.heading("Android")
+	p.accessButton(g)
+	p.button(g, "notify", "Enable transfer notifications", false, true, func() {
+		if err := notificationSettings(p.view); err != nil {
+			p.message, p.failed = err.Error(), true
+		} else {
+			p.message, p.failed = "Notification access can also be changed in Android app settings.", false
+		}
+	})
+	p.heading("Repository")
+	p.note(p.state.Root)
+	p.button(g, "close", "Close repository", false, p.busy == "", func() { p.closeRepo() })
+	if p.deleteArmed {
+		p.note("Detach this folder from muh-disk? Files and Git history stay in the folder.")
+		p.act(g, "detach-confirm", "Confirm detach", false, false, "repo", "delete")
+		p.button(g, "detach-back", "Keep repository", false, true, func() { p.deleteArmed = false })
+	} else {
+		p.button(g, "detach", "Detach repository", false, p.busy == "", func() { p.deleteArmed = true })
+	}
+}

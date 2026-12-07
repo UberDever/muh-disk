@@ -1,0 +1,165 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type result struct {
+	Output string `json:"output,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// Worktrees can live on filesystems that do not support either flock or Unix
+// socket files. Kernel-owned abstract sockets also disappear on process death.
+func controlAddress(root string) (*net.UnixAddr, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	// The requested directory may be created by the command. Resolve the
+	// nearest existing ancestor, including symlinks in its parent path.
+	base := abs
+	for {
+		resolved, err := filepath.EvalSymlinks(base)
+		if err == nil {
+			tail, err := filepath.Rel(base, abs)
+			if err != nil {
+				return nil, err
+			}
+			sum := sha256.Sum256([]byte(filepath.Join(resolved, tail)))
+			name := fmt.Sprintf("@muh-disk-%d-%x", os.Geteuid(), sum[:24])
+			return &net.UnixAddr{Net: "unix", Name: name}, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(base) == base {
+			return nil, err
+		}
+		base = filepath.Dir(base)
+	}
+}
+
+// An abstract socket has no filesystem permissions. Authenticate both the
+// client and the server before passing any command or repository information.
+func checkLocalUser(conn *net.UnixConn) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var cred *syscall.Ucred
+	var sockErr error
+	err = raw.Control(func(fd uintptr) {
+		cred, sockErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	})
+	if err != nil {
+		return err
+	}
+	if sockErr != nil {
+		return sockErr
+	}
+	if int(cred.Uid) != os.Geteuid() {
+		return errors.New("local daemon socket belongs to a different user")
+	}
+	return nil
+}
+
+func localRequest(ctx context.Context, address *net.UnixAddr, args []string) (result, bool, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", address.Name)
+	if err != nil {
+		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
+			return result{}, false, nil
+		}
+		return result{}, false, err
+	}
+	defer conn.Close()
+	if err := checkLocalUser(conn.(*net.UnixConn)); err != nil {
+		return result{}, true, err
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if err := json.NewEncoder(conn).Encode(args); err != nil {
+		return result{}, true, err
+	}
+	var reply result
+	if err := json.NewDecoder(conn).Decode(&reply); err != nil {
+		return reply, true, fmt.Errorf("read daemon response: %w", err)
+	}
+	return reply, true, nil
+}
+
+func lockRepo(address *net.UnixAddr) (*net.UnixConn, error) {
+	return net.ListenUnixgram("unixgram", &net.UnixAddr{Net: "unixgram", Name: address.Name + "-owner"})
+}
+
+// A command arriving during daemon startup waits for its control socket.
+// A concurrent standalone command waits for the current one to release its
+// handle. Never replay a command after it has reached an existing daemon.
+func connectOrLock(ctx context.Context, address *net.UnixAddr, args []string) (result, *net.UnixConn, error) {
+	for {
+		reply, served, err := localRequest(ctx, address, args)
+		if err != nil || served {
+			return reply, nil, err
+		}
+		lock, err := lockRepo(address)
+		if err == nil {
+			return result{}, lock, nil
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return result{}, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return result{}, nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// Only the process holding the repository ownership lock calls serveLocal.
+// Each accepted request gets a single response, including errors from the
+// engine. Daemon reads have a bound even if a local process abandons a socket.
+func serveLocal(ctx context.Context, listener *net.UnixListener, run func([]string) result) {
+	stop := context.AfterFunc(ctx, func() { listener.Close() })
+	defer stop()
+	var active sync.WaitGroup
+	defer active.Wait()
+	for {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			return
+		}
+		active.Add(1)
+		go func() {
+			defer active.Done()
+			defer conn.Close()
+			if err := checkLocalUser(conn); err != nil {
+				return
+			}
+			conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			var args []string
+			if err := json.NewDecoder(io.LimitReader(conn, 256<<10)).Decode(&args); err != nil {
+				json.NewEncoder(conn).Encode(result{Error: "invalid local command: " + err.Error()})
+				return
+			}
+			reply := run(args)
+			conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			json.NewEncoder(conn).Encode(reply)
+		}()
+	}
+}
+
+func daemonPID() string {
+	return "Daemon running (PID " + strconv.Itoa(os.Getpid()) + ")\n"
+}

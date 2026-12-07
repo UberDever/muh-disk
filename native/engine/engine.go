@@ -1,0 +1,324 @@
+// Package engine coordinates the per-repository metadata queue and user-requested transfers.
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/UberDever/muh-disk/native/catalog"
+	"github.com/UberDever/muh-disk/native/content"
+	"github.com/UberDever/muh-disk/native/gitstore"
+)
+
+const DefaultPort = 4771
+
+var ErrDetached = errors.New("repository is detached; create it again at this path to re-enroll")
+
+type Job struct {
+	Path, CID    string
+	Size         int64
+	State, Error string
+}
+type Status struct {
+	Rules          catalog.Rules
+	Name, Root, ID string
+	Port           int
+	Invitations    []string
+	Peers          []content.Peer
+	Blobs          []catalog.Blob
+	Jobs           []Job
+	Pending        []string
+	Receipts       []catalog.Receipt
+	LastError      string
+}
+type record struct {
+	Version             int
+	Name                string
+	Port                int
+	Detached            bool
+	Rules               catalog.Rules
+	Peers               []content.Peer
+	Fetch, Commit, Push bool
+	Conflict, LastError string
+	Published           content.Tip
+	Sent                map[string]string
+	Incoming            map[string]content.Tip
+	Applied             map[string]string
+	Jobs                []Job
+}
+type Engine struct {
+	root, statePath string
+	node            *content.Node
+	mu              sync.Mutex
+	state           record
+	serial          chan struct{}
+	cancelJobs      map[string]context.CancelFunc
+	serviceCtx      context.Context
+	stop            context.CancelFunc
+}
+
+func atomicRecord(path string, v record) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".state-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+func location(root string) (string, string, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return "", "", err
+	}
+	abs, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", "", err
+	}
+	gitdir := filepath.Join(abs, ".git")
+	for _, path := range []string{gitdir, filepath.Join(gitdir, "muh-disk-native")} {
+		st, err := os.Lstat(path)
+		if path != gitdir && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if !st.IsDir() {
+			return "", "", fmt.Errorf("%s must be a directory", path)
+		}
+	}
+	return abs, filepath.Join(gitdir, "muh-disk-native", "state.json"), nil
+}
+func readRecord(path string) (record, error) {
+	var s record
+	st, err := os.Lstat(path)
+	if err != nil {
+		return s, err
+	}
+	if !st.Mode().IsRegular() {
+		return s, errors.New("invalid repository state file")
+	}
+	b, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
+	if err == nil && s.Version != 1 {
+		err = errors.New("unknown repository state version")
+	}
+	return s, err
+}
+func Create(root, name string, port int) error {
+	if strings.TrimSpace(root) == "" {
+		return errors.New("choose a repository directory")
+	}
+	if port == 0 {
+		port = DefaultPort
+	}
+	if port < 1 || port > 65535 {
+		return errors.New("port must be 1–65535")
+	}
+	// A repo starts at an explicit root; never accidentally enroll inside a parent's checkout.
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	for parent := filepath.Dir(abs); ; parent = filepath.Dir(parent) {
+		marker := filepath.Join(parent, ".git")
+		st, statErr := os.Lstat(marker)
+		_, headErr := os.Stat(filepath.Join(marker, "HEAD"))
+		if statErr == nil && (st.Mode().IsRegular() || headErr == nil) {
+			return errors.New("select the repository root, not a nested directory")
+		}
+		if parent == filepath.Dir(parent) {
+			break
+		}
+	}
+	if fi, e := os.Lstat(filepath.Join(abs, ".git")); e == nil && !fi.IsDir() {
+		return errors.New("a native repository requires a local .git directory")
+	}
+	if _, err := os.Stat(filepath.Join(abs, ".git", "muh-disk")); err == nil {
+		return errors.New("this is a Termux/SSH prototype repository. Choose a new native worktree and copy your files into it")
+	}
+	if err := os.MkdirAll(abs, 0755); err != nil {
+		return err
+	}
+	if err := gitstore.Init(abs); err != nil {
+		return err
+	}
+	abs, path, err := location(abs)
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		name = filepath.Base(abs)
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	previous, err := readRecord(path)
+	if err == nil {
+		if !previous.Detached {
+			return nil
+		}
+		previous.Detached = false
+		return atomicRecord(path, previous)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	n, err := content.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	n.Close()
+	return atomicRecord(path, record{Version: 1, Name: name, Port: port, Rules: catalog.DefaultRules()})
+}
+func Open(root string) (*Engine, error) {
+	root, path, err := location(root)
+	if err != nil {
+		return nil, err
+	}
+	s, err := readRecord(path)
+	if err != nil {
+		return nil, fmt.Errorf("open native repo (use repo create first): %w", err)
+	}
+	if s.Detached {
+		return nil, ErrDetached
+	}
+	n, err := content.Open(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	return &Engine{root: root, statePath: path, node: n, state: s, serial: make(chan struct{}, 1), cancelJobs: map[string]context.CancelFunc{}, serviceCtx: ctx, stop: stop}, nil
+}
+func (e *Engine) Close() error { e.stop(); e.node.Close(); return nil }
+
+// update replaces the in-memory view only after the new state has reached disk.
+func (e *Engine) update(fn func(*record)) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, err := json.Marshal(e.state)
+	if err != nil {
+		return err
+	}
+	var s record
+	if err = json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	fn(&s)
+	if reflect.DeepEqual(s, e.state) {
+		return nil
+	}
+	if err = atomicRecord(e.statePath, s); err != nil {
+		return err
+	}
+	e.state = s
+	return nil
+}
+
+// State records are immutable after publication by update.
+func (e *Engine) view() record { e.mu.Lock(); defer e.mu.Unlock(); return e.state }
+func (e *Engine) lock(ctx context.Context) error {
+	select {
+	case e.serial <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.serviceCtx.Done():
+		return errors.New("repo closed")
+	}
+}
+func (e *Engine) unlock() { <-e.serial }
+func (e *Engine) invitations(port int) []string {
+	ips, _ := net.InterfaceAddrs()
+	var a []string
+	for _, ip := range ips {
+		p, ok := ip.(*net.IPNet)
+		if !ok || p.IP.IsLoopback() || p.IP.IsLinkLocalUnicast() || p.IP.IsUnspecified() {
+			continue
+		}
+		a = append(a, net.JoinHostPort(p.IP.String(), fmt.Sprint(port))+"#"+e.node.ID())
+	}
+	sort.Strings(a)
+	return slices.Compact(a)
+}
+func (e *Engine) Snapshot() (Status, error) {
+	s := e.view()
+	v := Status{Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: slices.Clone(s.Jobs), LastError: s.LastError}
+	if s.Fetch {
+		v.Pending = append(v.Pending, "fetch")
+	}
+	if s.Commit {
+		v.Pending = append(v.Pending, "commit")
+	}
+	if s.Push {
+		v.Pending = append(v.Pending, "push")
+	}
+	if s.Conflict != "" {
+		v.Pending = append(v.Pending, "resolve "+s.Conflict)
+	}
+	var err error
+	if v.Blobs, err = catalog.List(e.root); err != nil {
+		return v, err
+	}
+	v.Receipts, err = catalog.Receipts(e.root)
+	return v, err
+}
+func (e *Engine) Serve(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	unhook := context.AfterFunc(e.serviceCtx, cancel)
+	defer unhook()
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", e.view().Port))
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	return e.node.Serve(ctx, ln, content.Hooks{
+		Allow: func(id string) bool {
+			s := e.view()
+			return !s.Detached && slices.ContainsFunc(s.Peers, func(p content.Peer) bool { return p.ID == id })
+		},
+		Head: func(context.Context) (content.Tip, error) { return e.view().Published, nil },
+		Announce: func(_ context.Context, id string, t content.Tip) error {
+			return e.update(func(s *record) {
+				if s.Incoming == nil {
+					s.Incoming = map[string]content.Tip{}
+				}
+				s.Incoming[id] = t
+			})
+		},
+	})
+}

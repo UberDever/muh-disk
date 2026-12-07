@@ -1,0 +1,195 @@
+package content
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ipfs/go-cid"
+)
+
+type Tip struct {
+	Commit string
+	CID    string
+}
+
+type Hooks struct {
+	Allow    func(peerID string) bool
+	Head     func(context.Context) (Tip, error)
+	Announce func(ctx context.Context, peerID string, tip Tip) error
+}
+
+func (t Tip) valid() bool {
+	return validHex(t.Commit, 40) && ValidCID(t.CID)
+}
+
+const maxPackBytes = 512 << 20
+
+func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
+	if h.Allow == nil || h.Head == nil || h.Announce == nil {
+		ln.Close()
+		return errors.New("incomplete peer handlers")
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ipfs/{cid}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("cid")
+		if !ValidCID(name) {
+			http.Error(w, "invalid CID", http.StatusBadRequest)
+			return
+		}
+		id, _ := cid.Decode(name)
+		data, err := n.localBlock(id)
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "unavailable block", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.ipld.raw")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Write(data)
+	})
+	mux.HandleFunc("GET /muh-disk/v1/head", func(w http.ResponseWriter, r *http.Request) {
+		tip, err := h.Head(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(tip)
+	})
+	mux.HandleFunc("POST /muh-disk/v1/publish", func(w http.ResponseWriter, r *http.Request) {
+		tip := Tip{Commit: r.URL.Query().Get("commit"), CID: r.URL.Query().Get("cid")}
+		if !tip.valid() {
+			http.Error(w, "invalid tip", http.StatusBadRequest)
+			return
+		}
+		defer r.Body.Close()
+		stored, err := n.Add(r.Context(), http.MaxBytesReader(w, r.Body, maxPackBytes))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if stored != tip.CID {
+			http.Error(w, "pack content does not match advertised CID", http.StatusBadRequest)
+			return
+		}
+		id, _ := certID(r.TLS.PeerCertificates[0])
+		if err := h.Announce(r.Context(), id, tip); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil && len(r.TLS.PeerCertificates) == 1 {
+			id, err := certID(r.TLS.PeerCertificates[0])
+			if err == nil && h.Allow(id) {
+				mux.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.Error(w, "unpaired device: add this device on the receiving peer", http.StatusForbidden)
+	})
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{n.cert}, ClientAuth: tls.RequestClientCert}
+	srv := &http.Server{
+		Handler: guard, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Minute,
+		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	stop := context.AfterFunc(ctx, func() { srv.Close() })
+	defer stop()
+	err := srv.Serve(tls.NewListener(ln, cfg))
+	if errors.Is(err, http.ErrServerClosed) && ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func (n *Node) request(ctx context.Context, p Peer, method, path string, body io.Reader) (*http.Response, error) {
+	client, err := n.client(p)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+p.Address+path, body)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		defer resp.Body.Close()
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("peer %s: %s: %s", p.Address, resp.Status, strings.TrimSpace(string(detail)))
+	}
+	return resp, nil
+}
+
+func (n *Node) fetchBlock(ctx context.Context, p Peer, c cid.Cid) ([]byte, error) {
+	// Only individual verified blocks are retried. Bound time spent on a
+	// failed provider, even if it sent HTTP headers and then disconnected.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	resp, err := n.request(ctx, p, http.MethodGet, "/ipfs/"+c.String()+"?format=raw", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBlockSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if err := checked(c, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (n *Node) Head(ctx context.Context, p Peer) (Tip, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := n.request(ctx, p, http.MethodGet, "/muh-disk/v1/head", nil)
+	if err != nil {
+		return Tip{}, err
+	}
+	defer resp.Body.Close()
+	var tip Tip
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&tip); err != nil {
+		return Tip{}, err
+	}
+	if tip != (Tip{}) && !tip.valid() {
+		return Tip{}, errors.New("invalid peer tip")
+	}
+	return tip, nil
+}
+
+// Announce uploads the pack in this connection. The receiver can later
+// integrate it even if the sending laptop has gone offline.
+func (n *Node) Announce(ctx context.Context, p Peer, tip Tip) error {
+	if !tip.valid() {
+		return errors.New("invalid commit or pack CID")
+	}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() { writer.CloseWithError(n.Write(ctx, tip.CID, writer, nil)) }()
+	query := url.Values{"commit": {tip.Commit}, "cid": {tip.CID}}
+	resp, err := n.request(ctx, p, http.MethodPost, "/muh-disk/v1/publish?"+query.Encode(), reader)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}

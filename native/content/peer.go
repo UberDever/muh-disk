@@ -1,0 +1,219 @@
+package content
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+type Peer struct {
+	Address string
+	ID      string
+}
+
+type Node struct {
+	blocks  string
+	id      string
+	cert    tls.Certificate
+	mu      sync.Mutex
+	clients map[Peer]*http.Client
+}
+
+func (n *Node) ID() string { return n.id }
+
+// Open creates one stable identity per state directory. Concurrent CLI and
+// daemon opens cannot publish different keys.
+func Open(stateDir string) (*Node, error) {
+	if stateDir == "" {
+		return nil, errors.New("empty content state directory")
+	}
+	blocks := filepath.Join(stateDir, "blocks")
+	if err := os.MkdirAll(blocks, 0700); err != nil {
+		return nil, err
+	}
+	seed, err := loadSeed(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(seed) != ed25519.SeedSize {
+		return nil, errors.New("invalid repo peer identity")
+	}
+	key := ed25519.NewKeyFromSeed(seed)
+	pub := key.Public().(ed25519.PublicKey)
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-24 * time.Hour), NotAfter: now.AddDate(5, 0, 0),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, key)
+	if err != nil {
+		return nil, err
+	}
+	return &Node{blocks: blocks, id: fingerprint(pub), cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, clients: make(map[Peer]*http.Client)}, nil
+}
+
+func loadSeed(dir string) ([]byte, error) {
+	path := filepath.Join(dir, "identity.key")
+	seed, err := os.ReadFile(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return seed, err
+	}
+	seed = make([]byte, ed25519.SeedSize)
+	if _, err = rand.Read(seed); err != nil {
+		return nil, err
+	}
+	f, err := os.CreateTemp(dir, ".identity-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(seed); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = unix.Renameat2(unix.AT_FDCWD, f.Name(), unix.AT_FDCWD, path, unix.RENAME_NOREPLACE)
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL) {
+		err = os.Link(f.Name(), path)
+	}
+	if errors.Is(err, os.ErrExist) {
+		return os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create repo identity: %w", err)
+	}
+	return seed, syncDir(dir)
+}
+
+func fingerprint(key ed25519.PublicKey) string {
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])
+}
+
+func certID(cert *x509.Certificate) (string, error) {
+	pk, ok := cert.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return "", errors.New("peer certificate needs an Ed25519 public key")
+	}
+	return fingerprint(pk), nil
+}
+
+func validateAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.ContainsAny(host, "/?#@\\ \t\r\n%") {
+		return errors.New("peer address must be host:port (use [IPv6]:port for IPv6)")
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return errors.New("peer port must be 1..65535")
+	}
+	return nil
+}
+
+func validHex(s string, length int) bool {
+	if len(s) != length || s != strings.ToLower(s) {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func ValidatePeer(p Peer) error {
+	if !validHex(p.ID, 64) {
+		return errors.New("peer ID must be the full 64-character fingerprint shown by the device")
+	}
+	return validateAddr(p.Address)
+}
+
+func peerConfig(verify func(string) error) *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		// Paired device keys are our trust anchors. Web-PKI host names are
+		// inappropriate on this private LAN transport.
+		InsecureSkipVerify: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) != 1 {
+				return errors.New("expected one peer certificate")
+			}
+			id, err := certID(cs.PeerCertificates[0])
+			if err != nil {
+				return err
+			}
+			return verify(id)
+		},
+	}
+}
+
+// Probe retrieves the fingerprint the other device shows in its pairing UI.
+// The caller compares this with the other device before trusting it.
+func Probe(ctx context.Context, address string) (string, error) {
+	if err := validateAddr(address); err != nil {
+		return "", err
+	}
+	var id string
+	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 8 * time.Second}, Config: peerConfig(func(got string) error { id = got; return nil })}
+	conn, err := d.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return "", err
+	}
+	conn.Close()
+	return id, nil
+}
+
+func (n *Node) client(p Peer) (*http.Client, error) {
+	if err := ValidatePeer(p); err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if client := n.clients[p]; client != nil {
+		return client, nil
+	}
+	cfg := peerConfig(func(id string) error {
+		if id != p.ID {
+			return errors.New("peer fingerprint changed; check the identity on the remote device")
+		}
+		return nil
+	})
+	cfg.Certificates = []tls.Certificate{n.cert}
+	t := &http.Transport{
+		DialContext:     (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSClientConfig: cfg, TLSHandshakeTimeout: 8 * time.Second,
+		IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 2, ResponseHeaderTimeout: 2 * time.Minute,
+		DisableCompression: true,
+	}
+	client := &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	n.clients[p] = client
+	return client, nil
+}
+
+func (n *Node) Close() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, client := range n.clients {
+		client.CloseIdleConnections()
+	}
+	clear(n.clients)
+}

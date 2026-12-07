@@ -2,7 +2,7 @@ name: Build muh-disk
 
 on:
   push:
-    branches: ['**']
+    branches-ignore: [native-prototype]
     tags: ['v*']
   pull_request:
     branches: [master]

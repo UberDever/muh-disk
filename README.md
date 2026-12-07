@@ -1,5 +1,7 @@
 # muh-disk
 
+The native Linux and Android prototype uses libgit2, IPFS UnixFS, and a Go UI. For installation, pairing, and your first transfer, see the [native guide](native/README.md).
+
 A personal disk for Linux and Android. Each device owns a Git worktree. A whole-repository commit stores ordinary files in Git and writes muh-sexpr pointers for configured blob MIME types. Metadata sync goes both ways on demand. The initiating device queues blob delivery and can continue when a peer wakes up.
 
 ## Try it on Linux
