@@ -4,8 +4,14 @@ on:
   push:
     branches-ignore: [native-prototype]
     tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
     branches: [master]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
 
 permissions:
@@ -35,7 +41,7 @@ jobs:
           go mod verify
           go vet ./...
           make test linux
-          build/muh-disk pointer docs/design.md
+          build/muh-disk pointer LICENSE
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -125,7 +131,7 @@ jobs:
           sha256sum -c SHA256SUMS
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify muh-disk.apk
           tar -xzf muh-disk-linux-amd64.tar.gz muh-disk
-          ./muh-disk pointer ../docs/design.md
+          ./muh-disk pointer ../LICENSE
 
   android-smoke:
     needs: build

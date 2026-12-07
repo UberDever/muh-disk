@@ -96,10 +96,27 @@ ui tap 'Create repository'
 ui wait '/storage/emulated/0/Documents/muh-disk'
 shared_repo=/storage/emulated/0/Documents/muh-disk
 adb shell test -e "$shared_repo/.git"
-adb shell "$termux_env muh-disk android-ui --repo $shared_repo shared-git-trust enable"
-adb shell "$termux_env git config --global --fixed-value --get-all safe.directory $shared_repo"
-adb shell "$termux_env muh-disk android-ui --repo $shared_repo shared-git-trust remove"
-if adb shell "$termux_env git config --global --fixed-value --get-all safe.directory $shared_repo"; then exit 1; fi
+# The UI asks the running Termux app to change trust in its shared-storage
+# context. ADB run-as can independently read the private Git configuration.
+wait_for_git_trust() {
+    local expected=$1 config observed deadline=$((SECONDS + 45))
+    while (( SECONDS < deadline )); do
+        config=$(timeout 10 adb shell -T "$termux_env git config --global --list") || return 1
+        observed=absent
+        if grep -Fqx "safe.directory=$shared_repo" <<< "$config"; then observed=present; fi
+        if [[ $observed == "$expected" ]]; then return 0; fi
+        sleep 1
+    done
+    echo "Expected $shared_repo to be $expected in Termux Git safe.directory" >&2
+    return 1
+}
+ui tap 'Repository settings'
+wait_for_git_trust absent
+ui tap 'Trust this folder in Termux Git'
+wait_for_git_trust present
+ui tap 'Remove Git trust for this folder'
+wait_for_git_trust absent
+ui tap '‹ Back'
 ui tap 'Add peer'
 ui wait 'Pair via SSH'
 ui tap 'Enter a known path manually'
