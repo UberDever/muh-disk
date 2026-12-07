@@ -3,19 +3,17 @@
 Repository -- a git repository, with associated directory, rules for
 syncing and history preservation; lives wherever
 
-Blob sync -- contrary to regular sync, only git metadata is synced
-and payload is transfered asynchronously
-
 # Usecases
 
 ## UC0 Login
 
-Brief: User logins in the app
+Brief: User first logins in the app since device setup
 
 Flow
 
-No login is needed since every device is protected => fs is protected
+- No auth/auth is needed since every device is protected => fs is protected
 and file transfer could be protected via tls too
+- System launches a demon to perform pending transfers, goto PullBlobs
 
 ## UC1 SetupRepo
 
@@ -26,27 +24,26 @@ Flow
 - User selects "select a directory"
 - User selects a directory
 - User enters rules for synchronisation
-    + select a git repo
+    + select repository path
     + select history: full, N days, none
-    + select mime types for blob sync
-    + select is staging is needed for files
+    + select mime types (or file size thresholds) for blob sync
+    + select if staging is needed for files
 - System remembers a repo
 
 
-## UC2 CommitRepo
+## UC2 CommitMeta
 
 Brief: User commits changes in the repo
 
 Flow
 
 - User selects "commit repo"
-- goto SyncRepo, and back
-- goto ConfirmDeletionsOrAdditions, and back
+- goto FetchMeta, and back
 - On failure:
     + goto: ResolveConflits
+- goto ConfirmDeletionsOrAdditions, and back
 - System creates a commit with a generated message locally
-- System publishes up-to-date metadata
-- System for all files do: TransferFile
+- goto: PushMeta
 
 
 ## UC3 InspectControlDisk
@@ -57,12 +54,13 @@ Flow
 
 - User sees a list of repos
 - User edits a repo, goto SetupRepo
-- User sees "transfer repo", forall files goto TransferFile
-- User sees a list of transfers: completed, pending, in-flight
-- User controls transfers: cancel, retry, pause
-- User sees "integrate changes" for a repo, goto SyncRepo
-- On failure:
-    + goto: ResolveConflicts
+- User sees "sync repo" for a repo, goto FetchMeta
+    - On failure:
+        + goto: ResolveConflicts
+    - goto: PushMeta
+- User sees "see transfers" for a repo
+    + User can do usual operations to a transfer
+    + User can initiate transfers, goto: PullBlobs
 
 ## UC4 ResolveConflicts
 
@@ -75,9 +73,9 @@ Brief: User resolves conflits on repo sync
 - User selects "conflicts are resolved"
 - System tries SyncRepo, if failed goto 1:
 
-## UC5 SyncRepo
+## UC5 FetchMeta
 
-Brief: System syncs the repository
+Brief: System fetches the metadata from other peers
 
 - System resolves peers
 - System fetches git changes
@@ -86,27 +84,29 @@ Brief: System syncs the repository
     - System tries merge
     - On conflicts goto: ResolveConflicts, mark sync as conflict
 
-## UC6 TransferFile
+## UC6 PullBlobs
 
-Brief: System asynchronously transfers files TO the destination
+Brief: System asynchronously transfers files FROM the destination
 
 - System transfers a file
 - On app shutdown: transfer and its remembered
 - On resume: destination is validated, transfer is proceeded
-- On cancel: no destination is cleaned up
+- On cancel: destination is cleaned up
 - On retry: system puts new file at the destination, no prev cleanup
 - On file present, identity being equal on source and dest: skip
 
-## UC7 SetupDevices
+## UC7 SetupDevice
 
-- Brief: User setups devices for the disk network
+Brief: User pairs a device into distributed registry
 
-- User enters device identity
+- User selects a repository
+- User enters device identity and pairs
 - User provides (additional settings?)
+- goto: FetchMeta, then PushMeta
 
 ## UC8 ConfirmDeletionsOrAdditions
 
-- Brief: User confirms deletions or back additions of deleted files
+Brief: User confirms deletions or back additions of deleted files
 
 - System discovers local paths in the repo
 - System discovers paths known to git
@@ -117,14 +117,23 @@ Brief: System asynchronously transfers files TO the destination
 - User marks readded files as added back
 - System records this paths as git added
 
+## UC9 PushMeta
+
+Brief: System publishes metadata to other peers
+
+- System pushes current metadata to all peers
+- On inaccessible peer:
+    + enqueue publish, retry later
+
 # System Requirements Specification
 
 ## Software stack
 
-- Golang, Kotlin
+- Golang
 - Linux, android are platforms
-- Git
+- libgit2
+- ipfs
 - Golang standard lib
-- Jetpack Compose, gomobile bind
 - GPL 3.0
 - UI on android, CLI with demon (sysvinit friendly) on Linux
+- muh-sexpr for metadata for blobs
