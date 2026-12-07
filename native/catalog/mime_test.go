@@ -21,13 +21,9 @@ func TestValidMIMERules(t *testing.T) {
 
 func TestAllMIMEAndSizeThreshold(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "note.txt")
-	if err := os.WriteFile(p, []byte("hello"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, p, []byte("hello"))
 	f, err := os.Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	defer f.Close()
 	for _, tc := range []struct {
 		rules Rules
@@ -50,9 +46,7 @@ func TestDefaultRulesRouteMediaAndLargeFiles(t *testing.T) {
 		t.Fatalf("new repo threshold %d", rules.MinBytes)
 	}
 	f, err := os.CreateTemp(t.TempDir(), "sample")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	defer f.Close()
 	if _, err = f.Write([]byte{0, 1, 2, 3}); err != nil {
 		t.Fatal(err)

@@ -65,9 +65,7 @@ func TestInstallProgressAcrossBlocks(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		got, err := os.ReadFile(dst)
 		if err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("final file differs (%d bytes): %v", len(got), err)
@@ -84,9 +82,7 @@ func TestCountReportsOnlyThisPublication(t *testing.T) {
 	wonRace := false
 	created, err := InstallCounted(ctx, root, b, node, nil, func(phase string, n int64) {
 		if phase == "verifying" {
-			if err := os.WriteFile(dst, data, 0600); err != nil {
-				t.Fatal(err)
-			}
+			writeFile(t, dst, data)
 			wonRace = true
 		}
 	})
@@ -97,16 +93,12 @@ func TestCountReportsOnlyThisPublication(t *testing.T) {
 	if err != nil || created {
 		t.Fatalf("matching offline copy: created %t, %v", created, err)
 	}
-	if err = os.Remove(dst); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.Remove(dst))
 	created, err = InstallCounted(ctx, root, b, node, nil, nil)
 	if err != nil || !created {
 		t.Fatalf("fresh destination: created %t, %v", created, err)
 	}
-	if err = os.WriteFile(dst, []byte("different file"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dst, []byte("different file"))
 	created, err = InstallCounted(ctx, root, b, node, nil, nil)
 	if !errors.Is(err, ErrDestinationOccupied) || created {
 		t.Fatalf("occupied: created %t, %v", created, err)

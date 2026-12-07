@@ -17,38 +17,26 @@ func TestRemoveReviewedFromDeviceKeepsGitAndJobs(t *testing.T) {
 		scheduledWrite(t, e, p, "initial")
 	}
 	retentionCommand(t, e, "repo", "commit")
-	if err := os.Remove(filepath.Join(e.root, "restored.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.Remove(filepath.Join(e.root, "restored.jpg")))
 	retentionCommand(t, e, "repo", "commit", "--delete", "restored.jpg")
 	for _, p := range []string{"restored.jpg", "modified.md", "added.jpg", "unrelated"} {
 		scheduledWrite(t, e, p, "current")
 	}
-	if err := gitstore.Stage(e.root, []string{"unrelated"}); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Stage(e.root, []string{"unrelated"}))
 	gitdir := filepath.Join(e.root, ".git")
 	index, err := os.ReadFile(filepath.Join(gitdir, "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	head, err := gitstore.Head(e.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	jobs := e.TransferJobs()
 	_, rows, err := e.ReviewFiles(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	for p, wantKind := range map[string]string{"restored.jpg": "restored", "modified.md": "modified", "added.jpg": "added"} {
 		if rows[p].Kind != wantKind || rows[p].SHA256 != "" {
 			t.Fatal(rows)
 		}
 		r, err := e.PrepareLocalRemoval(ctx, rows[p])
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		if err = e.RemoveFromDevice(ctx, r); err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
@@ -80,53 +68,31 @@ func TestLocalRemovalRefusesStaleReview(t *testing.T) {
 			full := filepath.Join(e.root, p)
 			scheduledWrite(t, e, p, "before")
 			_, rows, err := e.ReviewFiles(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check(t, err)
 			r, err := e.PrepareLocalRemoval(ctx, rows[p])
-			if err != nil {
-				t.Fatal(err)
-			}
+			check(t, err)
 			want := "before"
 			switch what {
 			case "edited":
 				st, err := os.Stat(full)
-				if err != nil {
-					t.Fatal(err)
-				}
+				check(t, err)
 				want = "change"
 				scheduledWrite(t, e, p, want)
-				if err = os.Chtimes(full, st.ModTime(), st.ModTime()); err != nil {
-					t.Fatal(err)
-				}
+				check(t, os.Chtimes(full, st.ModTime(), st.ModTime()))
 			case "replacement":
-				if err = os.Rename(full, full+".old"); err != nil {
-					t.Fatal(err)
-				}
+				check(t, os.Rename(full, full+".old"))
 				scheduledWrite(t, e, p, want)
 			case "parent":
 				parent := filepath.Dir(full)
-				if err = os.Rename(parent, parent+".old"); err != nil {
-					t.Fatal(err)
-				}
-				if err = os.Mkdir(parent, 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err = os.Link(filepath.Join(parent+".old", filepath.Base(full)), full); err != nil {
-					t.Fatal(err)
-				}
+				check(t, os.Rename(parent, parent+".old"))
+				check(t, os.Mkdir(parent, 0700))
+				check(t, os.Link(filepath.Join(parent+".old", filepath.Base(full)), full))
 			case "symlink":
 				outside := t.TempDir()
-				if err = os.WriteFile(filepath.Join(outside, "file.md"), []byte(want), 0600); err != nil {
-					t.Fatal(err)
-				}
+				check(t, os.WriteFile(filepath.Join(outside, "file.md"), []byte(want), 0600))
 				parent := filepath.Dir(full)
-				if err = os.Rename(parent, parent+".old"); err != nil {
-					t.Fatal(err)
-				}
-				if err = os.Symlink(outside, parent); err != nil {
-					t.Fatal(err)
-				}
+				check(t, os.Rename(parent, parent+".old"))
+				check(t, os.Symlink(outside, parent))
 			case "committed":
 				retentionCommand(t, e, "repo", "commit")
 			case "digest":

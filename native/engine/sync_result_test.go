@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,28 +11,18 @@ import (
 )
 
 func TestSyncResultReportsHistoryAndActualPublications(t *testing.T) {
-	a, b := retentionPair(t)
-	startServer(t, a, t.Context())
-	startServer(t, b, t.Context())
+	a, b := onlinePair(t)
 
 	if got := retentionCommand(t, a, "repo", "sync"); got != "No metadata changes (empty repo)." {
 		t.Fatalf("empty sync: %s", got)
 	}
-	write := func(data string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(a.root, "note.txt"), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	head := func() string {
 		t.Helper()
 		h, err := gitstore.Head(a.root)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		return commitLabel(h)
 	}
-	write("first")
+	scheduledWrite(t, a, "note.txt", "first")
 	created := retentionCommand(t, a, "repo", "commit")
 	first := head()
 	want := fmt.Sprintf("Local history changed from empty repo to %s. Published to 1 peer.", first)
@@ -45,7 +33,7 @@ func TestSyncResultReportsHistoryAndActualPublications(t *testing.T) {
 		t.Fatalf("fast-forward and publish: %s", got)
 	}
 	retentionCommand(t, a, "repo", "fetch")
-	write("second")
+	scheduledWrite(t, a, "note.txt", "second")
 	out := retentionCommand(t, a, "repo", "commit")
 	second := head()
 	if want := fmt.Sprintf("Local history changed from %s to %s. Published to 1 peer.", first, second); out != want {
@@ -73,31 +61,19 @@ func TestSyncResultReportsPartialProgressAndPendingWork(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", c.view().Port))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	done := make(chan error, 1)
 	go func() { done <- c.ServeListener(ctx, ln) }()
 	retentionCommand(t, a, "repo", "sync")
 	stop()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	check(t, <-done)
 
 	// A local Git commit does not schedule an automatic peer fetch or push.
-	if err := os.WriteFile(filepath.Join(a.root, "data.txt"), []byte("committed locally"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := gitstore.Stage(a.root, []string{"data.txt"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := gitstore.Commit(a.root, "Local change"); err != nil {
-		t.Fatal(err)
-	}
+	scheduledWrite(t, a, "data.txt", "committed locally")
+	check(t, gitstore.Stage(a.root, []string{"data.txt"}))
+	check(t, gitstore.Commit(a.root, "Local change"))
 	tip, err := gitstore.Head(a.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	got, pushErr := a.Do(t.Context(), "repo", "push")
 	if pushErr == nil || !a.view().Push || got != "Local history unchanged ("+commitLabel(tip)+"). Published to 1 peer. Metadata work remains pending. See repo status." {
 		t.Fatalf("partial publish: %s (%v)", got, pushErr)
@@ -112,9 +88,7 @@ func TestSyncResultReportsPartialProgressAndPendingWork(t *testing.T) {
 	if got := retentionCommand(t, a, "repo", "push"); got != "Local history unchanged ("+commitLabel(tip)+"). Published to 1 peer." {
 		t.Fatalf("retry should publish only to the remaining peer: %s", got)
 	}
-	if err := os.WriteFile(filepath.Join(a.root, "data.txt"), []byte("second revision"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	scheduledWrite(t, a, "data.txt", "second revision")
 	if got := retentionCommand(t, a, "repo", "commit"); !strings.HasSuffix(got, "Published to 2 peers.") {
 		t.Fatalf("new tip should publish to both peers: %s", got)
 	}

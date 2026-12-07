@@ -14,15 +14,9 @@ import (
 func TestReviewedCommitSkipsCleanGitFilesAndFindsLaterEdit(t *testing.T) {
 	root, node := setup(t)
 	ctx := t.Context()
-	save := func(name, value string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	save("same.txt", "stay")
-	save("edited.txt", "base")
-	save("staged.txt", "old")
+	writeText(t, root, "same.txt", "stay")
+	writeText(t, root, "edited.txt", "base")
+	writeText(t, root, "staged.txt", "old")
 	// Ensure the initial index write follows the files' timestamp tick.
 	time.Sleep(10 * time.Millisecond)
 	rules := DefaultRules()
@@ -30,32 +24,24 @@ func TestReviewedCommitSkipsCleanGitFilesAndFindsLaterEdit(t *testing.T) {
 		t.Helper()
 		var visited []string
 		err := StageReviewed(ctx, root, node, nil, nil, rules, func(i, total int, p string) { visited = append(visited, p) }, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		return visited
 	}
 	if got := stage(); len(got) != 3 {
 		t.Fatal(got)
 	}
-	if err := gitstore.Commit(root, "initial"); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Commit(root, "initial"))
 	got, err := Changes(ctx, root, rules)
 	if err != nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}
 
-	save("staged.txt", "user stage")
+	writeText(t, root, "staged.txt", "user stage")
 	time.Sleep(10 * time.Millisecond)
-	if err := gitstore.Stage(root, []string{"staged.txt"}); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Stage(root, []string{"staged.txt"}))
 	indexPath := filepath.Join(root, ".git", "index")
 	beforeIndex, err := os.Stat(indexPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	if got := stage(); len(got) != 0 {
 		t.Fatalf("clean Git files were visited: %v", got)
 	}
@@ -67,13 +53,9 @@ func TestReviewedCommitSkipsCleanGitFilesAndFindsLaterEdit(t *testing.T) {
 
 	edited := filepath.Join(root, "edited.txt")
 	old, err := os.Stat(edited)
-	if err != nil {
-		t.Fatal(err)
-	}
-	save("edited.txt", "edit")
-	if err = os.Chtimes(edited, old.ModTime(), old.ModTime()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
+	writeText(t, root, "edited.txt", "edit")
+	check(t, os.Chtimes(edited, old.ModTime(), old.ModTime()))
 	got, err = Changes(ctx, root, rules)
 	if err != nil || !slices.Contains(got, "modified\tedited.txt") || !slices.Contains(got, "modified\tstaged.txt") {
 		t.Fatal(got, err)
@@ -81,21 +63,13 @@ func TestReviewedCommitSkipsCleanGitFilesAndFindsLaterEdit(t *testing.T) {
 	if got := stage(); !slices.Equal(got, []string{"edited.txt"}) {
 		t.Fatalf("staging candidates: %v", got)
 	}
-	if err = gitstore.Commit(root, "later edit"); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Commit(root, "later edit"))
 	var pack bytes.Buffer
-	if err = gitstore.Export(root, &pack); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Export(root, &pack))
 	peer, _ := setup(t)
 	head, err := gitstore.Head(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = gitstore.Integrate(peer, "sender", head, &pack); err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
+	check(t, gitstore.Integrate(peer, "sender", head, &pack))
 	for p, want := range map[string]string{"same.txt": "stay", "edited.txt": "edit", "staged.txt": "user stage"} {
 		got, err := os.ReadFile(filepath.Join(peer, p))
 		if err != nil || string(got) != want {

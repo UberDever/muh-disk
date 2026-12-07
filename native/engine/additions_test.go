@@ -16,32 +16,22 @@ import (
 func scheduledWrite(t *testing.T, e *Engine, name, value string) {
 	t.Helper()
 	p := filepath.Join(e.root, name)
-	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(value), 0600); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.MkdirAll(filepath.Dir(p), 0700))
+	check(t, os.WriteFile(p, []byte(value), 0600))
 }
 func scheduledExport(t *testing.T, e *Engine) (string, *bytes.Buffer) {
 	t.Helper()
 	tip, err := gitstore.Head(e.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	var buf bytes.Buffer
-	if err := gitstore.Export(e.root, &buf); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Export(e.root, &buf))
 	return tip, &buf
 }
 func scheduledHeadCopy(t *testing.T, e *Engine) *Engine {
 	t.Helper()
 	dst := testRepo(t, "committed")
 	tip, buf := scheduledExport(t, e)
-	if err := gitstore.Integrate(dst.root, e.node.ID(), tip, buf); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Integrate(dst.root, e.node.ID(), tip, buf))
 	return dst
 }
 
@@ -55,33 +45,21 @@ func TestAdditionsScheduleKeepsStagesEditsDeletesAndTombstones(t *testing.T) {
 		scheduledWrite(t, e, p, v)
 	}
 	retentionCommand(t, e, "repo", "commit")
-	for _, p := range []string{"removed.txt"} {
-		if err := os.Remove(filepath.Join(e.root, p)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	check(t, os.Remove(filepath.Join(e.root, "removed.txt")))
 	retentionCommand(t, e, "repo", "commit", "--delete", "removed.txt")
 	scheduledWrite(t, e, "existing.txt", "reviewed")
 	scheduledWrite(t, e, "manual-stage.txt", "reviewed addition")
-	if err := gitstore.Stage(e.root, []string{"existing.txt", "manual-stage.txt"}); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Stage(e.root, []string{"existing.txt", "manual-stage.txt"}))
 	scheduledWrite(t, e, "existing.txt", "unstaged")
 	scheduledWrite(t, e, "manual-stage.txt", "newer unstaged addition")
 	scheduledWrite(t, e, "removed.txt", "restoration needs approval")
 	scheduledWrite(t, e, "ignored-temp", "ignored")
-	if err := gitstore.Untrack(e.root, []string{"staged-removal.txt"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(e.root, "missing.txt")); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Untrack(e.root, []string{"staged-removal.txt"}))
+	check(t, os.Remove(filepath.Join(e.root, "missing.txt")))
 	scheduledWrite(t, e, "before.jpg", "changed existing photo")
 	scheduledWrite(t, e, "new.txt", "new note")
 	scheduledWrite(t, e, "new.jpg", "new photo")
-	if err := e.commitAdditions(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, e.commitAdditions(t.Context()))
 	dst := scheduledHeadCopy(t, e)
 	for _, p := range []string{"existing.txt", "missing.txt", "staged-removal.txt"} {
 		original(t, dst, p, []byte("original"))
@@ -102,9 +80,7 @@ func TestAdditionsScheduleKeepsStagesEditsDeletesAndTombstones(t *testing.T) {
 	original(t, e, "removed.txt", []byte("restoration needs approval"))
 	original(t, e, "existing.txt", []byte("unstaged"))
 	original(t, e, "missing.txt", nil)
-	if err := gitstore.Commit(e.root, "user's staged changes"); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Commit(e.root, "user's staged changes"))
 	user := scheduledHeadCopy(t, e)
 	original(t, user, "existing.txt", []byte("reviewed"))
 	original(t, user, "manual-stage.txt", []byte("reviewed addition"))
@@ -117,9 +93,7 @@ func TestDeferredPeerPathWillNotBecomeAScheduledLocalAddition(t *testing.T) {
 		scheduledWrite(t, remote, p, "remote bytes")
 	}
 	// Commit offline, without publishing to the local repository.
-	if err := remote.commitAdditions(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, remote.commitAdditions(t.Context()))
 	for _, p := range []string{"same.txt", "photo.jpg", "local-only.txt"} {
 		scheduledWrite(t, local, p, "local bytes")
 	}
@@ -130,9 +104,7 @@ func TestDeferredPeerPathWillNotBecomeAScheduledLocalAddition(t *testing.T) {
 	original(t, local, "unrelated-peer.txt", []byte("remote bytes"))
 	original(t, local, "photo.jpg", []byte("local bytes"))
 	original(t, local, "same.txt", []byte("local bytes"))
-	if err := local.commitAdditions(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, local.commitAdditions(t.Context()))
 	copy := scheduledHeadCopy(t, local)
 	original(t, copy, "same.txt", nil)
 	original(t, copy, "local-only.txt", []byte("local bytes"))
@@ -140,15 +112,10 @@ func TestDeferredPeerPathWillNotBecomeAScheduledLocalAddition(t *testing.T) {
 	if err != nil || len(got) != 0 {
 		t.Fatalf("published local CID at disputed peer name: %+v %v", got, err)
 	}
-	reopened, err := Open(local.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := openTestRepo(t, local.root)
 	defer reopened.Close()
 	scheduledWrite(t, reopened, "after-restart.txt", "next cycle")
-	if err := reopened.commitAdditions(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, reopened.commitAdditions(t.Context()))
 	idx, err := gitstore.Tracked(local.root)
 	if err != nil || slices.Contains(idx, "same.txt") {
 		t.Fatalf("disputed path staged after restart: %v %v", idx, err)
@@ -163,51 +130,39 @@ func TestDeferredPeerPathWillNotBecomeAScheduledLocalAddition(t *testing.T) {
 
 func TestScheduledRoutingRoundTripKeepsExistingPayload(t *testing.T) {
 	source, receiver := testRepo(t, "source"), testRepo(t, "receiver")
-	run := func(e *Engine, args ...string) string {
-		t.Helper()
-		out, err := e.Do(t.Context(), args...)
-		if err != nil {
-			t.Fatalf("%v: %s (%v)", args, out, err)
-		}
-		return out
-	}
 	sync := func() {
 		t.Helper()
 		tip, pack := scheduledExport(t, source)
-		if err := receiver.integrateScheduled(t.Context(), source.node.ID(), tip, pack); err != nil {
-			t.Fatal(err)
-		}
+		check(t, receiver.integrateScheduled(t.Context(), source.node.ID(), tip, pack))
 	}
 	const p = "notes/note.md"
 	for _, e := range []*Engine{source, receiver} {
 		scheduledWrite(t, e, p, "unchanged")
 	}
 	originalFile, err := os.Stat(filepath.Join(receiver.root, p))
-	if err != nil {
-		t.Fatal(err)
-	}
-	run(source, "repo", "rules", "--mime", "*/*")
-	run(source, "repo", "commit")
+	check(t, err)
+	testCommand(t, t.Context(), source, "repo", "rules", "--mime", "*/*")
+	testCommand(t, t.Context(), source, "repo", "commit")
 	sync()
-	run(receiver, "repo", "commit")
-	if !strings.Contains(run(receiver, "blob", "list", "--tag", "all"), p) {
+	testCommand(t, t.Context(), receiver, "repo", "commit")
+	if !strings.Contains(testCommand(t, t.Context(), receiver, "blob", "list", "--tag", "all"), p) {
 		t.Fatal("receiver converted a blob during ordinary commit")
 	}
-	run(source, "mime", "defaults")
-	run(source, "repo", "commit")
+	testCommand(t, t.Context(), source, "mime", "defaults")
+	testCommand(t, t.Context(), source, "repo", "commit")
 	sync()
-	if strings.Contains(run(receiver, "blob", "list", "--tag", "all"), p) {
+	if strings.Contains(testCommand(t, t.Context(), receiver, "blob", "list", "--tag", "all"), p) {
 		t.Fatal("old pointer survived")
 	}
 	now, err := os.Stat(filepath.Join(receiver.root, p))
 	if err != nil || !os.SameFile(originalFile, now) {
 		t.Fatalf("rewrote inline Git copy: %v", err)
 	}
-	run(source, "repo", "rules", "--mime", "*/*")
-	run(source, "repo", "commit")
+	testCommand(t, t.Context(), source, "repo", "rules", "--mime", "*/*")
+	testCommand(t, t.Context(), source, "repo", "commit")
 	sync()
 	original(t, receiver, p, []byte("unchanged"))
-	if !strings.Contains(run(receiver, "blob", "list", "--tag", "all"), p) {
+	if !strings.Contains(testCommand(t, t.Context(), receiver, "blob", "list", "--tag", "all"), p) {
 		t.Fatal("missing pointer")
 	}
 	now, err = os.Stat(filepath.Join(receiver.root, p))
