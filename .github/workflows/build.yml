@@ -22,6 +22,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/v') && '0' || '1' }}
+      - name: Check release tag belongs to master
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: git merge-base --is-ancestor HEAD origin/master
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
@@ -41,41 +46,63 @@ jobs:
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018'
 
-      - name: Use retained Android signing key when configured
-        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
-        env:
-          SIGNING_KEY: ${{ secrets.MUH_DISK_DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          if [[ -n "$SIGNING_KEY" ]]; then
-            umask 077
-            printf '%s' "$SIGNING_KEY" | base64 --decode > "$RUNNER_TEMP/muh-disk.keystore"
-            echo "MUH_DISK_DEBUG_KEYSTORE=$RUNNER_TEMP/muh-disk.keystore" >> "$GITHUB_ENV"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo '::error::Configure MUH_DISK_DEBUG_KEYSTORE_BASE64 for update-compatible release APKs.'
-            exit 1
-          fi
-
       - name: Build and lint Android app
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          make termux
           cd android
-          ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
+          else
+            ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
+          fi
+      - name: Sign release APK and verify its certificate
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MUH_DISK_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.MUH_DISK_RELEASE_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ vars.MUH_DISK_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Set MUH_DISK_RELEASE_KEYSTORE_BASE64}"
+          : "${KEYSTORE_PASSWORD:?Set MUH_DISK_RELEASE_PASSWORD}"
+          : "${EXPECTED_CERT_SHA256:?Set MUH_DISK_RELEASE_CERT_SHA256}"
+          apk_dir=android/app/build/outputs/apk/release
+          version=$(jq -er '.elements[0].versionName' "$apk_dir/output-metadata.json")
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "::error::APK version $version does not match $GITHUB_REF_NAME"; exit 1; }
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/muh-disk.XXXXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          mkdir -p dist
+          "$signer" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias muh-disk \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --out dist/muh-disk.apk "$apk_dir/app-release-unsigned.apk"
+          cert=$("$signer" verify --print-certs dist/muh-disk.apk | sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p')
+          [[ "$cert" == "$EXPECTED_CERT_SHA256" ]] || { echo '::error::APK signing certificate differs from MUH_DISK_RELEASE_CERT_SHA256'; exit 1; }
       - name: Package downloads
         run: |
           mkdir -p dist
           cp build/muh-disk dist/muh-disk
           tar -C dist -czf dist/muh-disk-linux-amd64.tar.gz muh-disk
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/muh-disk.apk
+          for abi in arm64 x86_64; do
+            tar -C "build/termux-$abi" -czf "dist/muh-disk-termux-$abi.tar.gz" muh-disk
+          done
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk dist/muh-disk.apk
+          fi
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 dist/muh-disk.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs dist/muh-disk.apk
           cd dist
-          sha256sum muh-disk-linux-amd64.tar.gz muh-disk.apk > SHA256SUMS
+          sha256sum muh-disk-*.tar.gz muh-disk.apk > SHA256SUMS
       - id: bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: muh-disk-${{ github.run_number }}
           path: |
             dist/muh-disk-linux-amd64.tar.gz
+            dist/muh-disk-termux-*.tar.gz
             dist/muh-disk.apk
             dist/SHA256SUMS
           if-no-files-found: error
@@ -100,9 +127,15 @@ jobs:
           tar -xzf muh-disk-linux-amd64.tar.gz muh-disk
           ./muh-disk pointer ../docs/design.md
 
+  android-smoke:
+    needs: build
+    uses: ./.github/workflows/android-smoke.yml
+    with:
+      artifact: muh-disk-${{ github.run_number }}
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, android-smoke]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -122,5 +155,6 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "muh-disk $GITHUB_REF_NAME" --generate-notes \
-              muh-disk.apk muh-disk-linux-amd64.tar.gz SHA256SUMS
+              --notes "On Linux, extract the Linux CLI. On Android, install the APK and the Termux CLI for your CPU. See the [installation and first sync instructions](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#install-on-android)." \
+              muh-disk.apk muh-disk-*.tar.gz SHA256SUMS
           fi
