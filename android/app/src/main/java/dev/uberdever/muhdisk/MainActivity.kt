@@ -32,6 +32,9 @@ import mobile.PairSession
 import mobile.Mobile
 
 @Composable
+private fun rememberedRecords(raw: String, purpose: String) = remember(raw, purpose) { records(raw, purpose) }
+
+@Composable
 internal fun Field(label: String, value: String, change: (String) -> Unit) {
     OutlinedTextField(value, change, label = { Text(label) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
 }
@@ -273,7 +276,7 @@ class MainActivity : ComponentActivity() {
                             .resolve(Environment.DIRECTORY_DOCUMENTS).resolve("muh-disk").path
                         go(Screen.Create)
                     }, enabled = ready) { Text("New repository") }
-                    val repos = records(state["repos"] as? String ?: "", "repos")
+                    val repos = rememberedRecords(state["repos"] as? String ?: "", "repos")
                     if (repos.isEmpty() && state.containsKey("repos")) Text("No repositories on this device yet.")
                     repos.forEach { (_, path) ->
                         Action(path, ready) { repo = path; go(Screen.Overview) }
@@ -335,7 +338,7 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(repo, granted, state["peers:mutation"]) { if (granted) listPeers() }
                     Button(onClick = { go(Screen.Pair) }) { Text("Add peer") }
                     if (state["peers:repo"] == repo) {
-                        val peers = records(state["peers"] as? String ?: "", "peers")
+                        val peers = rememberedRecords(state["peers"] as? String ?: "", "peers")
                         if (peers.isEmpty()) Text("No peers for this repository yet.")
                         peers.forEach { (name, target) ->
                             Action(name) { editingPeer = name; editingTarget = target; go(Screen.EditPeer) }
@@ -390,7 +393,7 @@ class MainActivity : ComponentActivity() {
                         reviewId = request(listOf("repo", "changes", "--sync", "--porcelain"), "changes", true)
                     }
                     val reviewed = reviewMatches(reviewId, repo, state)
-                    val changes = if (reviewed) records(state["changes"] as String, "changes") else emptyList()
+                    val changes = if (reviewed) rememberedRecords(state["changes"] as String, "changes") else emptyList()
                     if (reviewed) Text(if (changes.isEmpty()) "No deletions or restorations need confirmation."
                         else "Select the deletions and restorations to include.")
                     changes.forEachIndexed { index, item ->

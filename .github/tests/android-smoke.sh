@@ -41,7 +41,7 @@ prefix=/data/data/com.termux/files/usr
 home=/data/data/com.termux/files/home
 # The bootstrap installs files under usr-staging and renames it to usr when ready.
 timeout 120 bash -c 'until adb shell run-as com.termux test -x "$1/bin/bash"; do sleep 2; done' _ "$prefix"
-adb shell -T "run-as com.termux sh -c 'cat > $prefix/bin/muh-disk && chmod 700 $prefix/bin/muh-disk'" < dist/muh-disk
+adb shell -T "run-as com.termux sh -c 'cat > $prefix/bin/muh-disk && chmod 700 $prefix/bin/muh-disk'" < dist/muh-disk-x86_64
 adb shell -T "run-as com.termux sh -c 'mkdir -p $home/.termux && echo allow-external-apps=true >> $home/.termux/termux.properties'"
 adb shell am force-stop com.termux
 adb shell am start -W -n com.termux/.app.TermuxActivity

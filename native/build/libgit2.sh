@@ -28,7 +28,7 @@ fi
 echo "$sha  $archive" | sha256sum --check --status
 src="$work/libgit2-$rev"
 if [[ ! -f "$src/CMakeLists.txt" ]]; then tar -C "$work" -xzf "$archive"; fi
-if [[ -f "$prefix/lib/libgit2.a" && -f "$prefix/lib/pkgconfig/libgit2.pc" && -f "$prefix/.build-inputs" && "$(cat "$prefix/.build-inputs")" == "$script_hash" ]]; then
+if [[ -f "$prefix/lib/libgit2.a" && -f "$prefix/lib/pkgconfig/libgit2.pc" && -f "$prefix/libgit2-notices.txt" && -f "$prefix/.build-inputs" && "$(cat "$prefix/.build-inputs")" == "$script_hash" ]]; then
   exit 0
 fi
 cmake -S "$src" -B "$work/obj" -DCMAKE_BUILD_TYPE=Release \
@@ -38,4 +38,5 @@ cmake -S "$src" -B "$work/obj" -DCMAKE_BUILD_TYPE=Release \
   -DUSE_BUNDLED_ZLIB=ON "${config[@]}"
 cmake --build "$work/obj" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 cmake --install "$work/obj"
+cat "$src/COPYING" "$src/deps/llhttp/LICENSE-MIT" "$src/deps/zlib/LICENSE" > "$prefix/libgit2-notices.txt"
 printf '%s\n' "$script_hash" > "$prefix/.build-inputs"
