@@ -94,18 +94,19 @@ type session struct {
 }
 
 type outcome struct {
-	locations         places
-	review            bool
-	missing, restored []string
-	session           *session
-	opened            bool
-	closed            bool
-	listener          bool
-	passive           bool
-	refreshed         bool
-	status            engine.Status
-	text              string
-	err               error
+	foundPeer, probeText string
+	locations            places
+	review               bool
+	changes              []string
+	session              *session
+	opened               bool
+	closed               bool
+	listener             bool
+	passive              bool
+	refreshed            bool
+	status               engine.Status
+	text                 string
+	err                  error
 }
 
 func (p *panel) deliver(r outcome) {
@@ -176,6 +177,7 @@ func (p *panel) run(label string, background bool, args ...string) {
 		}
 	}
 	root := p.state.Root
+	rules := p.state.Rules
 	ctx, cancel := context.WithCancel(s.ctx)
 	p.interrupt, p.busy, p.failed, p.message = cancel, label, false, ""
 	go func() {
@@ -188,8 +190,8 @@ func (p *panel) run(label string, background bool, args ...string) {
 		if len(args) == 0 {
 			err = s.repo.Tick(ctx)
 		} else if len(args) == 2 && args[0] == "repo" && args[1] == "review" {
-			missing, restored, reviewErr := catalog.Decisions(root)
-			p.deliver(outcome{session: s, review: true, missing: missing, restored: restored, err: reviewErr})
+			changes, reviewErr := catalog.Changes(ctx, root, rules)
+			p.deliver(outcome{session: s, review: true, changes: changes, err: reviewErr})
 			return
 		} else {
 			msg, err = s.repo.Do(ctx, args...)
@@ -233,6 +235,9 @@ func (p *panel) accept(r outcome) {
 		return
 	}
 	p.busy, p.interrupt = "", nil
+	if r.foundPeer != "" && p.current == r.session {
+		p.foundPeer, p.probeText = r.foundPeer, r.probeText
+	}
 	if r.closed {
 		p.current, p.state, p.page = nil, engine.Status{}, "home"
 		p.deleteArmed = false
@@ -244,6 +249,8 @@ func (p *panel) accept(r outcome) {
 		p.locations = r.locations
 		p.hold = false
 		p.peer.SetText("")
+		p.foundPeer, p.probeText = "", ""
+		p.localRefresh = time.Time{}
 		p.buttons = make(map[string]*widget.Clickable)
 		p.clearDecisions()
 		p.goTo("repo")
@@ -256,11 +263,19 @@ func (p *panel) accept(r outcome) {
 	if r.review {
 		p.clearDecisions()
 		p.reviewed = r.err == nil
-		for _, path := range r.missing {
-			p.choices = append(p.choices, &decision{path: path, flag: "--delete"})
-		}
-		for _, path := range r.restored {
-			p.choices = append(p.choices, &decision{path: path, flag: "--restore"})
+		for _, change := range r.changes {
+			group, path, ok := strings.Cut(change, "	")
+			if !ok {
+				continue
+			}
+			switch group {
+			case "missing":
+				p.choices = append(p.choices, &decision{path: path, flag: "--delete"})
+			case "restored":
+				p.choices = append(p.choices, &decision{path: path, flag: "--restore"})
+			default:
+				p.reviewLines = append(p.reviewLines, group+" · "+path)
+			}
 		}
 	}
 	if r.err != nil {

@@ -487,3 +487,28 @@ func FilesAtHead(root, dir string) (map[string][]byte, error) {
 	})
 	return files, err
 }
+
+// ResetToPeer moves a clean local branch to the last fetched peer commit. The
+// previous tip is retained at refs/muh-disk/recovery/<previous-commit-id>.
+func ResetToPeer(root, peer string) error { return history(root, peer, false) }
+
+// RebaseOntoPeer replays a clean branch's local-only, linear commits onto the
+// fetched peer tip. A conflicting replay leaves the worktree and branch intact.
+func RebaseOntoPeer(root, peer string) error { return history(root, peer, true) }
+
+func history(root, peer string, rebase bool) error {
+	if peer == "" {
+		return errors.New("select a fetched peer")
+	}
+	return edit(root, func(r *C.git_repository) error {
+		ref := C.CString(trackingRef(peer))
+		defer C.free(unsafe.Pointer(ref))
+		var mode C.int
+		op := "reset to fetched peer"
+		if rebase {
+			mode = 1
+			op = "rebase onto fetched peer"
+		}
+		return result(op, C.muh_history(r, ref, mode))
+	})
+}

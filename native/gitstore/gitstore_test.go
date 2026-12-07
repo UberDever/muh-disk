@@ -214,3 +214,87 @@ func TestResolveStagedOverlapOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestResetToFetchedPeer(t *testing.T) {
+	remote, local := repo(t), repo(t)
+	snapshot(t, remote, "tracked", "peer")
+	check(t, transfer(t, remote, local))
+	snapshot(t, local, "tracked", "local")
+	before, _ := Head(local)
+	write(t, local, "photo.png", "media")
+	write(t, local, "tracked", "unsaved")
+	if err := ResetToPeer(local, "peer"); err == nil {
+		t.Fatal("reset dirty worktree")
+	}
+	if read(t, local, "tracked") != "unsaved" {
+		t.Fatal("lost dirty file")
+	}
+	write(t, local, "tracked", "local")
+	check(t, ResetToPeer(local, "peer"))
+	if read(t, local, "tracked") != "peer" || read(t, local, "photo.png") != "media" {
+		t.Fatal("unexpected reset worktree")
+	}
+	recovery := read(t, local, ".git/refs/muh-disk/recovery/"+before)
+	if recovery != before+"\n" {
+		t.Fatal("old branch tip not retained")
+	}
+}
+
+func TestRebaseOnFetchedPeer(t *testing.T) {
+	remote, local := repo(t), repo(t)
+	snapshot(t, remote, "base", "base")
+	check(t, transfer(t, remote, local))
+	snapshot(t, local, "local", "one")
+	snapshot(t, local, "local", "two")
+	snapshot(t, remote, "network", "new")
+	// Fetch imports all objects even if an untracked collision blocks checkout.
+	write(t, local, "network", "unsaved")
+	if err := transfer(t, remote, local); err == nil {
+		t.Fatal("expected collision")
+	}
+	if err := RebaseOntoPeer(local, "peer"); err == nil {
+		t.Fatal("rebase overwrote untracked file")
+	}
+	if read(t, local, "network") != "unsaved" {
+		t.Fatal("lost untracked file")
+	}
+	check(t, os.Remove(filepath.Join(local, "network")))
+	before, _ := Head(local)
+	check(t, RebaseOntoPeer(local, "peer"))
+	after, _ := Head(local)
+	if after == before || read(t, local, "local") != "two" || read(t, local, "network") != "new" {
+		t.Fatal("incorrect rebased result")
+	}
+	if read(t, local, ".git/refs/muh-disk/recovery/"+before) != before+"\n" {
+		t.Fatal("missing recovery ref")
+	}
+	check(t, transfer(t, local, remote))
+	remoteHead, _ := Head(remote)
+	if remoteHead != after {
+		t.Fatal("rebased branch did not fast-forward upstream")
+	}
+}
+
+func TestRebaseConflictLeavesOriginalTree(t *testing.T) {
+	remote, local := repo(t), repo(t)
+	snapshot(t, remote, "shared", "base")
+	check(t, transfer(t, remote, local))
+	snapshot(t, local, "early", "local")
+	snapshot(t, local, "shared", "conflict")
+	snapshot(t, remote, "shared", "remote")
+	if err := transfer(t, remote, local); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected merge conflict; got %v", err)
+	}
+	before, _ := Head(local)
+	if err := RebaseOntoPeer(local, "peer"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected replay conflict; got %v", err)
+	}
+	after, _ := Head(local)
+	if after != before || read(t, local, "early") != "local" || read(t, local, "shared") != "conflict" {
+		t.Fatal("partial rebase escaped")
+	}
+	check(t, ResetToPeer(local, "peer")) // also checks that the index remained clean
+	if _, err := os.Stat(filepath.Join(local, "early")); !os.IsNotExist(err) {
+		t.Fatal("reset retained old tracked file")
+	}
+}

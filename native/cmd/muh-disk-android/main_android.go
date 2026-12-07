@@ -22,6 +22,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/engine"
 )
 
@@ -58,23 +59,27 @@ type decision struct {
 	selected   widget.Bool
 }
 type panel struct {
-	locations                                   places
-	choices                                     []*decision
-	reviewed                                    bool
-	window                                      *app.Window
-	theme                                       *material.Theme
-	buttons                                     map[string]*widget.Clickable
-	folder, device, port, peer, mime, threshold widget.Editor
-	scroll                                      widget.List
-	results                                     chan outcome
-	current                                     *session
-	state                                       engine.Status
-	page, message, busy                         string
-	failed, loaded, deleteArmed, hold           bool
-	view                                        uintptr
-	interrupt                                   context.CancelFunc
-	nextPoll                                    time.Time
-	rows                                        []layout.Widget
+	reviewLines                                  []string
+	foundPeer, probeText, historyPeer, resetPeer string
+	localAddresses                               []string
+	localRefresh                                 time.Time
+	locations                                    places
+	choices                                      []*decision
+	reviewed                                     bool
+	window                                       *app.Window
+	theme                                        *material.Theme
+	buttons                                      map[string]*widget.Clickable
+	folder, device, port, peer, mime, threshold  widget.Editor
+	scroll                                       widget.List
+	results                                      chan outcome
+	current                                      *session
+	state                                        engine.Status
+	page, message, busy                          string
+	failed, loaded, deleteArmed, hold            bool
+	view                                         uintptr
+	interrupt                                    context.CancelFunc
+	nextPoll                                     time.Time
+	rows                                         []layout.Widget
 }
 
 func (p *panel) display() {
@@ -127,6 +132,7 @@ func (p *panel) display() {
 
 func (p *panel) goTo(page string) {
 	p.page = page
+	p.resetPeer, p.historyPeer = "", ""
 	if page == "settings" {
 		p.mime.SetText(p.state.Rules.MIME)
 		p.threshold.SetText(strconv.FormatInt(p.state.Rules.MinBytes, 10))
@@ -345,19 +351,21 @@ func (p *panel) overview(g layout.Context) {
 func (p *panel) peers(g layout.Context) {
 	p.heading("This device")
 	p.note(p.state.Name + " · Copy an address to the other device, then pair its address here.")
+	p.note("Device ID · " + p.state.ID)
 	addrs := p.state.Invitations
 	if len(addrs) == 0 {
-		if addresses, err := lanAddresses(); err == nil {
-			for _, ip := range addresses {
-				addrs = append(addrs, net.JoinHostPort(ip, strconv.Itoa(p.state.Port))+"#"+p.state.ID)
-			}
+		if time.Now().After(p.localRefresh) {
+			p.localRefresh = time.Now().Add(12 * time.Second)
+			p.localAddresses, _ = lanAddresses()
+		}
+		for _, ip := range p.localAddresses {
+			addrs = append(addrs, net.JoinHostPort(ip, strconv.Itoa(p.state.Port))+"#"+p.state.ID)
 		}
 	}
 	if len(addrs) == 0 {
 		p.note("Connect to your local network to see this device’s pairing address.")
 	}
 	for _, invite := range addrs {
-		p.note(invite)
 		addr, _, _ := strings.Cut(invite, "#")
 		p.button(g, "copy-"+invite, "Copy "+addr, false, true, func() {
 			g.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(invite))})
@@ -365,10 +373,28 @@ func (p *panel) peers(g layout.Context) {
 		})
 	}
 	p.heading("Pair a peer")
-	p.field("Peer’s pairing address", "IP:port#device-ID", &p.peer)
-	p.button(g, "pair", "Pair peer", true, p.busy == "" && strings.TrimSpace(p.peer.Text()) != "", func() {
-		p.run("Pairing peer…", true, "peer", "pair", strings.TrimSpace(p.peer.Text()))
-	})
+	p.field("Peer’s IP or pairing address", "192.168.1.20", &p.peer)
+	input := strings.TrimSpace(p.peer.Text())
+	if p.probeText != input {
+		p.foundPeer = ""
+	}
+	if p.foundPeer != "" {
+		_, id, _ := strings.Cut(p.foundPeer, "#")
+		p.note("Compare this ID with the one shown on the other device: " + id)
+		p.button(g, "trust", "Trust this peer", true, p.busy == "", func() {
+			invite := p.foundPeer
+			p.foundPeer = ""
+			p.run("Pairing peer…", true, "peer", "pair", invite)
+		})
+	} else {
+		p.button(g, "pair", "Pair peer", true, p.busy == "" && input != "", func() {
+			if strings.Contains(input, "#") {
+				p.run("Pairing peer…", true, "peer", "pair", input)
+				return
+			}
+			p.findPeer(input)
+		})
+	}
 	p.heading("Paired peers")
 	if len(p.state.Peers) == 0 {
 		p.note("No peers paired with this repository yet.")
@@ -376,13 +402,57 @@ func (p *panel) peers(g layout.Context) {
 	for _, peer := range p.state.Peers {
 		p.label(peer.Address, 16, ink, font.Medium)
 		p.note(peer.ID)
+		p.button(g, "history-"+peer.ID, "History options", false, p.busy == "", func() {
+			if p.historyPeer == peer.ID {
+				p.historyPeer = ""
+			} else {
+				p.historyPeer = peer.ID
+			}
+			p.resetPeer = ""
+		})
+		if p.historyPeer == peer.ID {
+			p.note("Use this peer’s most recently fetched history.")
+			p.act(g, "rebase-"+peer.ID, "Rebase local commits onto peer", false, true, "repo", "rebase", peer.ID)
+			if p.resetPeer == peer.ID {
+				p.note("Reset this repository to the fetched history from " + peer.Address + "? This changes the checked-out files and branch. The current commit is saved under a recovery ref.")
+				p.button(g, "reset-confirm-"+peer.ID, "Confirm reset", false, p.busy == "", func() {
+					p.resetPeer = ""
+					p.run("Resetting to peer history…", true, "repo", "reset", peer.ID)
+				})
+				p.button(g, "reset-back-"+peer.ID, "Keep current history", false, true, func() { p.resetPeer = "" })
+			} else {
+				p.button(g, "reset-"+peer.ID, "Reset to peer history…", false, p.busy == "", func() { p.resetPeer = peer.ID })
+			}
+		}
 		p.act(g, "rm-"+peer.ID, "Remove "+peer.Address, false, false, "peer", "remove", peer.ID)
 	}
 }
-func (p *panel) clearDecisions() { p.choices = nil; p.reviewed = false }
+func (p *panel) findPeer(input string) {
+	address := input
+	if _, _, err := net.SplitHostPort(address); err != nil {
+		address = net.JoinHostPort(strings.Trim(input, "[]"), strconv.Itoa(engine.DefaultPort))
+	}
+	s := p.current
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	p.busy, p.interrupt, p.message, p.failed = "Checking peer identity…", cancel, "", false
+	go func() {
+		defer cancel()
+		id, err := content.Probe(ctx, address)
+		r := outcome{session: s, err: err}
+		if err == nil {
+			r.foundPeer, r.probeText = address+"#"+id, input
+		}
+		p.deliver(r)
+	}()
+}
+
+func (p *panel) clearDecisions() { p.choices = nil; p.reviewLines = nil; p.reviewed = false }
 func (p *panel) review(g layout.Context) {
-	if p.reviewed && len(p.choices) == 0 {
-		p.note("No missing or restored files to confirm.")
+	for _, line := range p.reviewLines {
+		p.note(line)
+	}
+	if p.reviewed && len(p.choices) == 0 && len(p.reviewLines) == 0 {
+		p.note("No local file changes.")
 	}
 	if len(p.choices) > 0 {
 		p.note("Select any missing files to mark deleted and any restored files to add back.")

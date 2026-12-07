@@ -26,6 +26,8 @@ var commands = []usage{
 	{"repo fetch", "", "Fetch and integrate metadata from paired peers. File downloads are started separately with blob pull."},
 	{"repo push", "", "Publish committed metadata, including delivery receipts, to paired peers. Offline work can be retried by the daemon."},
 	{"repo sync", "", "Fetch, integrate and publish metadata for this worktree."},
+	{"repo reset", "ID", "Set the clean worktree, Git index and local branch to this peer’s already-fetched tip. The previous tip is saved under refs/muh-disk/recovery/. See peer list for IDs."},
+	{"repo rebase", "ID", "Replay your local linear commits onto this peer’s already-fetched tip. Start with a clean index and worktree. A conflicting replay leaves the original checkout in place."},
 	{"repo resolve", "ID local|peer", "Resolve the indicated integration conflict by choosing the local or peer version. See repo status for conflicts."},
 	{"whoami", "", "Show this repo's device identity and LAN pairing addresses. Give one reachable address to a peer."},
 	{"peer pair", "IP | HOST:PORT#ID", "Enter an IP and compare the fingerprint shown on both devices, or paste a full address from the other device’s whoami. Pair both devices and keep the peer's daemon or Android app available."},

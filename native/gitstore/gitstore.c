@@ -165,6 +165,17 @@ invalid:
     return -1;
 }
 
+static int validate_commit(git_repository *repo, git_commit *commit) {
+    git_odb *db = NULL;
+    git_tree *tree = NULL;
+    int ret = git_commit_tree(&tree, commit);
+    if (ret == 0 && (ret = git_repository_odb(&db, repo)) == 0)
+        ret = git_tree_walk(tree, GIT_TREEWALK_PRE, validate_entry, db);
+    git_odb_free(db);
+    git_tree_free(tree);
+    return ret;
+}
+
 static int select_conflicts(git_index *index, int choice) {
     while (git_index_has_conflicts(index)) {
         git_index_conflict_iterator *iter = NULL;
@@ -310,7 +321,8 @@ static int checkout_commit(git_repository *repo, git_commit *local, git_commit *
         next = resolved;
         opts.baseline_index = baseline;
     }
-    if ((ret = git_transaction_set_target(txn, branch, git_commit_id(next), NULL, "muh-disk integrate")) < 0 ||
+    if ((ret = validate_commit(repo, next)) < 0 ||
+            (ret = git_transaction_set_target(txn, branch, git_commit_id(next), NULL, "muh-disk integrate")) < 0 ||
             (ret = git_checkout_tree(repo, (git_object *)next, &opts)) < 0) goto done;
     ret = git_transaction_commit(txn);
 done:
@@ -324,15 +336,11 @@ done:
 
 int muh_integrate(git_repository *repo, const char *tracking, const char *hex, int choice) {
     git_reference *ref = NULL;
-    git_odb *db = NULL;
     git_commit *remote = NULL, *local = NULL, *merged = NULL;
-    git_tree *tree = NULL;
     git_oid id;
     int ret = hex ? git_oid_fromstr(&id, hex) : git_reference_name_to_id(&id, repo, tracking);
     if (ret < 0 || (ret = git_commit_lookup(&remote, repo, &id)) < 0 ||
-            (ret = git_commit_tree(&tree, remote)) < 0 ||
-            (ret = git_repository_odb(&db, repo)) < 0 ||
-            (ret = git_tree_walk(tree, GIT_TREEWALK_PRE, validate_entry, db)) < 0) goto done;
+            (ret = validate_commit(repo, remote)) < 0) goto done;
     if (hex && (ret = git_reference_create(&ref, repo, tracking, &id, 1, "muh-disk fetch")) < 0)
         goto done;
     if ((ret = head_commit(&local, repo)) < 0) goto done;
@@ -347,11 +355,130 @@ int muh_integrate(git_repository *repo, const char *tracking, const char *hex, i
     }
     ret = checkout_commit(repo, local, merged ? merged : remote, remote, choice);
 done:
-    git_odb_free(db);
-    git_tree_free(tree);
     git_commit_free(merged);
     git_commit_free(local);
     git_commit_free(remote);
     git_reference_free(ref);
+    return ret;
+}
+
+/* Untracked media are ordinary in this application. A safe checkout below
+   still rejects a target that collides with any untracked or ignored file. */
+static int clean_tracked(git_repository *repo) {
+    git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+    git_status_list *status = NULL;
+    opts.flags = 0;
+    int ret = git_status_list_new(&status, repo, &opts);
+    if (ret == 0 && git_status_list_entrycount(status) != 0) {
+        git_error_set(GIT_ERROR_CHECKOUT, "commit or restore staged and tracked worktree changes first");
+        ret = GIT_ECONFLICT;
+    }
+    git_status_list_free(status);
+    return ret;
+}
+
+/* The prototype implements ordinary linear rebases. Preserve merges rather
+   than silently flattening local merge topology or its conflict resolutions. */
+static int linear_commits(git_repository *repo, const git_oid *local, const git_oid *peer) {
+    git_revwalk *walk = NULL;
+    git_oid next;
+    int ret = git_revwalk_new(&walk, repo);
+    if (ret < 0 || (ret = git_revwalk_hide(walk, peer)) < 0 ||
+            (ret = git_revwalk_push(walk, local)) < 0) goto done;
+    while ((ret = git_revwalk_next(&next, walk)) == 0) {
+        git_commit *commit = NULL;
+        if ((ret = git_commit_lookup(&commit, repo, &next)) < 0) goto done;
+        size_t parents = git_commit_parentcount(commit);
+        git_commit_free(commit);
+        if (parents > 1) {
+            git_error_set(GIT_ERROR_REBASE, "local history includes a merge; use ordinary sync to preserve it");
+            ret = -1;
+            goto done;
+        }
+    }
+    if (ret == GIT_ITEROVER) ret = 0;
+done:
+    git_revwalk_free(walk);
+    return ret;
+}
+
+static int replay(git_commit **out, git_repository *repo, git_commit *local, git_commit *peer) {
+    git_annotated_commit *branch = NULL, *upstream = NULL;
+    git_rebase_options opts = GIT_REBASE_OPTIONS_INIT;
+    opts.inmemory = 1;
+    git_rebase *rebase = NULL;
+    git_rebase_operation *op;
+    git_signature *sig = NULL;
+    git_oid id = *git_commit_id(peer);
+    int ret = linear_commits(repo, git_commit_id(local), &id);
+    if (ret < 0 || (ret = git_annotated_commit_lookup(&branch, repo, git_commit_id(local))) < 0 ||
+            (ret = git_annotated_commit_lookup(&upstream, repo, &id)) < 0 ||
+            (ret = git_rebase_init(&rebase, repo, branch, upstream, NULL, &opts)) < 0 ||
+            (ret = git_signature_now(&sig, "muh-disk", "sync@muh-disk.local")) < 0) goto done;
+    while ((ret = git_rebase_next(&op, rebase)) == 0) {
+        git_oid picked;
+        ret = git_rebase_commit(&picked, rebase, NULL, sig, NULL, NULL);
+        if (ret == GIT_EAPPLIED) continue;
+        if (ret == GIT_EUNMERGED) {
+            char hex[GIT_OID_SHA1_HEXSIZE + 1];
+            git_oid_tostr(hex, sizeof(hex), &op->id);
+            git_error_set(GIT_ERROR_REBASE, "could not replay %s due to a conflict; original branch preserved", hex);
+            ret = GIT_ECONFLICT;
+        }
+        if (ret < 0) goto done;
+        id = picked;
+    }
+    if (ret == GIT_ITEROVER && (ret = git_rebase_finish(rebase, sig)) == 0)
+        ret = git_commit_lookup(out, repo, &id);
+done:
+    git_signature_free(sig);
+    git_rebase_free(rebase);
+    git_annotated_commit_free(upstream);
+    git_annotated_commit_free(branch);
+    return ret;
+}
+
+static int backup_tip(git_repository *repo, const git_oid *id) {
+    char hex[GIT_OID_SHA1_HEXSIZE + 1];
+    char refname[96];
+    git_reference *ref = NULL;
+    git_oid_tostr(hex, sizeof(hex), id);
+    snprintf(refname, sizeof(refname), "refs/muh-disk/recovery/%s", hex);
+    int ret = git_reference_create(&ref, repo, refname, id, 0, "muh-disk history recovery");
+    if (ret == GIT_EEXISTS) {
+        git_oid previous;
+        ret = git_reference_name_to_id(&previous, repo, refname);
+        if (ret == 0 && !git_oid_equal(&previous, id)) {
+            git_error_set(GIT_ERROR_REFERENCE, "recovery ref %s has an unexpected target", refname);
+            ret = -1;
+        }
+    }
+    git_reference_free(ref);
+    return ret;
+}
+
+int muh_history(git_repository *repo, const char *tracking, int rebase) {
+    git_commit *local = NULL, *peer = NULL, *rebased = NULL;
+    git_oid id;
+    int ret = git_reference_name_to_id(&id, repo, tracking);
+    if (ret < 0 || (ret = git_commit_lookup(&peer, repo, &id)) < 0 ||
+            (ret = validate_commit(repo, peer)) < 0 ||
+            (ret = head_commit(&local, repo)) < 0 || (ret = clean_tracked(repo)) < 0) goto done;
+    if (local) {
+        if (git_oid_equal(git_commit_id(local), &id)) goto done;
+        if (rebase) {
+            ret = git_graph_descendant_of(repo, git_commit_id(local), &id);
+            if (ret != 0) { if (ret > 0) ret = 0; goto done; }
+            ret = git_graph_descendant_of(repo, &id, git_commit_id(local));
+            if (ret < 0 || (ret == 0 && (ret = replay(&rebased, repo, local, peer)) < 0))
+                goto done;
+        }
+        if ((ret = backup_tip(repo, git_commit_id(local))) < 0) goto done;
+    }
+    ret = checkout_commit(repo, local, rebased ? rebased : peer, peer, 0);
+done:
+    git_commit_free(rebased);
+    git_commit_free(local);
+    git_commit_free(peer);
     return ret;
 }

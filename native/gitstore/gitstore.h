@@ -16,4 +16,5 @@ int muh_append(git_odb_writepack *pack, const void *buf, size_t n, git_indexer_p
 int muh_finish(git_odb_writepack *pack, git_indexer_progress *stats);
 void muh_free_pack(git_odb_writepack *pack);
 int muh_integrate(git_repository *repo, const char *tracking, const char *hex, int choice);
+int muh_history(git_repository *repo, const char *tracking, int rebase);
 #endif

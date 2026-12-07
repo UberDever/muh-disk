@@ -128,6 +128,32 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 			break
 		}
 		return e.schedule(ctx, action != "repo push", false, action != "repo fetch")
+	case "repo reset", "repo rebase":
+		if len(params) != 1 {
+			break
+		}
+		id := params[0]
+		s := e.view()
+		if !slices.ContainsFunc(s.Peers, func(p content.Peer) bool { return p.ID == id }) {
+			return "", errors.New("unknown peer ID")
+		}
+		if s.Conflict != "" && s.Conflict != id {
+			return "", errors.New("resolve the conflict with the other peer first")
+		}
+		if s.Commit || ((s.Fetch || s.Push) && s.Conflict == "") {
+			return "", errors.New("finish the pending metadata tasks before changing history")
+		}
+		var err error
+		if action == "repo reset" {
+			err = gitstore.ResetToPeer(e.root, id)
+		} else {
+			err = gitstore.RebaseOntoPeer(e.root, id)
+		}
+		if err != nil {
+			return "", err
+		}
+		err = e.update(func(s *record) { s.Conflict = ""; s.Fetch = false; s.LastError = "" })
+		return "Updated local history. Use repo push to publish.", err
 	case "repo resolve":
 		if len(params) != 2 {
 			break
