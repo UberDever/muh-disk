@@ -17,9 +17,7 @@ func TestPairEndpoint(t *testing.T) {
 		{"lee@2001:db8::1", 2222, "ssh://lee@[2001:db8::1]:2222"},
 	} {
 		u, err := pairHost(tc.address, tc.port)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		u.Path = "/home/me/folder #1"
 		host, path, err := Endpoint(u.String())
 		if err != nil || host != tc.host || path != u.Path {

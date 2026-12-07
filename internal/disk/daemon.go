@@ -122,7 +122,10 @@ func Daemon(ctx context.Context, w io.Writer, interval time.Duration) error {
 			}
 			r, e := Open(path)
 			if e == nil {
-				e = r.Work()
+				e = r.work(ctx)
+			}
+			if ctx.Err() != nil {
+				return nil
 			}
 			if e != nil {
 				fmt.Fprintln(os.Stderr, path, e)

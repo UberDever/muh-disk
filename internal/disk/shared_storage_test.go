@@ -50,9 +50,7 @@ func TestTrustExactWorktree(t *testing.T) {
 func TestSharedStorageLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "metadata.lock")
 	release, err := sharedStorageLock(path, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	if other, err := sharedStorageLock(path, false); !errors.Is(err, syscall.EWOULDBLOCK) {
 		if other != nil {
 			other()
@@ -83,9 +81,7 @@ func TestSharedStorageLock(t *testing.T) {
 	release()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("lock was not released")
 	}

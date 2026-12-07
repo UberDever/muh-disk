@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,9 +66,10 @@ func (r *Repo) queue(ps []Payload, verify bool) error {
 		return e
 	}
 	defer done()
+	peers := r.PeerNames()
 	for _, p := range ps {
 		state, problem := "unchecked", ""
-		for _, peer := range r.PeerNames() {
+		for _, peer := range peers {
 			target := r.Peers[peer]
 			id := deliveryID(peer, target, p.Path, p.Hash)
 			marker := filepath.Join(r.State, "desired", deliveryID(peer, target, p.Path))
@@ -82,9 +82,10 @@ func (r *Repo) queue(ps []Payload, verify bool) error {
 			case err == nil:
 				if j.state == "complete" && (verify || string(last) != p.Hash) {
 					j.state = "pending"
-					j.offset = 0
 					j.problem = ""
-					j.attempt = token()
+					if string(last) != p.Hash {
+						j.attempt, j.offset = token(), 0
+					}
 					if err = r.saveJob(j); err != nil {
 						return err
 					}
@@ -119,7 +120,7 @@ func (r *Repo) queue(ps []Payload, verify bool) error {
 // A committed or previously verified local source remains the initiator's
 // responsibility when it disappears. A remote-only pointer has no local job.
 func (r *Repo) initialDeliveryState(p Payload) (state, problem string, err error) {
-	source, sourceErr := r.source(p)
+	source, sourceErr := r.source(context.Background(), p)
 	if sourceErr == nil {
 		source.Close()
 		return "pending", "", nil
@@ -219,13 +220,18 @@ func (r *Repo) Control(action, id string) error {
 	j.problem = ""
 	return r.saveJob(j)
 }
-func (r *Repo) Work() error {
+func (r *Repo) Work() error { return r.work(context.Background()) }
+
+func (r *Repo) work(ctx context.Context) error {
 	ids, e := r.jobIDs()
 	if e != nil {
 		return e
 	}
 	var failures []error
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		done, e := lock(filepath.Join(r.State, "workers"), id, false)
 		if errors.Is(e, syscall.EWOULDBLOCK) {
 			continue
@@ -233,7 +239,7 @@ func (r *Repo) Work() error {
 		if e != nil {
 			return e
 		}
-		e = r.runJob(id)
+		e = r.runJob(ctx, id)
 		done()
 		if e != nil {
 			failures = append(failures, e)
@@ -241,7 +247,7 @@ func (r *Repo) Work() error {
 	}
 	return errors.Join(failures...)
 }
-func (r *Repo) source(p Payload) (*os.File, error) {
+func (r *Repo) source(ctx context.Context, p Payload) (*os.File, error) {
 	f, e := regular(filepath.Join(r.State, "stage"), p.Hash)
 	if errors.Is(e, os.ErrNotExist) {
 		f, e = regular(r.Root, p.Path)
@@ -249,7 +255,7 @@ func (r *Repo) source(p Payload) (*os.File, error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = verifyTransfer(f, p); e != nil {
+	if e = verifyTransfer(ctx, f, p); e != nil {
 		f.Close()
 		return nil, e
 	}
@@ -258,21 +264,20 @@ func (r *Repo) source(p Payload) (*os.File, error) {
 
 var errSourceMismatch = errors.New("failed size or SHA-256 verification")
 
-func verifyTransfer(f *os.File, p Payload) error {
-	h := sha256.New()
-	n, e := io.Copy(h, f)
+func verifyTransfer(ctx context.Context, f *os.File, p Payload) error {
+	digest, n, e := fileDigest(ctx, f)
 	if e != nil {
 		return e
 	}
-	if n != p.Size || hex.EncodeToString(h.Sum(nil)) != p.Hash {
+	if n != p.Size || digest != p.Hash {
 		return fmt.Errorf("%q %w", p.Path, errSourceMismatch)
 	}
 	return nil
 }
 
 // A worker owns one job. Controls can change its state while a chunk is in flight.
-func (r *Repo) progress(j delivery) (bool, error) {
-	done, e := lock(r.State, "jobs.lock", true)
+func (r *Repo) progress(ctx context.Context, expectedAttempt string, j delivery) (bool, error) {
+	done, e := transferLock(ctx, r.State, "jobs.lock")
 	if e != nil {
 		return false, e
 	}
@@ -281,12 +286,20 @@ func (r *Repo) progress(j delivery) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	if current.attempt != j.attempt || !runnable(current.state) {
+	if current.attempt != expectedAttempt || !runnable(current.state) {
 		return false, nil
 	}
 	return true, r.saveJob(j)
 }
-func (r *Repo) runJob(id string) error {
+
+// A legacy receiver can discover a corrupt completed partial during its probe.
+// These errors are part of the deployed receive command's SSH response.
+func invalidPartial(err error) bool {
+	return err != nil && (strings.HasSuffix(err.Error(), "retry with a fresh attempt") ||
+		strings.HasSuffix(err.Error(), "partial exceeds expected size; retry transfer"))
+}
+
+func (r *Repo) runJob(ctx context.Context, id string) error {
 	j, e := r.readJob(id)
 	if e != nil || !runnable(j.state) {
 		return e
@@ -298,11 +311,23 @@ func (r *Repo) runJob(id string) error {
 		}
 	}()
 	op := "probe"
+	rechecking := j.offset == j.Size
 	var data []byte
 	for {
-		off, complete, e := exchange(j, op, data)
+		off, complete, e := exchange(ctx, j, op, data)
 		if e == nil && (off < 0 || off > j.Size || complete && off != j.Size || !complete && op == "chunk" && off != j.offset+int64(len(data))) {
 			e = errors.New("peer reported invalid progress")
+		}
+		// A completed attempt has no resumable prefix. Older receivers can
+		// leave a corrupt partial if they completed from a matching worktree.
+		if op == "probe" && rechecking && !complete && ((e == nil && off > 0) || invalidPartial(e)) {
+			rechecking = false
+			previous := j.attempt
+			j.attempt, j.offset = token(), 0
+			if active, err := r.progress(ctx, previous, j); !active || err != nil {
+				return err
+			}
+			continue
 		}
 		if e == nil {
 			j.offset = off
@@ -315,7 +340,7 @@ func (r *Repo) runJob(id string) error {
 			j.state = "waiting"
 			j.problem = e.Error()
 		}
-		active, saveErr := r.progress(j)
+		active, saveErr := r.progress(ctx, j.attempt, j)
 		if saveErr != nil {
 			return saveErr
 		}
@@ -323,7 +348,7 @@ func (r *Repo) runJob(id string) error {
 			return nil
 		}
 		if source == nil {
-			source, e = r.source(j.Payload)
+			source, e = r.source(ctx, j.Payload)
 		}
 		if e == nil {
 			n := min(int64(transferChunk), j.Size-j.offset)
@@ -333,13 +358,38 @@ func (r *Repo) runJob(id string) error {
 		if e != nil {
 			j.state = "waiting"
 			j.problem = e.Error()
-			_, e = r.progress(j)
+			_, e = r.progress(ctx, j.attempt, j)
 			return e
 		}
 		op = "chunk"
 	}
 }
-func exchange(j delivery, op string, data []byte) (int64, bool, error) {
+
+// A local peer can be busy committing while this daemon is stopping.
+func transferLock(ctx context.Context, dir, name string) (func(), error) {
+	if ctx.Done() == nil {
+		return lock(dir, name, true)
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		release, err := lock(dir, name, false)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return release, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func exchange(ctx context.Context, j delivery, op string, data []byte) (int64, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
 	host, path, e := Endpoint(j.target)
 	if e != nil {
 		return 0, false, e
@@ -347,9 +397,9 @@ func exchange(j delivery, op string, data []byte) (int64, bool, error) {
 	arg := base64.RawURLEncoding.EncodeToString(encode(path, j.Path, j.Hash, number(j.Size), j.attempt, op, number(j.offset)))
 	var out bytes.Buffer
 	if host == "" {
-		e = Receive(arg, bytes.NewReader(data), &out)
+		e = receive(ctx, arg, bytes.NewReader(data), &out)
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "--", host, remoteCLI, "receive", arg)
 		var stderr bytes.Buffer

@@ -11,14 +11,25 @@ import (
 	"github.com/UberDever/muh-disk/internal/disk"
 )
 
-func TestSetupHelp(t *testing.T) {
-	for _, args := range [][]string{{"setup", "--help"}, {"help", "setup"}} {
+func commands(t *testing.T, prefix ...string) func(bool, ...string) string {
+	return func(ok bool, args ...string) string {
+		t.Helper()
 		var out bytes.Buffer
-		if err := run(args, &out); err != nil {
-			t.Fatal(err)
+		command := append(prefix, args...)
+		err := run(command, &out)
+		if (err == nil) != ok {
+			t.Fatalf("%v: %v", command, err)
 		}
+		return out.String()
+	}
+}
+
+func TestSetupHelp(t *testing.T) {
+	call := commands(t)
+	for _, args := range [][]string{{"setup", "--help"}, {"help", "setup"}} {
+		help := call(true, args...)
 		for _, want := range []string{"[options] DIRECTORY", "setup .", "--stage=false", "outside DIRECTORY", "muh-disk peer"} {
-			if !strings.Contains(out.String(), want) {
+			if !strings.Contains(help, want) {
 				t.Errorf("%v help missing %q", args, want)
 			}
 		}
@@ -34,24 +45,17 @@ func TestSetupStageAndDirectory(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(chdir, "config"))
 	t.Setenv("HOME", chdir)
 
-	var out bytes.Buffer
-	if err := run([]string{"setup", "-git-dir", "metadata", "-stage", "false"}, &out); err == nil {
-		t.Fatal("setup accepted a missing worktree directory")
-	}
+	call := commands(t, "setup")
+	call(false, "-git-dir", "metadata", "-stage", "false")
 	for _, path := range []string{"false", "metadata"} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("setup should leave %s absent, got %v", path, err)
 		}
 	}
 
-	if err := run([]string{"setup", "-git-dir", "metadata", "-stage", "false", "disk"}, &out); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"setup", "--device", "false", "disk"}, {"setup", "--stage=false", "disk"}} {
-		if err := run(args, &out); err != nil {
-			t.Fatal(err)
-		}
-	}
+	call(true, "-git-dir", "metadata", "-stage", "false", "disk")
+	call(true, "--device", "false", "disk")
+	call(true, "--stage=false", "disk")
 	repo, err := disk.Open("disk")
 	if err != nil {
 		t.Fatal(err)
@@ -60,9 +64,7 @@ func TestSetupStageAndDirectory(t *testing.T) {
 		t.Fatalf("unexpected setup result: %+v", repo)
 	}
 
-	if err := run([]string{"setup", "--stage", "--", "false"}, &out); err != nil {
-		t.Fatal(err)
-	}
+	call(true, "--stage", "--", "false")
 	repo, err = disk.Open("false")
 	if err != nil || !repo.Stage {
 		t.Fatalf("setup with an explicit false directory: repo=%+v err=%v", repo, err)
@@ -73,15 +75,7 @@ func TestRepoCRUD(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
 	path := filepath.Join(base, "data")
-	call := func(ok bool, args ...string) string {
-		t.Helper()
-		var out bytes.Buffer
-		err := run(append([]string{"repo"}, args...), &out)
-		if (err == nil) != ok {
-			t.Fatalf("%v: %v", args, err)
-		}
-		return out.String()
-	}
+	call := commands(t, "repo")
 	call(false, "update", path)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("update created a worktree")
@@ -121,15 +115,7 @@ func TestResourceCommands(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
 	root := filepath.Join(base, "disk")
 	target := filepath.Join(base, "peer folder")
-	call := func(ok bool, args ...string) string {
-		t.Helper()
-		var out bytes.Buffer
-		err := run(append([]string{"--repo", root}, args...), &out)
-		if (err == nil) != ok {
-			t.Fatalf("%v: %v", args, err)
-		}
-		return out.String()
-	}
+	call := commands(t, "--repo", root)
 	for _, resource := range []string{"repo", "peer", "device", "worker", "job"} {
 		if call(true, resource, "--help") != call(true, "help", resource) {
 			t.Fatal(resource)

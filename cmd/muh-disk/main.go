@@ -138,16 +138,46 @@ func listLine(w io.Writer, kind, path string, machine bool) {
 		fmt.Fprintf(w, "%s  %q\n", kind, path)
 	}
 }
-func run(args []string, w io.Writer) error {
+
+type commandOutput struct{ io.Writer }
+
+func (w commandOutput) text(text string, err error) error {
+	if err == nil {
+		fmt.Fprint(w, text)
+	}
+	return err
+}
+
+func (w commandOutput) line(text string, err error) error {
+	if err == nil {
+		fmt.Fprintln(w, text)
+	}
+	return err
+}
+
+// Commit and sync can produce a useful summary before a later step fails.
+func (w commandOutput) summary(text string, err error) error {
+	if text != "" {
+		fmt.Fprintln(w, text)
+	}
+	return err
+}
+
+func helpResult(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
+}
+
+func run(args []string, dest io.Writer) error {
+	w := commandOutput{dest}
 	global := flag.NewFlagSet("muh-disk", flag.ContinueOnError)
 	global.SetOutput(w)
 	global.Usage = func() { fmt.Fprint(w, usage) }
 	dir := global.String("repo", ".", "worktree")
 	if e := global.Parse(args); e != nil {
-		if errors.Is(e, flag.ErrHelp) {
-			return nil
-		}
-		return e
+		return helpResult(e)
 	}
 	args = global.Args()
 	if len(args) > 1 && args[0] == "help" {
@@ -187,6 +217,15 @@ func run(args []string, w io.Writer) error {
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(w)
+	parse := func(count int, usage string) error {
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if fs.NArg() != count {
+			return errors.New(usage)
+		}
+		return nil
+	}
 	switch name {
 	case "setup", "repo create", "repo update":
 		opt := disk.Defaults()
@@ -203,14 +242,9 @@ func run(args []string, w io.Writer) error {
 			}
 			fs.PrintDefaults()
 		}
-		if e := fs.Parse(setupArgs(fs, args)); e != nil {
-			if errors.Is(e, flag.ErrHelp) {
-				return nil
-			}
-			return e
-		}
-		if fs.NArg() != 1 {
-			return fmt.Errorf("%s requires one worktree DIRECTORY; run muh-disk %s --help", name, name)
+		args = setupArgs(fs, args)
+		if e := parse(1, fmt.Sprintf("%s requires one worktree DIRECTORY; run muh-disk %s --help", name, name)); e != nil {
+			return helpResult(e)
 		}
 		r, e := disk.ConfigureRepo(fs.Arg(0), strings.TrimPrefix(name, "repo "), func(opt *disk.Options) {
 			fs.Visit(func(f *flag.Flag) {
@@ -239,37 +273,22 @@ func run(args []string, w io.Writer) error {
 	case "peer pair":
 		port := fs.Int("port", 0, "SSH port (default: SSH configuration)")
 		alias := fs.String("name", "", "local peer name (default: hostname or IP)")
-		if err := fs.Parse(args); err != nil {
+		if err := parse(1, "usage: muh-disk peer pair [--port PORT] [--name NAME] [user@]HOST"); err != nil {
 			return err
-		}
-		if fs.NArg() != 1 {
-			return errors.New("usage: muh-disk peer pair [--port PORT] [--name NAME] [user@]HOST")
 		}
 		return disk.Pair(*dir, global.NFlag() != 0, fs.Arg(0), *port, *alias, w)
 	case "whoami":
 		fs.Usage = func() {
 			fmt.Fprintln(w, "Usage: muh-disk [--repo DIRECTORY] whoami\nShow local IP addresses and the SSH peer command to run on another device.\nOutside a worktree, list all enrolled folders. Use an IP reachable from the other device.")
 		}
-		if err := fs.Parse(args); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				return nil
-			}
-			return err
-		}
-		if fs.NArg() != 0 {
-			return errors.New("usage: muh-disk [--repo DIRECTORY] whoami")
+		if err := parse(0, "usage: muh-disk [--repo DIRECTORY] whoami"); err != nil {
+			return helpResult(err)
 		}
 		return disk.Whoami(w, *dir, global.NFlag() != 0)
 	case "repo show", "repo delete":
 		fs.Usage = func() { fmt.Fprint(w, repoUsage) }
-		if err := fs.Parse(args); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				return nil
-			}
-			return err
-		}
-		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: muh-disk %s DIRECTORY", name)
+		if err := parse(1, fmt.Sprintf("usage: muh-disk %s DIRECTORY", name)); err != nil {
+			return helpResult(err)
 		}
 		r, err := disk.ConfigureRepo(fs.Arg(0), strings.TrimPrefix(name, "repo "), nil)
 		if err != nil {
@@ -279,22 +298,12 @@ func run(args []string, w io.Writer) error {
 			fmt.Fprintln(w, "Forgot", fs.Arg(0))
 			return nil
 		}
-		info, err := r.Status()
-		if err == nil {
-			fmt.Fprintln(w, info)
-		}
-		return err
+		return w.line(r.Status())
 	case "repo list":
 		fs.Usage = func() { fmt.Fprint(w, repoUsage) }
 		porcelain := fs.Bool("porcelain", false, "machine-readable list")
-		if e := fs.Parse(args); e != nil {
-			if errors.Is(e, flag.ErrHelp) {
-				return nil
-			}
-			return e
-		}
-		if fs.NArg() != 0 {
-			return errors.New("usage: muh-disk repo list [--porcelain]")
+		if e := parse(0, "usage: muh-disk repo list [--porcelain]"); e != nil {
+			return helpResult(e)
 		}
 		repos, e := disk.Repos()
 		for _, p := range repos {
@@ -310,11 +319,7 @@ func run(args []string, w io.Writer) error {
 			return e
 		}
 		defer f.Close()
-		p, e := blob.Pointer(f)
-		if e == nil {
-			fmt.Fprint(w, p)
-		}
-		return e
+		return w.text(blob.Pointer(f))
 	case "daemon":
 		interval := fs.Duration("interval", 15*time.Second, "time between sweeps")
 		if e := fs.Parse(args); e != nil {
@@ -363,15 +368,12 @@ func run(args []string, w io.Writer) error {
 		if !ok {
 			return fmt.Errorf("unknown peer %q", args[0])
 		}
-		fmt.Fprintf(w, "%s  %q\n", args[0], target)
+		listLine(w, args[0], target, false)
 		return nil
 	case "peer list":
 		machine := fs.Bool("porcelain", false, "machine-readable list")
-		if err := fs.Parse(args); err != nil {
+		if err := parse(0, "usage: muh-disk peer list [--porcelain]"); err != nil {
 			return err
-		}
-		if fs.NArg() != 0 {
-			return errors.New("usage: muh-disk peer list [--porcelain]")
 		}
 		for _, peer := range r.PeerNames() {
 			listLine(w, peer, r.Peers[peer], *machine)
@@ -384,28 +386,17 @@ func run(args []string, w io.Writer) error {
 		if len(args) != 0 {
 			return errors.New("usage: muh-disk job list")
 		}
-		jobs, err := r.Jobs()
-		if err == nil {
-			fmt.Fprint(w, jobs)
-		}
-		return err
+		return w.text(r.Jobs())
 	case "job show":
 		if len(args) != 1 {
 			return errors.New("usage: muh-disk job show ID")
 		}
-		job, err := r.Job(args[0])
-		if err == nil {
-			fmt.Fprintln(w, job)
-		}
-		return err
+		return w.line(r.Job(args[0]))
 	case "changes":
 		porcelain := fs.Bool("porcelain", false, "machine-readable list")
 		sync := fs.Bool("sync", false, "integrate metadata before comparing")
-		if e := fs.Parse(args); e != nil {
+		if e := parse(0, "usage: muh-disk changes [--sync] [--porcelain]"); e != nil {
 			return e
-		}
-		if fs.NArg() != 0 {
-			return errors.New("usage: muh-disk changes [--sync] [--porcelain]")
 		}
 		items, e := r.Changes(*sync)
 		for _, c := range items {
@@ -416,17 +407,10 @@ func run(args []string, w io.Writer) error {
 		var del, restore paths
 		fs.Var(&del, "delete", "confirm missing path (repeatable)")
 		fs.Var(&restore, "restore", "confirm re-addition (repeatable)")
-		if e := fs.Parse(args); e != nil {
+		if e := parse(0, "commit accepts --delete PATH or --restore PATH; all other files are scanned automatically"); e != nil {
 			return e
 		}
-		if fs.NArg() != 0 {
-			return errors.New("commit accepts --delete PATH or --restore PATH; all other files are scanned automatically")
-		}
-		info, e := r.Commit(del, restore)
-		if info != "" {
-			fmt.Fprintln(w, info)
-		}
-		return e
+		return w.summary(r.Commit(del, restore))
 	case "pause", "resume", "retry", "cancel":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: muh-disk %s ID", name)
@@ -438,17 +422,9 @@ func run(args []string, w io.Writer) error {
 	}
 	switch name {
 	case "status":
-		s, e := r.Status()
-		if e == nil {
-			fmt.Fprintln(w, s)
-		}
-		return e
+		return w.line(r.Status())
 	case "sync":
-		s, e := r.Sync()
-		if s != "" {
-			fmt.Fprintln(w, s)
-		}
-		return e
+		return w.summary(r.Sync())
 	case "transfer":
 		if e := r.Transfer(); e != nil {
 			return e

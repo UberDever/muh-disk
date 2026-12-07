@@ -1,6 +1,7 @@
 package disk
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,6 +16,10 @@ import (
 // Receive handles one bounded request. The receiver's durable file length is
 // authoritative after an interrupted request, including a lost acknowledgement.
 func Receive(arg string, input io.Reader, output io.Writer) error {
+	return receive(context.Background(), arg, input, output)
+}
+
+func receive(ctx context.Context, arg string, input io.Reader, output io.Writer) error {
 	if len(arg) > 65536 {
 		return errors.New("request too large")
 	}
@@ -65,11 +70,11 @@ func Receive(arg string, input io.Reader, output io.Writer) error {
 	}
 	p := Payload{f[1], f[2], size}
 	// Serialize only this receiver's local processing, never network I/O.
-	release, e := lock(r.State, "metadata.lock", true)
+	release, e := transferLock(ctx, r.State, "metadata.lock")
 	if e != nil {
 		return e
 	}
-	state, n, e := r.acceptChunk(p, f[4], op, offset, data)
+	state, n, e := r.acceptChunk(ctx, p, f[4], op, offset, data)
 	release()
 	if e != nil {
 		return e
@@ -77,7 +82,7 @@ func Receive(arg string, input io.Reader, output io.Writer) error {
 	_, e = output.Write(encode(state, number(n)))
 	return e
 }
-func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []byte) (string, int64, error) {
+func (r *Repo) acceptChunk(ctx context.Context, p Payload, attempt, op string, offset int64, data []byte) (string, int64, error) {
 	tracked, e := r.Payload(p.Path)
 	if e != nil {
 		return "", 0, e
@@ -86,17 +91,17 @@ func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []b
 		return "", 0, errors.New("receiver tracks a different payload")
 	}
 	dir := filepath.Join(r.State, "incoming")
-	path := filepath.Join(dir, deliveryID(p.Path, p.Hash, attempt))
-	receipt := func(state string) error {
-		return atomicFile(path+".info", encode(p.Path, p.Hash, number(p.Size), state))
-	}
+	id := deliveryID(p.Path, p.Hash, attempt)
+	path := filepath.Join(dir, id)
+	record := func(state string) []byte { return encode(p.Path, p.Hash, number(p.Size), state) }
+	receipt := func(state string) error { return writeRecordIfChanged(dir, id+".info", record(state)) }
 	// Inspect on the initial probe and again during publication. Avoid hashing
 	// a previous multi-gigabyte destination once per incoming chunk.
 	if op == "probe" {
 		existing, err := regular(r.Root, p.Path)
 		if err == nil {
 			defer existing.Close()
-			digest, count, err := fileDigest(existing)
+			digest, count, err := fileDigest(ctx, existing)
 			if err != nil {
 				return "", 0, err
 			}
@@ -111,6 +116,13 @@ func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []b
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", 0, err
+		}
+		// Older receivers could complete a probe from the worktree and leave
+		// an unrelated partial behind. Reverification starts that repair at zero.
+		if recordMatches(dir, id+".info", record("complete")) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", 0, err
+			}
 		}
 	}
 	if _, e = os.Stat(path + ".info"); errors.Is(e, os.ErrNotExist) || op == "probe" {
@@ -148,7 +160,7 @@ func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []b
 	if n != p.Size || op == "probe" && n == 0 {
 		return "partial", n, nil
 	}
-	if e = r.publishPartial(partial, p); e != nil {
+	if e = r.publishPartial(ctx, partial, p); e != nil {
 		return "", 0, e
 	}
 	if e = os.Remove(path); e != nil {
@@ -162,7 +174,7 @@ func (r *Repo) acceptChunk(p Payload, attempt, op string, offset int64, data []b
 
 // Git state may live on a different filesystem. Verify while copying to a
 // private, exclusive file alongside the destination and atomically link it in.
-func (r *Repo) publishPartial(src *os.File, p Payload) error {
+func (r *Repo) publishPartial(ctx context.Context, src *os.File, p Payload) error {
 	if e := checkParents(r.Root, p.Path); e != nil {
 		return e
 	}
@@ -187,7 +199,7 @@ func (r *Repo) publishPartial(src *os.File, p Payload) error {
 	}
 	defer dir.Remove(name)
 	h := sha256.New()
-	n, e := io.Copy(io.MultiWriter(dst, h), src)
+	n, e := io.Copy(io.MultiWriter(dst, h), transferReader{ctx, src})
 	if e == nil && (n != p.Size || hex.EncodeToString(h.Sum(nil)) != p.Hash) {
 		e = fmt.Errorf("%q failed SHA-256 or size verification; retry with a fresh attempt", p.Path)
 	}
@@ -211,7 +223,7 @@ func (r *Repo) publishPartial(src *os.File, p Payload) error {
 		return err
 	}
 	defer existing.Close()
-	digest, count, err := fileDigest(existing)
+	digest, count, err := fileDigest(ctx, existing)
 	if err != nil {
 		return err
 	}
@@ -230,7 +242,7 @@ func (r *Repo) publishPartial(src *os.File, p Payload) error {
 	captured, err := regular(r.Root, filepath.Join(parent, backup))
 	if err == nil {
 		var got string
-		got, _, err = fileDigest(captured)
+		got, _, err = fileDigest(ctx, captured)
 		captured.Close()
 		if err == nil && got != digest {
 			err = errors.New("destination changed during publication")
@@ -249,9 +261,21 @@ func (r *Repo) publishPartial(src *os.File, p Payload) error {
 	return dir.Remove(backup)
 }
 
-func fileDigest(f *os.File) (string, int64, error) {
+type transferReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r transferReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(b)
+}
+
+func fileDigest(ctx context.Context, f *os.File) (string, int64, error) {
 	h := sha256.New()
-	n, e := io.Copy(h, f)
+	n, e := io.Copy(h, transferReader{ctx, f})
 	return hex.EncodeToString(h.Sum(nil)), n, e
 }
 func (r *Repo) matchBaseline(current Payload) error {
