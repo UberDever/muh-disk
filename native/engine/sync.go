@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/UberDever/muh-disk/native/catalog"
 	"io"
 	"os"
 	"path/filepath"
@@ -169,7 +170,7 @@ func (e *Engine) metadata(ctx context.Context, phase func(string)) error {
 		if phase != nil {
 			phase("Creating local Git commit")
 		}
-		if err := gitstore.Commit(e.root, "Update files and blob metadata"); err != nil {
+		if err := catalog.CommitReviewed(e.root, "Update files and blob metadata"); err != nil {
 			return err
 		}
 		if err := e.update(func(s *record) { s.Commit = false; s.BackgroundCommit = false; s.Push = true }); err != nil {
@@ -267,6 +268,8 @@ func (e *Engine) receivePublished(ctx context.Context, s record) error {
 }
 
 func (e *Engine) Tick(ctx context.Context) error {
+	ctx, finish := e.untilClose(ctx)
+	defer finish()
 	if err := e.lock(ctx); err != nil {
 		return err
 	}
@@ -286,7 +289,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 			if ctx.Err() != nil {
 				break
 			}
-			if _, err := e.deliver(ctx, j.Path); err != nil {
+			if _, _, err := e.deliver(ctx, j.Path, "", nil, nil); err != nil {
 				errs = append(errs, err)
 			}
 		}

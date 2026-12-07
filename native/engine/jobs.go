@@ -79,34 +79,54 @@ func (e *Engine) jobAction(ctx context.Context, action, path string) error {
 		return err
 	}
 	e.mu.Lock()
-	if cancel := e.cancelJobs[path]; cancel != nil {
-		cancel()
+	if attempt := e.activeJobs[path]; attempt != nil {
+		attempt.cancel()
 	}
 	e.mu.Unlock()
 	return nil
 }
-func (e *Engine) deliver(ctx context.Context, path string) (*bool, error) {
-	return e.deliverVersion(ctx, path, "")
+
+type transferAttempt struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	// Published by closing done, including when a file was created before an ACK error.
+	created bool
+	ack     *bool
+	err     error
 }
 
-func (e *Engine) deliverVersion(ctx context.Context, path, expectedCID string) (*bool, error) {
-	return e.deliverFrom(ctx, path, expectedCID, nil)
-}
-
-func (e *Engine) deliverCounted(ctx context.Context, path, expectedCID string) (bool, *bool, error) {
-	return e.deliverFromCounted(ctx, path, expectedCID, nil)
-}
-
-// An automatic job may run only with providers selected on the current LAN.
-func (e *Engine) deliverFrom(ctx context.Context, path, expectedCID string, lan []content.Peer) (*bool, error) {
-	_, ack, err := e.deliverFromCounted(ctx, path, expectedCID, lan)
-	return ack, err
-}
-
-func (e *Engine) deliverFromCounted(ctx context.Context, path, expectedCID string, lan []content.Peer) (bool, *bool, error) {
-	// Register a single active writer for this path, including during simultaneous Tick and a manual pull.
-	if err := e.lock(ctx); err != nil {
-		return false, nil, err
+// Admission is serialized with queue selection. A synchronous caller observes
+// the actual writer's result, even if a daemon pass finished this item first.
+func (e *Engine) deliver(ctx context.Context, path, expectedCID string, lan []content.Peer, batch *pullBatch) (created bool, acknowledged *bool, resultErr error) {
+	for {
+		if err := e.lock(ctx); err != nil {
+			return false, nil, err
+		}
+		if batch == nil {
+			break
+		}
+		e.mu.Lock()
+		observed := batch.attempts[jobVersion{path, expectedCID}]
+		owner := e.activeJobs[path]
+		e.mu.Unlock()
+		if observed == nil && owner == nil {
+			break
+		}
+		e.unlock()
+		if observed != nil {
+			select {
+			case <-observed.done:
+				return observed.created, observed.ack, observed.err
+			case <-ctx.Done():
+				return false, nil, ctx.Err()
+			}
+		}
+		// An older or explicitly superseded attempt still owns this path.
+		select {
+		case <-owner.done:
+		case <-ctx.Done():
+			return false, nil, ctx.Err()
+		}
 	}
 	s := e.view()
 	i := jobIndex(s.Jobs, path)
@@ -128,20 +148,29 @@ func (e *Engine) deliverFromCounted(ctx context.Context, path, expectedCID strin
 		return false, nil, nil
 	}
 	e.mu.Lock()
-	if e.cancelJobs[path] != nil {
+	if e.activeJobs[path] != nil {
 		e.mu.Unlock()
 		e.unlock()
 		return false, nil, nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	e.cancelJobs[path] = cancel
+	ctx, cancel := e.untilClose(ctx)
+	attempt := &transferAttempt{cancel: cancel, done: make(chan struct{})}
+	e.activeJobs[path] = attempt
+	key := jobVersion{path, j.CID}
+	for pull := range e.pulls {
+		if previous, selected := pull.attempts[key]; selected && previous == nil {
+			pull.attempts[key] = attempt
+		}
+	}
+	e.transfers.Add(1)
+	defer e.transfers.Done()
 	e.mu.Unlock()
-	stopHook := context.AfterFunc(e.serviceCtx, cancel)
 	defer func() {
-		stopHook()
 		cancel()
 		e.mu.Lock()
-		delete(e.cancelJobs, path)
+		attempt.created, attempt.ack, attempt.err = created, acknowledged, resultErr
+		close(attempt.done)
+		delete(e.activeJobs, path)
 		delete(e.progress, path)
 		e.mu.Unlock()
 	}()
@@ -172,7 +201,6 @@ func (e *Engine) deliverFromCounted(ctx context.Context, path, expectedCID strin
 			err = errors.New("scheduled peers are no longer paired")
 		}
 	}
-	created := false
 	if err == nil {
 		created, err = catalog.InstallCounted(ctx, e.root, b, e.node, providers, report)
 	}

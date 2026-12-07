@@ -2,8 +2,12 @@ package engine
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -74,5 +78,80 @@ func TestEngineRejectsReplacedWorktree(t *testing.T) {
 				t.Error("stale handle changed the replacement repository")
 			}
 		})
+	}
+}
+
+func TestClosedEngineCannotOverwriteReopenedRepo(t *testing.T) {
+	if args := flag.Args(); len(args) == 2 && args[0] == "reopen" {
+		current, err := Open(args[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer current.Close()
+		if _, err := current.Do(t.Context(), "repo", "update", "new owner"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	old := testRepo(t, "former")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 32 {
+		if err := old.lock(cancelled); !errors.Is(err, context.Canceled) {
+			if err == nil {
+				old.unlock()
+			}
+			t.Fatalf("cancelled admission: %v", err)
+		}
+	}
+
+	// Hold an admitted state write across shutdown. The second process must see
+	// its completed checkpoint before changing state through the same path.
+	writing, release := make(chan struct{}), make(chan struct{})
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- old.update(func(r *record) {
+			close(writing)
+			<-release
+			r.Name = "last checkpoint"
+		})
+	}()
+	<-writing
+	stopped := make(chan error, 1)
+	go func() { stopped <- old.Close() }()
+	<-old.serviceCtx.Done()
+	select {
+	case <-stopped:
+		close(release)
+		t.Fatal("Close returned before the admitted writer")
+	default:
+	}
+	close(release)
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	last, err := readRecord(old.statePath)
+	if err != nil || last.Name != "last checkpoint" {
+		t.Fatalf("lost checkpoint: %q, %v", last.Name, err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestClosedEngineCannotOverwriteReopenedRepo$", "--", "reopen", old.root)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("second owner: %s (%v)", output, err)
+	}
+	if err := old.QueueWork(WorkRequest{Action: "fetch"}); !errors.Is(err, errRepoClosed) {
+		t.Fatalf("closed queue: %v", err)
+	}
+	for _, args := range [][]string{{"repo", "update", "stale owner"}, {"schedule", "set", "12:00"}} {
+		if _, err := old.Do(t.Context(), args...); !errors.Is(err, errRepoClosed) {
+			t.Fatalf("closed %v: %v", args, err)
+		}
+	}
+	saved, err := readRecord(old.statePath)
+	if err != nil || saved.Name != "new owner" || len(saved.Requests) != 0 || saved.Schedule.At != "" {
+		t.Fatalf("new owner's state was not preserved: %+v, %v", saved, err)
 	}
 }

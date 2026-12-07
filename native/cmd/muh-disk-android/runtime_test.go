@@ -164,3 +164,35 @@ func TestFailedForegroundStartDoesNotConsumeLease(t *testing.T) {
 		t.Fatalf("starts %d stops %d", starts, stops)
 	}
 }
+
+func TestUnexpectedListenerExitRecordsError(t *testing.T) {
+	r := repoRuntime{paused: true}
+	defer r.stopAll()
+	s, _ := activate(t, &r, runtimeRepo(t, availablePort(t)))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan struct{}, 2)
+	r.ops.Lock()
+	r.startListener(r.get(s.root), ln, func() { changed <- struct{}{} })
+	r.ops.Unlock()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-changed:
+			_, problem, serving := r.info(s.root)
+			if !serving {
+				if problem == "" {
+					t.Fatal("unexpected listener failure was discarded")
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("listener did not report its exit")
+		}
+	}
+}

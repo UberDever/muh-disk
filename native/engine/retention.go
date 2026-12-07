@@ -119,8 +119,16 @@ func (e *Engine) releaseStages(ctx context.Context, files []catalog.LocalFile, a
 		}
 		retained[f.CID] = retained[f.CID] || !f.Released
 	}
+	var pending map[string]bool
 	for cid, needed := range retained {
-		if !needed {
+		if !needed && pending == nil {
+			var err error
+			pending, err = catalog.PendingStages(e.root)
+			if err != nil {
+				return errors.Join(errors.Join(failures...), err)
+			}
+		}
+		if !needed && !pending[cid] {
 			if err := e.node.DropStage(ctx, cid); err != nil {
 				failures = append(failures, err)
 			}
@@ -129,25 +137,44 @@ func (e *Engine) releaseStages(ctx context.Context, files []catalog.LocalFile, a
 	return errors.Join(failures...)
 }
 
-// expire checks the current incarnation of the file and verifies that outgoing
-// bytes can still be read when delivery has yet to complete.
-func (e *Engine) expire(ctx context.Context, f catalog.LocalFile, now time.Time) error {
+// Verify outgoing CARs before taking Git's locks. The source is revalidated
+// under originMu immediately before reclaiming its bytes.
+func (e *Engine) verifyExpiry(ctx context.Context, f catalog.LocalFile) (bool, error) {
 	e.mu.Lock()
-	active := e.cancelJobs[f.Path] != nil
+	active := e.activeJobs[f.Path] != nil
 	e.mu.Unlock()
 	if active {
-		return nil
+		return false, nil
 	}
 	current, err := catalog.IsOriginal(e.root, f.Blob)
 	if err != nil || !current {
-		return err
+		return false, err
 	}
 	if !f.Released {
 		if err := e.node.VerifyStage(ctx, f.CID); err != nil {
-			return fmt.Errorf("keep %s: verify staged copy: %w", f.Path, err)
+			return false, fmt.Errorf("keep %s: verify staged copy: %w", f.Path, err)
 		}
 	}
-	return catalog.Expire(ctx, e.root, f.Blob, now)
+	return true, nil
+}
+
+func (e *Engine) expiryPermissions(receipts []catalog.Receipt) (func(catalog.Blob) bool, error) {
+	// Read each registry once per batch. A staged ordinary file or a historical
+	// self-receipt protects the original even when an older pointer is in HEAD.
+	accepted, err := catalog.AcceptedBlobs(e.root)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range receipts {
+		if r.Device == e.node.ID() {
+			delete(accepted, r.Blob)
+		}
+	}
+	tracked, err := gitstore.TrackedPaths(e.root)
+	if err != nil {
+		return nil, err
+	}
+	return func(b catalog.Blob) bool { return accepted[b] && !tracked.Overlaps(b.Path) }, nil
 }
 
 // maintenance only examines committed receipts. Pairing authorizes registry
@@ -162,11 +189,8 @@ func (e *Engine) maintenance(ctx context.Context, now time.Time) error {
 		return err
 	}
 	remote := map[catalog.Blob]bool{}
-	keep := map[catalog.Blob]bool{}
 	for _, r := range receipts {
-		if r.Device == e.node.ID() {
-			keep[r.Blob] = true
-		} else {
+		if r.Device != e.node.ID() {
 			remote[r.Blob] = true
 		}
 	}
@@ -180,26 +204,60 @@ func (e *Engine) maintenance(ctx context.Context, now time.Time) error {
 		}
 		return err
 	}
-	tracked, trackErr := gitstore.Tracked(e.root)
-	if trackErr != nil {
-		return errors.Join(err, trackErr)
-	}
-	inIndex := make(map[string]bool, len(tracked))
-	for _, path := range tracked {
-		inIndex[path] = true
-	}
+	var candidates []catalog.LocalFile
+	var permitted func(catalog.Blob) bool
 	for _, f := range files {
 		if ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
 		}
-		// A past ACK is a durable retention promise for those exact bytes.
-		if keep[f.Blob] || inIndex[f.Path] || f.Pulled || !f.ExpiredAt.IsZero() || now.Before(f.StagedAt) || (ttl > 0 && now.Sub(f.StagedAt) < ttl) {
+		due := !f.Pulled && f.ExpiredAt.IsZero() && !now.Before(f.StagedAt) && (ttl < 0 || now.Sub(f.StagedAt) >= ttl)
+		if due && permitted == nil {
+			var readErr error
+			permitted, readErr = e.expiryPermissions(receipts)
+			if readErr != nil {
+				return errors.Join(err, readErr)
+			}
+		}
+		if !due || !permitted(f.Blob) {
 			if f.Expiring {
 				err = errors.Join(err, catalog.RestorePending(ctx, e.root, f.Blob))
 			}
 			continue
 		}
-		err = errors.Join(err, e.expire(ctx, f, now))
+		ok, verifyErr := e.verifyExpiry(ctx, f)
+		if verifyErr != nil {
+			err = errors.Join(err, verifyErr)
+		} else if ok {
+			candidates = append(candidates, f)
+		}
 	}
-	return err
+	if len(candidates) == 0 {
+		return err
+	}
+	return errors.Join(err, e.expireVerified(ctx, candidates, now))
+}
+
+func (e *Engine) expireVerified(ctx context.Context, candidates []catalog.LocalFile, now time.Time) error {
+	return gitstore.WithIndexLock(e.root, func() error {
+		receipts, err := catalog.Receipts(e.root)
+		if err != nil {
+			return err
+		}
+		permitted, readErr := e.expiryPermissions(receipts)
+		if readErr != nil {
+			return readErr
+		}
+		var failures error
+		for _, f := range candidates {
+			if ctx.Err() != nil {
+				return errors.Join(failures, ctx.Err())
+			}
+			if permitted(f.Blob) {
+				failures = errors.Join(failures, catalog.Expire(ctx, e.root, f.Blob, now))
+			} else if f.Expiring {
+				failures = errors.Join(failures, catalog.RestorePending(ctx, e.root, f.Blob))
+			}
+		}
+		return failures
+	})
 }

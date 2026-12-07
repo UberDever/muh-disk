@@ -369,7 +369,7 @@ func (p *panel) overview(g layout.Context) {
 			p.current.stopRetries()
 			p.feedback("Queued work is saved. Resume it here when ready.", false)
 		})
-	} else if p.hold && hasWork(p.state) {
+	} else if p.hold && p.current.repo.HasBackgroundWork() {
 		p.button(g, "start-retries", "Resume queued work", false, p.busy == "", p.resumeWork)
 	}
 	if issue := p.current.backgroundIssue(); issue != "" {
@@ -545,10 +545,10 @@ func (p *panel) fileButton(id, label string, clicked func()) {
 }
 
 func (p *panel) removableFile(g layout.Context, label, path string) {
-	p.fileButton("review-file-"+path, label, func() { p.prepareRemoval(path) })
+	p.fileButton("review-file-"+path, label, func() { p.localRemoval(path, false) })
 	if p.removeArmed == path {
 		p.note("Permanently delete " + path + " from this device? Changes stored only here will be lost. Other devices keep their copies.")
-		p.button(g, "confirm-local-"+path, "Delete from this device", true, p.busy == "", func() { p.removeReviewed(path) })
+		p.button(g, "confirm-local-"+path, "Delete from this device", true, p.busy == "", func() { p.localRemoval(path, true) })
 		p.button(g, "cancel-local-"+path, "Keep file", false, p.busy == "", func() { p.removeArmed = ""; p.preparedRemoval = nil })
 	}
 }

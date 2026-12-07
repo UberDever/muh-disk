@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,17 +29,13 @@ func bootFixture(t *testing.T) bootService {
 	root := t.TempDir()
 	s := bootService{root: root, owner: uint32(os.Getuid()), name: "muh-disk-1003", uid: "1003", username: "testuser", home: "/home/test ' user", config: "/mnt/user's config/$(touch SENTINEL)", image: filepath.Join(root, "image")}
 	for _, dir := range []string{"etc/init.d", "usr/sbin", "usr/lib", "run"} {
-		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
-			t.Fatal(err)
-		}
+		check(t, os.MkdirAll(filepath.Join(root, dir), 0755))
 	}
 	log := shellArg(filepath.Join(root, "calls"))
 	running := shellArg(filepath.Join(root, "running"))
 	write := func(name, data string) {
 		t.Helper()
-		if err := os.WriteFile(name, []byte(data), 0755); err != nil {
-			t.Fatal(err)
-		}
+		check(t, os.WriteFile(name, []byte(data), 0755))
 	}
 	write(s.system("/usr/sbin/update-rc.d"), "#!/bin/sh\necho \"$@\" >>"+log+"\n")
 	write(s.system("/usr/sbin/start-stop-daemon"), `#!/bin/sh
@@ -68,9 +63,7 @@ func TestSysVBootInstallUpgradeAndUninstall(t *testing.T) {
 	read := func(path string) string {
 		t.Helper()
 		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		return string(data)
 	}
 	if v := runService("status"); !strings.Contains(v, "not installed") {
@@ -98,9 +91,7 @@ func TestSysVBootInstallUpgradeAndUninstall(t *testing.T) {
 			t.Fatalf("missing service settings %q:\n%s", want, calls)
 		}
 	}
-	if err := os.WriteFile(s.image, []byte("second executable"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.WriteFile(s.image, []byte("second executable"), 0755))
 	runService("install")
 	if read(image) != "second executable" {
 		t.Fatal("service image was not upgraded")
@@ -132,25 +123,17 @@ func TestSysVRefusesForeignOrWritableStartupFiles(t *testing.T) {
 				marker = "#!/bin/sh\n"
 			case "untrusted binary directory":
 				dir := s.system("/usr/lib/muh-disk")
-				if err := os.Mkdir(dir, 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chmod(dir, 0777); err != nil {
-					t.Fatal(err)
-				}
+				check(t, os.Mkdir(dir, 0755))
+				check(t, os.Chmod(dir, 0777))
 			}
 			payload := marker + "touch " + shellArg(sentinel) + "\n"
 			if unsafe == "symlink" {
-				if err := os.Symlink(s.image, script); err != nil {
-					t.Fatal(err)
-				}
+				check(t, os.Symlink(s.image, script))
 			} else if err := os.WriteFile(script, []byte(payload), 0755); err != nil {
 				t.Fatal(err)
 			}
 			if unsafe == "writable script" {
-				if err := os.Chmod(script, 0777); err != nil {
-					t.Fatal(err)
-				}
+				check(t, os.Chmod(script, 0777))
 			}
 			err := s.manage(t.Context(), "install", io.Discard, io.Discard)
 			if err == nil {
@@ -201,23 +184,11 @@ func TestSysVStartsRealSupervisorAsRepoOwner(t *testing.T) {
 	s.uid = strconv.Itoa(os.Getuid())
 	s.home, s.config, s.image = filepath.Join(s.root, "home"), filepath.Join(s.root, "config"), "/proc/self/exe"
 	t.Setenv("XDG_CONFIG_HOME", s.config)
-	if err := os.WriteFile(s.system("/usr/sbin/start-stop-daemon"), helper, 0755); err != nil {
-		t.Fatal(err)
-	}
-	addr, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := strconv.Itoa(addr.Addr().(*net.TCPAddr).Port)
-	addr.Close()
+	check(t, os.WriteFile(s.system("/usr/sbin/start-stop-daemon"), helper, 0755))
 	repo := filepath.Join(s.root, "files")
-	if err := run(t.Context(), []string{"repo", "create", repo, "--port", port}, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
+	check(t, run(t.Context(), []string{"repo", "create", repo, "--port", availableTestPort(t)}, io.Discard, io.Discard))
 	set := []string{"-C", repo, "schedule", "set", time.Now().Format("15:04")}
-	if err := run(t.Context(), set, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
+	check(t, run(t.Context(), set, io.Discard, io.Discard))
 	var log bytes.Buffer
 	if err := s.manage(t.Context(), "install", &log, &log); err != nil {
 		t.Fatalf("isolated install: %s (%v)", log.String(), err)
@@ -242,9 +213,7 @@ func TestSysVStartsRealSupervisorAsRepoOwner(t *testing.T) {
 			// chosen civil time tomorrow. Set the current minute in that case.
 			if minute := time.Now().Format("15:04"); minute != set[4] {
 				set[4] = minute
-				if err := run(t.Context(), set, io.Discard, io.Discard); err != nil {
-					t.Fatal(err)
-				}
+				check(t, run(t.Context(), set, io.Discard, io.Discard))
 			}
 		}
 		if time.Now().After(deadline) {

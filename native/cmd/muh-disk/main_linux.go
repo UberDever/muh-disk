@@ -464,7 +464,7 @@ func checkArgs(cmd usage, params []string) error {
 			return errors.New("expected no arguments or --boot")
 		}
 	case "daemon run":
-		if len(params) != 0 && !slices.Equal(params, []string{"--all"}) {
+		if len(params) != 0 {
 			return errors.New("expected no arguments or --all")
 		}
 	case "repo job list", "repo blob list", "repo blob pull":
@@ -515,14 +515,7 @@ func checkArgs(cmd usage, params []string) error {
 
 func pairs(args []string, keys ...string) error {
 	for i := 0; i < len(args); i += 2 {
-		ok := false
-		for _, k := range keys {
-			if args[i] == k {
-				ok = true
-				break
-			}
-		}
-		if !ok || i+1 >= len(args) {
+		if !slices.Contains(keys, args[i]) || i+1 >= len(args) {
 			return fmt.Errorf("expected %s followed by a value", strings.Join(keys, " or "))
 		}
 	}
@@ -592,6 +585,14 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 			case len(args) >= 2 && args[0] == "repo" && args[1] == "create":
 				return result{Error: "this worktree is already open"}
 			case len(args) >= 2 && args[0] == "repo" && args[1] == "open":
+				if err := e.CheckIdentity(); err != nil {
+					if onStop != nil {
+						// Let --all reacquire this path on its next registry pass.
+						cancel()
+						return result{Error: err.Error() + ". The supervisor is reopening this path. Retry repo open."}
+					}
+					return result{Error: err.Error() + ". Run daemon stop, then repo open to use the current worktree."}
+				}
 				return result{Output: "Opened " + root}
 			}
 			text, err := e.Do(ctx, args...)
@@ -609,6 +610,10 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 		tick := time.NewTicker(5 * time.Second)
 		defer tick.Stop()
 		for {
+			if onStop != nil && e.CheckIdentity() != nil {
+				cancel()
+				return
+			}
 			if err := e.RunScheduled(ctx, time.Now()); err != nil && ctx.Err() == nil {
 				fmt.Fprintln(diag, "Scheduled work:", err)
 			}

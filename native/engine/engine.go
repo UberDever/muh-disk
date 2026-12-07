@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/gitstore"
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 	"github.com/UberDever/muh-disk/native/internal/metadataformat"
 )
 
@@ -76,6 +78,22 @@ type record struct {
 	Applied             map[string]string
 	Jobs                []Job
 }
+
+// clone keeps previously published records immutable while a writer prepares a checkpoint.
+func (s record) clone() record {
+	s.Peers = slices.Clone(s.Peers)
+	s.Jobs = slices.Clone(s.Jobs)
+	s.Requests = slices.Clone(s.Requests)
+	for i := range s.Requests {
+		s.Requests[i] = s.Requests[i].clone()
+	}
+	s.Sent = maps.Clone(s.Sent)
+	s.Incoming = maps.Clone(s.Incoming)
+	s.ReviewIncoming = maps.Clone(s.ReviewIncoming)
+	s.Applied = maps.Clone(s.Applied)
+	return s
+}
+
 type Engine struct {
 	scanCache       catalog.ScanCache
 	scheduleWake    func()
@@ -87,10 +105,13 @@ type Engine struct {
 	identity        repoIdentity
 	node            *content.Node
 	stateWrite      sync.Mutex
+	closed          bool           // guarded by stateWrite
+	transfers       sync.WaitGroup // admitted under serial, including transfers running outside it
 	mu              sync.Mutex
 	state           record
 	serial          chan struct{}
-	cancelJobs      map[string]context.CancelFunc
+	activeJobs      map[string]*transferAttempt
+	pulls           map[*pullBatch]struct{}
 	progress        map[string]transferProgress
 	serviceCtx      context.Context
 	stop            context.CancelFunc
@@ -101,29 +122,7 @@ func atomicRecord(path string, v record) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".state-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), path); err != nil {
-		return err
-	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return atomicfile.Replace(path, data)
 }
 func location(root string) (string, string, error) {
 	abs, err := filepath.Abs(root)
@@ -287,12 +286,15 @@ func Open(root string) (*Engine, error) {
 	if err := gitstore.Open(root); err != nil {
 		return nil, err
 	}
+	if err := catalog.RecoverReviewed(root); err != nil {
+		return nil, fmt.Errorf("recover reviewed changes: %w", err)
+	}
 	n, err := content.Open(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	e := &Engine{root: root, statePath: path, identity: identity, node: n, state: s, serial: make(chan struct{}, 1), cancelJobs: map[string]context.CancelFunc{}, progress: map[string]transferProgress{}, serviceCtx: ctx, stop: stop}
+	e := &Engine{root: root, statePath: path, identity: identity, node: n, state: s, serial: make(chan struct{}, 1), activeJobs: map[string]*transferAttempt{}, pulls: map[*pullBatch]struct{}{}, progress: map[string]transferProgress{}, serviceCtx: ctx, stop: stop}
 	if err = e.CheckIdentity(); err != nil {
 		e.Close()
 		return nil, err
@@ -303,29 +305,44 @@ func Open(root string) (*Engine, error) {
 	}
 	return e, nil
 }
-func (e *Engine) Close() error { e.stop(); e.node.Close(); return nil }
+
+var errRepoClosed = errors.New("repo closed")
+
+func (e *Engine) Close() error {
+	e.stop()
+	// Finish any checkpoint already in progress before retiring this writer.
+	e.stateWrite.Lock()
+	e.closed = true
+	e.stateWrite.Unlock()
+
+	// Drain admitted work before another engine takes ownership of this worktree.
+	e.serial <- struct{}{}
+	defer e.unlock()
+	e.transfers.Wait()
+	e.node.Close()
+	return nil
+}
 
 // update replaces the in-memory view only after the new state has reached disk.
 func (e *Engine) update(fn func(*record)) error {
 	e.stateWrite.Lock()
 	defer e.stateWrite.Unlock()
 	before := e.view()
-	b, err := json.Marshal(before)
-	if err != nil {
-		return err
+	if before.Detached {
+		return ErrDetached
 	}
-	var s record
-	if err = json.Unmarshal(b, &s); err != nil {
-		return err
+	if e.closed {
+		return errRepoClosed
 	}
+	s := before.clone()
 	fn(&s)
 	if reflect.DeepEqual(s, before) {
 		return nil
 	}
-	if err = e.CheckIdentity(); err != nil {
+	if err := e.CheckIdentity(); err != nil {
 		return err
 	}
-	if err = atomicRecord(e.statePath, s); err != nil {
+	if err := atomicRecord(e.statePath, s); err != nil {
 		return err
 	}
 	e.mu.Lock()
@@ -336,10 +353,32 @@ func (e *Engine) update(fn func(*record)) error {
 
 // State records are immutable after publication by update.
 func (e *Engine) view() record { e.mu.Lock(); defer e.mu.Unlock(); return e.state }
+
+// Merge operation cancellation with this engine's lifetime, including shutdown
+// during a long scan or network call that already holds the repository lock.
+func (e *Engine) untilClose(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(e.serviceCtx, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+func (e *Engine) commandReady(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if e.serviceCtx.Err() != nil {
+		if e.view().Detached {
+			return ErrDetached
+		}
+		return errRepoClosed
+	}
+	return e.CheckIdentity()
+}
+
 func (e *Engine) lock(ctx context.Context) error {
 	select {
 	case e.serial <- struct{}{}:
-		if err := e.CheckIdentity(); err != nil {
+		if err := e.commandReady(ctx); err != nil {
 			e.unlock()
 			return err
 		}
@@ -347,7 +386,7 @@ func (e *Engine) lock(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-e.serviceCtx.Done():
-		return errors.New("repo closed")
+		return errRepoClosed
 	}
 }
 func (e *Engine) unlock() { <-e.serial }
@@ -441,10 +480,8 @@ func (e *Engine) Serve(ctx context.Context) error {
 // ServeListener takes ownership of ln and closes it on shutdown. Cancelling
 // ctx or closing the engine ends this repository's server.
 func (e *Engine) ServeListener(ctx context.Context, ln net.Listener) error {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := e.untilClose(ctx)
 	defer cancel()
-	unhook := context.AfterFunc(e.serviceCtx, cancel)
-	defer unhook()
 	return e.node.Serve(ctx, ln, content.Hooks{
 		Allow: func(id string) bool {
 			s := e.view()
