@@ -69,6 +69,8 @@ func publish(d *os.File, from, to string) error {
 type boundedWriter struct {
 	w         io.Writer
 	remaining int64
+	total     int64
+	progress  func(string, int64)
 }
 
 func (w *boundedWriter) Write(p []byte) (int, error) {
@@ -77,15 +79,28 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	}
 	n, err := w.w.Write(p)
 	w.remaining -= int64(n)
+	if n > 0 {
+		w.progress("receiving", w.total-w.remaining)
+	}
 	return n, err
 }
 
 // Install downloads and publishes verified bytes. Retention and permission to ACK
 // are decided after installation using the latest repository policy.
 func Install(ctx context.Context, root string, b Blob, n *content.Node, peers []content.Peer) error {
+	return InstallWithProgress(ctx, root, b, n, peers, nil)
+}
+
+// InstallWithProgress reports bytes assembled in the destination, including
+// blocks reused on retry. Completed bytes are still verified before publication.
+func InstallWithProgress(ctx context.Context, root string, b Blob, n *content.Node, peers []content.Peer, progress func(string, int64)) error {
 	if !b.valid() {
 		return errors.New("invalid blob")
 	}
+	if progress == nil {
+		progress = func(string, int64) {}
+	}
+	progress("checking", 0)
 	d, err := openDir(root, path.Dir(b.Path), true)
 	if err != nil {
 		return err
@@ -111,16 +126,18 @@ func Install(ctx context.Context, root string, b Blob, n *content.Node, peers []
 	}
 	defer tmp.Close()
 	defer unix.Unlinkat(int(d.Fd()), tmp.Name(), 0)
-	dst := boundedWriter{tmp, b.Size}
+	dst := boundedWriter{w: tmp, total: b.Size, remaining: b.Size, progress: progress}
 	if n == nil {
 		return errors.New("missing content store")
 	}
+	progress("receiving", 0)
 	if err := n.WriteTransfer(ctx, b.Path, b.CID, &dst, peers); err != nil {
 		return err
 	}
 	if dst.remaining != 0 {
 		return errors.New("received blob has wrong size")
 	}
+	progress("verifying", b.Size)
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return err
 	}

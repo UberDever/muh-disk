@@ -16,6 +16,52 @@ import (
 	"time"
 )
 
+func TestCommandOverviews(t *testing.T) {
+	show := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(t.Context(), args, &out, io.Discard); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out.String()
+	}
+	short := show("repo")
+	for _, action := range []string{"repo create", "repo list", "muh-disk -C ~/work repo status", "repo commit", "repo sync", "blob pull", "repo --help"} {
+		if !strings.Contains(short, action) {
+			t.Fatalf("repo overview omitted %q: %s", action, short)
+		}
+	}
+	full := show("repo", "--help")
+	if full != show("help", "repo") || full != show("repo", "-h") {
+		t.Fatal("repo help forms disagree")
+	}
+	if strings.Contains(short, "repo reset") || strings.Contains(short, "repo push") || len(short) >= len(full) {
+		t.Fatalf("everyday repo help includes advanced commands: %s", short)
+	}
+	for _, cmd := range commands {
+		if strings.HasPrefix(cmd.name, "repo ") && !strings.Contains(full, cmd.name+" ") && !strings.Contains(full, cmd.name+"\n") {
+			t.Fatalf("full help omitted %q", cmd.name)
+		}
+	}
+	if !strings.Contains(show("job"), "job resume RELPATH   (alias: job retry)") || !strings.Contains(show("job", "retry", "--help"), "Alias for job resume") {
+		t.Fatal("job retry alias is missing from help")
+	}
+}
+
+func TestDaemonRunArguments(t *testing.T) {
+	cmd, _ := lookup("daemon run")
+	for _, args := range [][]string{nil, {"--all"}} {
+		if err := checkArgs(cmd, args); err != nil {
+			t.Errorf("daemon run %v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"all"}, {"--oops"}, {"--all", "repo"}} {
+		if err := checkArgs(cmd, args); err == nil {
+			t.Errorf("daemon run %v unexpectedly accepted", args)
+		}
+	}
+}
+
 func TestLocalDaemonOwnsWorktree(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
 	root := filepath.Join(t.TempDir(), "repo")
@@ -153,5 +199,56 @@ func TestMIMECommandsAndRetentionOnCreate(t *testing.T) {
 	}
 	if out := must("mime", "list"); out != "image/*" {
 		t.Fatal("re-enrollment lost saved MIME rules")
+	}
+}
+
+func TestBlobPullAllPatternsAndLiteralArguments(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
+	root := t.TempDir()
+	runCLI := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(t.Context(), append([]string{"-C", root}, args...), &out, io.Discard); err != nil {
+			t.Fatalf("%v: %s (%v)", args, out.String(), err)
+		}
+		return out.String()
+	}
+	runCLI("repo", "create")
+	runCLI("repo", "rules", "--mime", "*/*")
+	paths := []string{"album/deep/picture.jpg", "cover.png", "literal[1].jpeg", "--help", "clips/film.mp4"}
+	for _, name := range paths {
+		dest := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCLI("repo", "commit")
+	for _, name := range paths {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verify := func(name string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || string(data) != name {
+			t.Fatalf("download %q: %q, %v", name, data, err)
+		}
+	}
+	runCLI("blob", "pull", "*.jpg", "cover.png", "literal[1].jpeg")
+	for _, name := range paths[:3] {
+		verify(name)
+	}
+	if _, err := os.Stat(filepath.Join(root, "clips/film.mp4")); !os.IsNotExist(err) {
+		t.Fatalf("selector unexpectedly downloaded film: %v", err)
+	}
+	runCLI("blob", "pull", "--", "--help")
+	verify("--help")
+	runCLI("blob", "pull")
+	for _, name := range paths {
+		verify(name)
 	}
 }

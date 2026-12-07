@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	chunker "github.com/ipfs/boxo/chunker"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
@@ -43,11 +44,12 @@ func validCID(c cid.Cid) bool {
 // blocksForFile adapts the UnixFS importer's DAG service to the repo-owned
 // immutable block store. A nil node computes the CID without retaining blocks.
 type blocksForFile struct {
-	ctx   context.Context
-	node  *Node
-	peers []Peer
-	root  string
-	cache diskBlocks
+	ctx       context.Context
+	node      *Node
+	peers     []Peer
+	preferred atomic.Int64 // last peer to supply a verified block for this file
+	root      string
+	cache     diskBlocks
 	// Boxo prefetches links on goroutines. Keep them out of a transfer's
 	// block directory once its owning reader has finished or cancelled.
 	life     sync.RWMutex
@@ -197,14 +199,17 @@ func (s *blocksForFile) Get(ctx context.Context, c cid.Cid) (format.Node, error)
 		return nil, err
 	}
 	if err != nil {
-		for _, p := range s.peers {
-			data, err = s.node.fetchBlock(ctx, p, c, s.root)
+		start := int(s.preferred.Load())
+		for offset := range s.peers {
+			index := (start + offset) % len(s.peers)
+			data, err = s.node.fetchBlock(ctx, s.peers[index], c, s.root)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				continue
 			}
+			s.preferred.Store(int64(index))
 			if err = cache.keepBlock(c, data); err != nil {
 				return nil, err
 			}

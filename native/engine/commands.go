@@ -14,6 +14,9 @@ import (
 )
 
 func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
+	if err := e.CheckIdentity(); err != nil {
+		return "", err
+	}
 	if e.view().Detached {
 		return "", ErrDetached
 	}
@@ -29,25 +32,14 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if len(params) != 1 {
 			return "", errors.New("expected a transfer path")
 		}
-		err := e.jobAction(args[1], params[0])
+		out, err := e.QueueJob(ctx, args[1], params[0])
 		if err == nil && (args[1] == "retry" || args[1] == "resume") {
-			return e.transferResult(ctx, params[0])
+			return e.transferResult(ctx, params[0], "")
 		}
-		return "Transfer " + params[0], err
+		return out, err
 	}
 	if action == "blob pull" {
-		if len(params) != 1 {
-			return "", errors.New("expected a blob path")
-		}
-		if err := e.lock(ctx); err != nil {
-			return "", err
-		}
-		err := e.queue(params[0])
-		e.unlock()
-		if err != nil {
-			return "", err
-		}
-		return e.transferResult(ctx, params[0])
+		return e.pull(ctx, params)
 	}
 	if action == "repo status" || action == "peer list" || action == "job list" || action == "blob list" {
 		if len(params) != 0 {
@@ -168,7 +160,8 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if err := e.update(func(s *record) { s.Conflict = ""; s.LastError = "" }); err != nil {
 			return "", err
 		}
-		return e.schedule(ctx, true, false, true)
+		exchange, err := e.schedule(ctx, true, false, true)
+		return strings.TrimSpace("Resolved the local merge conflict. " + exchange), err
 	case "peer pair":
 		if len(params) != 1 {
 			break
@@ -232,8 +225,8 @@ func (j Job) ACKDetail() string {
 	}
 }
 
-func (e *Engine) transferResult(ctx context.Context, path string) (string, error) {
-	ack, err := e.deliver(ctx, path)
+func (e *Engine) transferResult(ctx context.Context, path, expectedCID string) (string, error) {
+	ack, err := e.deliverVersion(ctx, path, expectedCID)
 	if err != nil {
 		return "Transfer saved for retry", err
 	}
@@ -248,14 +241,49 @@ func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool) (string
 	if err := e.update(func(s *record) { s.Fetch = s.Fetch || fetch; s.Commit = s.Commit || commit; s.Push = s.Push || push }); err != nil {
 		return "", err
 	}
-	if err := e.runMetadata(ctx); err != nil {
-		return "Pending metadata work (see repo status)", err
+	before := e.view()
+	oldHead, readBefore := gitstore.Head(e.root)
+	runErr := e.runMetadata(ctx)
+	newHead, readAfter := gitstore.Head(e.root)
+	after := e.view()
+	published := 0
+	for peer, commit := range after.Sent {
+		if before.Sent[peer] != commit {
+			published++
+		}
 	}
-	head, err := gitstore.Head(e.root)
-	if head == "" {
-		return "Metadata is up to date (empty repo)", err
+	var lines []string
+	if readBefore == nil && readAfter == nil {
+		switch {
+		case oldHead != newHead:
+			lines = append(lines, fmt.Sprintf("Local history changed from %s to %s.", commitLabel(oldHead), commitLabel(newHead)))
+		case published != 0 || runErr != nil || after.Published.Commit != before.Published.Commit:
+			lines = append(lines, "Local history unchanged ("+commitLabel(newHead)+").")
+		default:
+			lines = append(lines, "No metadata changes ("+commitLabel(newHead)+").")
+		}
 	}
-	return "Metadata is up to date at " + head, err
+	if published == 1 {
+		lines = append(lines, "Published to 1 peer.")
+	} else if published > 1 {
+		lines = append(lines, fmt.Sprintf("Published to %d peers.", published))
+	} else if after.Published.Commit != before.Published.Commit && oldHead == newHead {
+		lines = append(lines, "Prepared the local commit for sharing.")
+	}
+	if len(after.Peers) == 0 {
+		lines = append(lines, "No peers paired.")
+	}
+	if runErr != nil {
+		lines = append(lines, "Metadata work remains pending. See repo status.")
+	}
+	return strings.Join(lines, " "), errors.Join(runErr, readBefore, readAfter)
+}
+
+func commitLabel(oid string) string {
+	if oid == "" {
+		return "empty repo"
+	}
+	return oid[:min(12, len(oid))]
 }
 func (e *Engine) rules(args []string) (string, error) {
 	r := e.view().Rules
@@ -305,8 +333,11 @@ func (e *Engine) describe(action string) (string, error) {
 			return "No peers paired", nil
 		}
 	case "job list":
-		for _, j := range s.Jobs {
+		for _, j := range e.TransferJobs() {
 			columns := []string{j.State, j.Path, j.CID}
+			if j.TransferPhase != "" {
+				columns = append(columns, fmt.Sprintf("%s (%d/%d bytes)", j.TransferPhase, j.ReceivedBytes, j.Size))
+			}
 			if j.Error != "" {
 				columns = append(columns, j.Error)
 			}

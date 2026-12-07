@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,9 +49,16 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		fmt.Fprint(out, msg)
 		return err
 	}
-	for i, arg := range args {
+	helpArgs := args
+	if len(args) >= 2 && args[0] == "blob" && args[1] == "pull" {
+		if marker := slices.Index(args[2:], "--"); marker >= 0 {
+			helpArgs = args[:2+marker]
+			args = append(slices.Clone(helpArgs), args[3+marker:]...)
+		}
+	}
+	for i, arg := range helpArgs {
 		if arg == "--help" || arg == "-h" {
-			msg, err := help(args[:i])
+			msg, err := help(helpArgs[:min(i, 2)])
 			fmt.Fprint(out, msg)
 			return err
 		}
@@ -60,6 +68,10 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		parts = 1
 	}
 	if len(args) < parts {
+		if args[0] == "repo" {
+			fmt.Fprint(out, repoOverview)
+			return nil
+		}
 		msg, err := help(args)
 		fmt.Fprint(out, msg)
 		return err
@@ -70,6 +82,13 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		return fmt.Errorf("unknown command %q; run muh-disk --help", name)
 	}
 	params := args[parts:]
+	if name == "daemon run" && len(params) == 1 && params[0] == "--all" {
+		return serveRegistry(ctx, diag, 3*time.Second)
+	}
+	if name == "repo update" && len(params) == 1 && strings.HasPrefix(params[0], "--port=") {
+		params = []string{"--port", strings.TrimPrefix(params[0], "--port=")}
+		args = append(slices.Clone(args[:parts]), params...)
+	}
 	if name == "repo list" && len(params) == 0 {
 		msg, err := listRepos()
 		printOutput(out, msg)
@@ -111,7 +130,7 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		return err
 	}
 	if name == "daemon run" {
-		return daemon(ctx, root, address, diag)
+		return daemon(ctx, root, address, diag, nil)
 	}
 	if name == "daemon status" || name == "daemon stop" {
 		reply, served, err := localRequest(ctx, address, args)
@@ -126,6 +145,14 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		}
 		return consume(out, reply)
 	}
+	changePort := name == "repo update" && len(params) == 2 && params[0] == "--port"
+	if name == "repo open" || name == "repo create" || name == "repo delete" || changePort {
+		lock, err := lockEnrollments(ctx)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+	}
 	reply, lock, err := connectOrLock(ctx, address, args)
 	if err != nil {
 		return err
@@ -134,8 +161,14 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		defer lock.Close()
 		switch name {
 		case "repo create":
-			err = engine.CreateWithTTL(root, create.name, create.port, create.ttl)
-			reply.Output = "Enrolled " + root
+			roots, readErr := registeredRoots()
+			if readErr != nil {
+				return readErr
+			}
+			err = engine.CreateWithRegistry(root, create.name, create.port, create.ttl, roots)
+			if err == nil {
+				reply.Output = "Enrolled " + root
+			}
 		case "repo open":
 			var e *engine.Engine
 			e, err = engine.Open(root)
@@ -144,6 +177,22 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 				reply.Output = "Opened " + root
 			}
 		default:
+			if changePort {
+				roots, err := registeredRoots()
+				if err != nil {
+					return err
+				}
+				port, _ := strconv.Atoi(params[1]) // checkArgs accepts a number or "auto" (zero).
+				if err = engine.SetListenPort(root, port, roots); err != nil {
+					return err
+				}
+				if port == 0 {
+					reply.Output = "Assigned an available listen port. Run muh-disk whoami for this repo’s new pairing address."
+				} else {
+					reply.Output = fmt.Sprintf("Listen port set to %d. Update this device’s address on its peers.", port)
+				}
+				break
+			}
 			e, openErr := engine.Open(root)
 			if openErr != nil {
 				return openErr
@@ -234,7 +283,7 @@ func parseSetup(args []string) (setup, error) {
 	if err != nil {
 		return setup{}, err
 	}
-	s := setup{name: host, port: 4771, ttl: "full"}
+	s := setup{name: host, ttl: "full"}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		key, value, hasValue := strings.Cut(arg, "=")
@@ -280,8 +329,30 @@ func parseSetup(args []string) (setup, error) {
 
 func checkArgs(cmd usage, params []string) error {
 	switch cmd.name {
+	case "daemon run":
+		if len(params) != 0 && !slices.Equal(params, []string{"--all"}) {
+			return errors.New("expected no arguments or --all")
+		}
+	case "blob pull":
+		// Selection is resolved against the committed catalog by the engine.
+		return nil
 	case "repo commit":
 		return pairs(params, "--delete", "--restore")
+	case "repo update":
+		if len(params) == 1 && params[0] != "--port" {
+			return nil
+		}
+		if len(params) == 2 && params[0] == "--port" {
+			if params[1] == "auto" {
+				return nil
+			}
+			n, err := strconv.Atoi(params[1])
+			if err == nil && n >= 1 && n <= 65535 {
+				return nil
+			}
+			return errors.New("port must be between 1 and 65535")
+		}
+		return errors.New("expected a device label or --port PORT")
 	case "repo rules":
 		return pairs(params, "--mime", "--min-bytes", "--original-ttl")
 	case "mime update":
@@ -320,10 +391,10 @@ func pairs(args []string, keys ...string) error {
 	return nil
 }
 
-func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer) error {
+func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer, onStop func()) error {
 	lock, err := lockRepo(addr)
 	if errors.Is(err, syscall.EADDRINUSE) {
-		return errors.New("this repository is busy; check daemon status")
+		return errRepoBusy
 	}
 	if err != nil {
 		return err
@@ -334,16 +405,22 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 		return err
 	}
 	defer e.Close()
+	peerListener, err := e.Listen(ctx)
+	if err != nil {
+		return err
+	}
 	ln, err := net.ListenUnix("unix", addr)
 	if err != nil {
+		peerListener.Close()
 		return err
 	}
 	defer ln.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	serveDone := make(chan error, 1)
-	go func() { serveDone <- e.Serve(ctx) }()
+	go func() { serveDone <- e.ServeListener(ctx, peerListener) }()
 	var workers sync.WaitGroup
+	var stopped sync.Once
 	workers.Add(2)
 	go func() {
 		defer workers.Done()
@@ -352,8 +429,13 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 			case len(args) == 2 && args[0] == "daemon" && args[1] == "status":
 				return result{Output: daemonPID()}
 			case len(args) == 2 && args[0] == "daemon" && args[1] == "stop":
+				if onStop != nil {
+					stopped.Do(onStop)
+				}
 				cancel()
 				return result{Output: "Stopping daemon"}
+			case len(args) == 4 && args[0] == "repo" && args[1] == "update" && args[2] == "--port":
+				return result{Error: "stop the daemon for this repository before changing its listen port"}
 			case len(args) >= 2 && args[0] == "repo" && args[1] == "create":
 				return result{Error: "this worktree is already open"}
 			case len(args) >= 2 && args[0] == "repo" && args[1] == "open":

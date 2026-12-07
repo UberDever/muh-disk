@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 )
 
 func registryDir() (string, error) {
@@ -18,8 +22,12 @@ func registryDir() (string, error) {
 	return filepath.Join(dir, "muh-disk", "native", "repos"), nil
 }
 
-// One pointer file per worktree keeps unrelated enrollments independent and
-// allows two repo create/delete operations to complete concurrently.
+func registrationPath(dir, canonicalRoot string) string {
+	return filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(canonicalRoot))))
+}
+
+// One pointer file per worktree keeps the local registry independent of
+// each repo’s identity, rules, port and transfer state.
 func register(root string, enroll bool) error {
 	dir, err := registryDir()
 	if err != nil {
@@ -29,13 +37,16 @@ func register(root string, enroll bool) error {
 	if err != nil {
 		return err
 	}
-	dst := filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(path))))
+	dst := registrationPath(dir, path)
 	if !enroll {
 		err := os.Remove(dst)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return syncRegistry(dir)
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -56,17 +67,28 @@ func register(root string, enroll bool) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(tmp.Name(), dst)
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return err
+	}
+	return syncRegistry(dir)
+}
+func syncRegistry(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
-func listRepos() (string, error) {
+func registeredRoots() ([]string, error) {
 	dir, err := registryDir()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return nil, err
 	}
 	var paths []string
 	for _, entry := range entries {
@@ -78,10 +100,32 @@ func listRepos() (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		paths = append(paths, string(data))
 	}
 	sort.Strings(paths)
-	return strings.Join(paths, "\n"), nil
+	return paths, nil
+}
+
+func listRepos() (string, error) {
+	paths, err := registeredRoots()
+	return strings.Join(paths, "\n"), err
+}
+
+// Keep the path-list read, port reservation and enrollment-pointer publication
+// together across processes without another registry file or a stale lock.
+func lockEnrollments(ctx context.Context) (*net.UnixConn, error) {
+	addr := &net.UnixAddr{Name: fmt.Sprintf("@muh-disk-enroll-%d", os.Geteuid()), Net: "unixgram"}
+	for {
+		lock, err := net.ListenUnixgram("unixgram", addr)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return lock, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
 }

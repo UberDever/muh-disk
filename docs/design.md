@@ -108,9 +108,12 @@ Brief: System fetches the metadata from other peers
 
 ## UC6 PullBlobs
 
-Brief: System asynchronously transfers files FROM the destination
+Brief: User downloads files from peers into the current repository.
 
-- System transfers a file
+- The user selects **Receive all** to download every blob in the synced
+  registry, or selects particular files or a filename pattern. This is a
+  manual action. Syncing metadata alone leaves blob transfers idle.
+- Save the selected transfers to the local job queue before receiving bytes.
 - On app shutdown: transfer and its remembered
 - On resume: destination is validated, transfer is proceeded
 - On cancel: nothing is cleaned up

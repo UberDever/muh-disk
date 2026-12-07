@@ -28,14 +28,19 @@ type Peer struct {
 	ID      string
 }
 
+// Limit silence during each block request. A transfer can run as long as it
+// receives bytes, and can continue on another peer after a connection stalls.
+const defaultBlockIdleTimeout = 10 * time.Second
+
 type Node struct {
 	diskBlocks
-	staging    string
-	stageCache *archiveCache
-	id         string
-	cert       tls.Certificate
-	mu         sync.Mutex
-	clients    map[Peer]*http.Client
+	staging          string
+	stageCache       *archiveCache
+	id               string
+	cert             tls.Certificate
+	mu               sync.Mutex
+	clients          map[Peer]*http.Client
+	blockIdleTimeout time.Duration
 }
 
 func (n *Node) ID() string { return n.id }
@@ -86,7 +91,7 @@ func Open(stateDir string) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Node{diskBlocks: diskBlocks(blocks), staging: staging, stageCache: newArchiveCache(), id: fingerprint(pub), cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, clients: make(map[Peer]*http.Client)}, nil
+	return &Node{diskBlocks: diskBlocks(blocks), staging: staging, stageCache: newArchiveCache(), id: fingerprint(pub), cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, clients: make(map[Peer]*http.Client), blockIdleTimeout: defaultBlockIdleTimeout}, nil
 }
 
 func loadSeed(dir string) ([]byte, error) {

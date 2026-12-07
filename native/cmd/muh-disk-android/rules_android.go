@@ -69,7 +69,7 @@ func (p *panel) retentionForm(g layout.Context) {
 	}
 	switch p.retention.Value {
 	case "full":
-		p.note("TTL is off. This device keeps completed downloads and records delivery ACKs. Publish metadata to share them.")
+		p.note("TTL is off. This device keeps completed downloads and records delivery ACKs. Sync metadata to share them.")
 	case "duration":
 		p.field("Retention period", "7d or 12h", &p.originalTTL)
 		p.note("Cleanup removes unchanged local files after the timer expires. Downloads under this policy send no delivery ACK.")
@@ -80,7 +80,7 @@ func (p *panel) retentionForm(g layout.Context) {
 func (p *panel) receiptPolicy() string {
 	switch ttl := p.state.Rules.OriginalTTL; {
 	case ttl == 0:
-		return "Full retention · this device records a delivery receipt for each completed download."
+		return "Full retention · each completed download records a receipt. Sync metadata to share it."
 	case ttl < 0:
 		return "Immediate expiry · downloads are temporary and send no delivery receipt."
 	default:
@@ -107,7 +107,7 @@ func (p *panel) mimeLink(g layout.Context) {
 }
 
 func (p *panel) mimePage(g layout.Context) {
-	p.note("Matching files use blob storage. Set the size threshold separately in Repository settings.")
+	p.note("Matching files use blob storage. Set the size threshold separately in Settings.")
 	if p.editingMIME != "" {
 		p.field("Replace "+p.editingMIME, "image/*", &p.mime)
 		p.button(g, "update-mime", "Save MIME rule", true, p.busy == "" && strings.TrimSpace(p.mime.Text()) != "", func() {

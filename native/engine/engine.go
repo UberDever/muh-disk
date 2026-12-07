@@ -25,11 +25,13 @@ const DefaultPort = 4771
 var ErrDetached = errors.New("repository is detached; create it again at this path to re-enroll")
 
 type Job struct {
-	ACKKnown     bool `json:",omitempty"`
-	Acknowledged bool
-	Path, CID    string
-	Size         int64
-	State, Error string
+	ReceivedBytes int64  `json:"-"`
+	TransferPhase string `json:"-"`
+	ACKKnown      bool   `json:",omitempty"`
+	Acknowledged  bool
+	Path, CID     string
+	Size          int64
+	State, Error  string
 }
 type LocalFile = catalog.LocalFile
 
@@ -64,11 +66,13 @@ type record struct {
 }
 type Engine struct {
 	root, statePath string
+	identity        repoIdentity
 	node            *content.Node
 	mu              sync.Mutex
 	state           record
 	serial          chan struct{}
 	cancelJobs      map[string]context.CancelFunc
+	progress        map[string]transferProgress
 	serviceCtx      context.Context
 	stop            context.CancelFunc
 }
@@ -150,6 +154,13 @@ func Create(root, name string, port int) error {
 
 // CreateWithTTL sets the local retention policy only when first enrolling a repository.
 func CreateWithTTL(root, name string, port int, ttl string) error {
+	return CreateWithRegistry(root, name, port, ttl, nil)
+}
+
+// CreateWithRegistry enrolls a worktree and persists its local TCP port. The
+// caller serializes enrollment through registration in its device path list.
+// A zero port selects the first free candidate starting at DefaultPort.
+func CreateWithRegistry(root, name string, port int, ttl string, registered []string) error {
 	duration, err := parseTTL(ttl)
 	if err != nil {
 		return err
@@ -157,10 +168,7 @@ func CreateWithTTL(root, name string, port int, ttl string) error {
 	if strings.TrimSpace(root) == "" {
 		return errors.New("choose a repository directory")
 	}
-	if port == 0 {
-		port = DefaultPort
-	}
-	if port < 1 || port > 65535 {
+	if port < 0 || port > 65535 {
 		return errors.New("port must be 1–65535")
 	}
 	// A repo starts at an explicit root; never accidentally enroll inside a parent's checkout.
@@ -185,6 +193,37 @@ func CreateWithTTL(root, name string, port int, ttl string) error {
 	if _, err := os.Stat(filepath.Join(abs, ".git", "muh-disk")); err == nil {
 		return errors.New("this is a Termux/SSH prototype repository. Choose a new native worktree and copy your files into it")
 	}
+	if existingRoot, statePath, err := location(abs); err == nil {
+		previous, err := readRecord(statePath)
+		if err == nil {
+			if port != 0 && port != previous.Port {
+				return fmt.Errorf("this repo already uses port %d; change the port explicitly in repository settings", previous.Port)
+			}
+			if !previous.Detached {
+				return nil
+			}
+			// Re-enrollment keeps the saved port. Check it is still available.
+			ln, err := reservePort(existingRoot, previous.Port, registered)
+			if err != nil {
+				return err
+			}
+			defer ln.Close()
+			previous.Detached = false
+			return atomicRecord(statePath, previous)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	ln, err := reservePort("", port, registered)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	port = ln.Addr().(*net.TCPAddr).Port
 	if err := os.MkdirAll(abs, 0755); err != nil {
 		return err
 	}
@@ -201,17 +240,6 @@ func CreateWithTTL(root, name string, port int, ttl string) error {
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	previous, err := readRecord(path)
-	if err == nil {
-		if !previous.Detached {
-			return nil
-		}
-		previous.Detached = false
-		return atomicRecord(path, previous)
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	n, err := content.Open(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -226,6 +254,10 @@ func Open(root string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	identity, err := captureIdentity(root, path)
+	if err != nil {
+		return nil, fmt.Errorf("open native repo (use repo create first): %w", err)
+	}
 	s, err := readRecord(path)
 	if err != nil {
 		return nil, fmt.Errorf("open native repo (use repo create first): %w", err)
@@ -238,7 +270,11 @@ func Open(root string) (*Engine, error) {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	e := &Engine{root: root, statePath: path, node: n, state: s, serial: make(chan struct{}, 1), cancelJobs: map[string]context.CancelFunc{}, serviceCtx: ctx, stop: stop}
+	e := &Engine{root: root, statePath: path, identity: identity, node: n, state: s, serial: make(chan struct{}, 1), cancelJobs: map[string]context.CancelFunc{}, progress: map[string]transferProgress{}, serviceCtx: ctx, stop: stop}
+	if err = e.CheckIdentity(); err != nil {
+		e.Close()
+		return nil, err
+	}
 	if err = e.migrateStages(ctx); err != nil {
 		e.Close()
 		return nil, fmt.Errorf("open previous staging data: %w", err)
@@ -263,6 +299,9 @@ func (e *Engine) update(fn func(*record)) error {
 	if reflect.DeepEqual(s, e.state) {
 		return nil
 	}
+	if err = e.CheckIdentity(); err != nil {
+		return err
+	}
 	if err = atomicRecord(e.statePath, s); err != nil {
 		return err
 	}
@@ -275,6 +314,10 @@ func (e *Engine) view() record { e.mu.Lock(); defer e.mu.Unlock(); return e.stat
 func (e *Engine) lock(ctx context.Context) error {
 	select {
 	case e.serial <- struct{}{}:
+		if err := e.CheckIdentity(); err != nil {
+			e.unlock()
+			return err
+		}
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -297,8 +340,11 @@ func (e *Engine) invitations(port int) []string {
 	return slices.Compact(a)
 }
 func (e *Engine) Snapshot() (Status, error) {
+	if err := e.CheckIdentity(); err != nil {
+		return Status{}, err
+	}
 	s := e.view()
-	v := Status{Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: slices.Clone(s.Jobs), LastError: s.LastError}
+	v := Status{Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: e.TransferJobs(), LastError: s.LastError}
 	if s.Fetch {
 		v.Pending = append(v.Pending, "fetch")
 	}
@@ -321,20 +367,47 @@ func (e *Engine) Snapshot() (Status, error) {
 	v.Receipts, err = catalog.Receipts(e.root)
 	return v, err
 }
+
+// Listen binds the saved port. The caller owns the listener until it passes
+// it to ServeListener. A bind error leaves the repository settings intact.
+func (e *Engine) Listen(ctx context.Context) (net.Listener, error) {
+	if err := e.CheckIdentity(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := e.serviceCtx.Err(); err != nil {
+		return nil, err
+	}
+	port := e.view().Port
+	var config net.ListenConfig
+	ln, err := config.Listen(ctx, "tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return nil, fmt.Errorf("listen for repository %s on port %d: %w", e.root, port, err)
+	}
+	return ln, nil
+}
+
 func (e *Engine) Serve(ctx context.Context) error {
+	ln, err := e.Listen(ctx)
+	if err != nil {
+		return err
+	}
+	return e.ServeListener(ctx, ln)
+}
+
+// ServeListener takes ownership of ln and closes it on shutdown. Cancelling
+// ctx or closing the engine ends this repository's server.
+func (e *Engine) ServeListener(ctx context.Context, ln net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	unhook := context.AfterFunc(e.serviceCtx, cancel)
 	defer unhook()
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", e.view().Port))
-	if err != nil {
-		return err
-	}
-	defer ln.Close()
 	return e.node.Serve(ctx, ln, content.Hooks{
 		Allow: func(id string) bool {
 			s := e.view()
-			return !s.Detached && slices.ContainsFunc(s.Peers, func(p content.Peer) bool { return p.ID == id })
+			return !s.Detached && slices.ContainsFunc(s.Peers, func(p content.Peer) bool { return p.ID == id }) && e.CheckIdentity() == nil
 		},
 		Head: func(context.Context) (content.Tip, error) { return e.view().Published, nil },
 		Announce: func(_ context.Context, id string, t content.Tip) error {

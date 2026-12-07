@@ -12,38 +12,52 @@ import (
 func jobIndex(jobs []Job, path string) int {
 	return slices.IndexFunc(jobs, func(j Job) bool { return j.Path == path })
 }
-func (e *Engine) queue(path string) error {
-	blobs, err := catalog.List(e.root)
-	if err != nil {
-		return err
-	}
-	i := slices.IndexFunc(blobs, func(b catalog.Blob) bool { return b.Path == path })
-	if i < 0 {
-		return fmt.Errorf("no committed blob at %q", path)
-	}
-	b := blobs[i]
-	j := Job{Path: b.Path, CID: b.CID, Size: b.Size, State: "queued"}
-	e.mu.Lock()
-	active := e.cancelJobs[path] != nil
-	e.mu.Unlock()
-	if active {
-		return errors.New("transfer already in progress")
-	}
-	return e.update(func(s *record) {
-		k := jobIndex(s.Jobs, path)
-		if k < 0 {
-			s.Jobs = append(s.Jobs, j)
-		} else {
-			s.Jobs[k] = j
-		}
-	})
+
+type transferProgress struct {
+	cid, phase string
+	bytes      int64
 }
-func (e *Engine) jobAction(action, path string) error {
-	if err := e.lock(context.Background()); err != nil {
+
+// TransferJobs reads the current queue and byte counts without scanning the
+// repository or touching the on-disk state. Only the active attempt owns progress.
+func (e *Engine) TransferJobs() []Job {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	jobs := slices.Clone(e.state.Jobs)
+	for i := range jobs {
+		j := &jobs[i]
+		if p, ok := e.progress[j.Path]; ok && j.State == "transferring" && j.CID == p.cid {
+			j.TransferPhase, j.ReceivedBytes = p.phase, p.bytes
+		}
+	}
+	return jobs
+}
+
+// QueueJob updates a persisted transfer without waiting for any network I/O.
+// Tick handles resumed and retried jobs after this operation returns.
+func (e *Engine) QueueJob(ctx context.Context, action, path string) (string, error) {
+	switch action {
+	case "resume", "retry", "pause", "cancel":
+	default:
+		return "", fmt.Errorf("unknown job action %q", action)
+	}
+	err := e.jobAction(ctx, action, path)
+	return "Transfer " + path, err
+}
+
+func (e *Engine) jobAction(ctx context.Context, action, path string) error {
+	if err := e.lock(ctx); err != nil {
 		return err
 	}
 	defer e.unlock()
-	if jobIndex(e.view().Jobs, path) < 0 {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s := e.view()
+	if s.Detached {
+		return ErrDetached
+	}
+	if jobIndex(s.Jobs, path) < 0 {
 		return fmt.Errorf("no transfer for %q", path)
 	}
 	state := "queued"
@@ -64,6 +78,10 @@ func (e *Engine) jobAction(action, path string) error {
 	return nil
 }
 func (e *Engine) deliver(ctx context.Context, path string) (*bool, error) {
+	return e.deliverVersion(ctx, path, "")
+}
+
+func (e *Engine) deliverVersion(ctx context.Context, path, expectedCID string) (*bool, error) {
 	// Register a single active writer for this path, including during simultaneous Tick and a manual pull.
 	if err := e.lock(ctx); err != nil {
 		return nil, err
@@ -75,6 +93,10 @@ func (e *Engine) deliver(ctx context.Context, path string) (*bool, error) {
 		return nil, nil
 	}
 	j := s.Jobs[i]
+	if expectedCID != "" && j.CID != expectedCID {
+		e.unlock()
+		return nil, nil
+	}
 	if j.State == "received" && (j.ACKKnown || j.Acknowledged) {
 		e.unlock()
 		return &j.Acknowledged, nil
@@ -93,14 +115,29 @@ func (e *Engine) deliver(ctx context.Context, path string) (*bool, error) {
 	e.cancelJobs[path] = cancel
 	e.mu.Unlock()
 	stopHook := context.AfterFunc(e.serviceCtx, cancel)
-	defer func() { stopHook(); cancel(); e.mu.Lock(); delete(e.cancelJobs, path); e.mu.Unlock() }()
+	defer func() {
+		stopHook()
+		cancel()
+		e.mu.Lock()
+		delete(e.cancelJobs, path)
+		delete(e.progress, path)
+		e.mu.Unlock()
+	}()
 	err := e.update(func(s *record) { s.Jobs[i].State = "transferring"; s.Jobs[i].Error = "" })
 	e.unlock()
 	if err != nil {
 		return nil, err
 	}
 	b := catalog.Blob{Path: j.Path, CID: j.CID, Size: j.Size}
-	err = catalog.Install(ctx, e.root, b, e.node, s.Peers)
+	report := func(phase string, bytes int64) {
+		e.mu.Lock()
+		e.progress[path] = transferProgress{cid: b.CID, phase: phase, bytes: bytes}
+		e.mu.Unlock()
+	}
+	err = catalog.InstallWithProgress(ctx, e.root, b, e.node, s.Peers, report)
+	if err == nil {
+		report("finalizing", b.Size)
+	}
 	if lockErr := e.lock(context.Background()); lockErr != nil {
 		return nil, errors.Join(err, lockErr)
 	}

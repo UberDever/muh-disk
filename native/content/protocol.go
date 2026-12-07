@@ -40,6 +40,13 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 		ln.Close()
 		return errors.New("incomplete peer handlers")
 	}
+	allowed := func(r *http.Request) bool {
+		if r.TLS == nil || len(r.TLS.PeerCertificates) != 1 {
+			return false
+		}
+		id, err := certID(r.TLS.PeerCertificates[0])
+		return err == nil && h.Allow(id)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ipfs/{cid}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("cid")
@@ -55,6 +62,12 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 		}
 		if err != nil {
 			http.Error(w, "unavailable block", http.StatusInternalServerError)
+			return
+		}
+		// Reading a retained block can take time. Check again before sending
+		// the bytes in case the worktree or its peer list changed meanwhile.
+		if !allowed(r) {
+			http.Error(w, "repository or pairing changed", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/vnd.ipld.raw")
@@ -94,12 +107,9 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS != nil && len(r.TLS.PeerCertificates) == 1 {
-			id, err := certID(r.TLS.PeerCertificates[0])
-			if err == nil && h.Allow(id) {
-				mux.ServeHTTP(w, r)
-				return
-			}
+		if allowed(r) {
+			mux.ServeHTTP(w, r)
+			return
 		}
 		http.Error(w, "unpaired device: add this device on the receiving peer", http.StatusForbidden)
 	})
@@ -139,18 +149,45 @@ func (n *Node) request(ctx context.Context, p Peer, method, path string, body io
 	return resp, nil
 }
 
+// A block can take a long time on a slow link. Reset the inactivity timer
+// after each read, including the final bytes returned alongside EOF.
+type blockReader struct {
+	r       io.Reader
+	timer   *time.Timer
+	timeout time.Duration
+}
+
+func (b blockReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if n > 0 {
+		b.timer.Reset(b.timeout)
+	}
+	return n, err
+}
+
 func (n *Node) fetchBlock(ctx context.Context, p Peer, c cid.Cid, root string) ([]byte, error) {
-	// Only individual verified blocks are retried. Bound time spent on a
-	// failed provider, even if it sent HTTP headers and then disconnected.
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := n.blockIdleTimeout
+	timer := time.AfterFunc(idle, func() {
+		cancel(fmt.Errorf("peer %s sent no block data for %s", p.Address, idle))
+	})
+	defer timer.Stop()
 	resp, err := n.request(ctx, p, http.MethodGet, "/ipfs/"+c.String()+"?format=raw&root="+url.QueryEscape(root), nil)
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBlockSize+1))
+	timer.Reset(idle)
+	reader := blockReader{r: resp.Body, timer: timer, timeout: idle}
+	data, err := io.ReadAll(io.LimitReader(reader, maxBlockSize+1))
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
 		return nil, err
 	}
 	if err := checked(c, data); err != nil {
