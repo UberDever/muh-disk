@@ -127,6 +127,7 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		printOutput(out, msg)
 		return err
 	}
+	var forceDelete bool
 	var create setup
 	var err error
 	switch name {
@@ -135,6 +136,22 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		if err == nil && create.path != "" {
 			root = joinRoot(root, create.path)
 		}
+	case "repo delete":
+		var path string
+		for _, value := range params {
+			switch {
+			case value == "--force" && !forceDelete:
+				forceDelete = true
+			case value != "" && !strings.HasPrefix(value, "-") && path == "":
+				path = value
+			default:
+				err = errors.New("expected at most one path and one --force")
+			}
+		}
+		if path != "" {
+			root = joinRoot(root, path)
+		}
+		args = []string{"repo", "delete"}
 	case "repo open":
 		if len(params) > 1 {
 			err = errors.New("expected at most one worktree path")
@@ -160,6 +177,11 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
+		return err
+	}
+	if forceDelete {
+		message, err := forgetRegistration(ctx, root)
+		printOutput(out, message)
 		return err
 	}
 	address, err := controlAddress(root)
@@ -232,6 +254,9 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 			}
 			e, openErr := engine.Open(root)
 			if openErr != nil {
+				if name == "repo delete" && errors.Is(openErr, os.ErrNotExist) {
+					return fmt.Errorf("%w; use repo delete --force with the path from repo list", openErr)
+				}
 				return openErr
 			}
 			reply.Output, err = e.Do(ctx, args...)

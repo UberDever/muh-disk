@@ -40,15 +40,18 @@ func controlAddress(root string) (*net.UnixAddr, error) {
 			if err != nil {
 				return nil, err
 			}
-			sum := sha256.Sum256([]byte(filepath.Join(resolved, tail)))
-			name := fmt.Sprintf("@muh-disk-%d-%x", os.Geteuid(), sum[:24])
-			return &net.UnixAddr{Net: "unix", Name: name}, nil
+			return registeredAddress(filepath.Join(resolved, tail)), nil
 		}
 		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(base) == base {
 			return nil, err
 		}
 		base = filepath.Dir(base)
 	}
+}
+
+func registeredAddress(path string) *net.UnixAddr {
+	sum := sha256.Sum256([]byte(path))
+	return &net.UnixAddr{Net: "unix", Name: fmt.Sprintf("@muh-disk-%d-%x", os.Geteuid(), sum[:24])}
 }
 
 // An abstract socket has no filesystem permissions. Authenticate both the

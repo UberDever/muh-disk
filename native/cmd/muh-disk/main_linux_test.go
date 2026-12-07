@@ -260,3 +260,48 @@ func TestBlobPullAllPatternsAndLiteralArguments(t *testing.T) {
 		verify(name)
 	}
 }
+
+func TestForgetMissingRegisteredRepo(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	a, b := filepath.Join(tmp, "test2"), filepath.Join(tmp, "test3")
+	runOK := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(t.Context(), args, &out, io.Discard); err != nil {
+			t.Fatal(args, err)
+		}
+		return out.String()
+	}
+	runOK("repo", "create", a)
+	runOK("repo", "create", b)
+	if err := os.Rename(a, a+"-saved"); err != nil {
+		t.Fatal(err)
+	}
+	runOK("-C", a, "repo", "delete", "--force")
+	if _, err := os.Stat(a); !os.IsNotExist(err) {
+		t.Fatal("missing directory recreated", err)
+	}
+	if got := runOK("repo", "list"); got != b+"\n" {
+		t.Fatal(got)
+	}
+	runOK("repo", "delete", "--force", a)
+	if err := os.Rename(a+"-saved", a); err != nil {
+		t.Fatal(err)
+	}
+	runOK("repo", "open", a)
+	if err := os.Rename(a, a+"-saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b, a); err != nil {
+		t.Fatal(err)
+	}
+	runOK("repo", "delete", a, "--force")
+	if got := runOK("repo", "list"); got != b+"\n" {
+		t.Fatal("forgot symlink target", got)
+	}
+	runOK("repo", "delete", b)
+	if got := runOK("repo", "list"); got != "" {
+		t.Fatal(got)
+	}
+}

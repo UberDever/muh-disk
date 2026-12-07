@@ -154,7 +154,9 @@ muh-disk -C "$HOME/disk" daemon status
 muh-disk -C "$HOME/disk" daemon stop
 ```
 
-For example, `muh-disk -C ~/work repo delete` detaches the selected worktree and leaves its files and Git history on disk. Use `repo create` at the same path to re-enroll it. `repo open PATH` adds an existing, enrolled worktree to this user's list. The local path list is under `${XDG_CONFIG_HOME:-$HOME/.config}/muh-disk/native/repos/`. Repo settings and transfer jobs live in `.git/muh-disk-native/state.json` inside the worktree. Repo identity, blocks and Git history also live with the worktree.
+If the folder was already removed, use the exact path printed by `muh-disk repo list`, for example `muh-disk repo delete --force /home/uber/test2`. This stops its daemon and removes its local registration.
+
+For an existing folder, `muh-disk -C ~/work repo delete` detaches the selected worktree and leaves its files and Git history on disk. Use `repo create` at the same path to re-enroll it. `repo open PATH` adds an existing, enrolled worktree to this user's list. The local path list is under `${XDG_CONFIG_HOME:-$HOME/.config}/muh-disk/native/repos/`. Repo settings and transfer jobs live in `.git/muh-disk-native/state.json` inside the worktree. Repo identity, blocks and Git history also live with the worktree.
 
 Run `muh-disk repo` for everyday commands and `muh-disk repo --help` for the full list. `repo fetch` and `repo push` are one-way controls under **More sync options** on Android. Add `--help` to any command for details.
 

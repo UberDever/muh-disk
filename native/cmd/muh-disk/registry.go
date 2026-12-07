@@ -39,14 +39,7 @@ func register(root string, enroll bool) error {
 	}
 	dst := registrationPath(dir, path)
 	if !enroll {
-		err := os.Remove(dst)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		return syncRegistry(dir)
+		return removeRegistration(dir, path)
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -72,6 +65,54 @@ func register(root string, enroll bool) error {
 	}
 	return syncRegistry(dir)
 }
+func removeRegistration(dir, path string) error {
+	if err := os.Remove(registrationPath(dir, path)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return syncRegistry(dir)
+}
+
+// The registry already stores the canonical path. Resolving it again would
+// fail for a removed directory or could follow its replacement into another repo.
+func forgetRegistration(ctx context.Context, path string) (string, error) {
+	lock, err := lockEnrollments(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	dir, err := registryDir()
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(registrationPath(dir, path))
+	if errors.Is(err, os.ErrNotExist) {
+		return "Already absent from repo list: " + path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if string(data) != path {
+		return "", fmt.Errorf("registration path mismatch for %s", path)
+	}
+	reply, owner, err := connectOrLock(ctx, registeredAddress(path), []string{"daemon", "stop"})
+	if err != nil {
+		return "", err
+	}
+	if owner != nil {
+		defer owner.Close()
+	}
+	if reply.Error != "" {
+		return "", errors.New(reply.Error)
+	}
+	if err := removeRegistration(dir, path); err != nil {
+		return "", err
+	}
+	return "Forgot " + path, nil
+}
+
 func syncRegistry(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {

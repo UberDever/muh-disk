@@ -25,7 +25,7 @@ var commands = []usage{
 	{"repo sync", "", "Fetch and publish committed metadata, including delivery receipts. The result shows whether your local commit changed and how many peers received an update. Use repo commit to record new local edits. Use repo blob pull to receive file contents stored as blobs."},
 	{"repo open", "[PATH]", "Register an existing native worktree in the local repository list. Use -C PATH or cd PATH to target it in future commands."},
 	{"repo update", "NAME | --port auto|PORT", "Set this repo’s local device label, or change its listening port while its daemon is stopped. Use --port auto to assign a free port. After changing the port, restart the daemon and use whoami to give the updated invitation to this repo’s peers."},
-	{"repo delete", "", "Detach this worktree from muh-disk and stop its running daemon. Your files and Git history stay on disk."},
+	{"repo delete", "[PATH] [--force]", "Detach the selected repo and stop its daemon. Files and Git history stay on disk. For a missing or inaccessible folder, run muh-disk repo delete --force PATH using the exact path from repo list. This forgets the registration without opening the folder. PATH defaults to -C DIR or the current directory."},
 	{"repo rules", "[--mime CSV] [--min-bytes N] [--original-ttl full|Nd|none]", "Set the original-file retention period. Full (alias off, the default) keeps originals and lets a receiver issue delivery receipts. Use 7d for seven days or none for immediate expiry after durable staging. A TTL-enabled receiver can download a file. Only a receiver with retention set to full/off issues an ACK. Use mime --help for content routing."},
 	{"repo fetch", "", "Fetch and integrate metadata from paired peers. File downloads are started separately with repo blob pull."},
 	{"repo push", "", "Publish committed metadata, including delivery receipts, to paired peers. Offline work can be retried by the daemon."},
@@ -62,7 +62,7 @@ const repoOverview = `muh-disk repo
 
   repo create [PATH]  Create or enroll a worktree
   repo list           List enrolled worktrees
-  repo delete         Detach the selected repo and keep its files
+  repo delete [PATH]  Detach a repo; use --force to forget a missing folder
   repo status         Show pending work and conflicts
   repo review         Preview local changes
   repo commit         Fetch, commit local edits and publish
