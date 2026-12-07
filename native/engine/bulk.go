@@ -205,7 +205,7 @@ func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
 		summary += fmt.Sprintf(" Recorded %d delivery ACKs.", acks)
 	}
 	if received != len(plan.blobs) {
-		summary += " See job list for remaining transfers."
+		summary += " See repo job list for remaining transfers."
 	}
 	return summary, firstErr
 }

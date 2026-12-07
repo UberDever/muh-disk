@@ -92,8 +92,9 @@ func remember(selected, remove string) (places, error) {
 }
 
 type outcome struct {
-	view     uint64
-	registry bool
+	destination, parent string
+	view                uint64
+	registry            bool
 
 	mimeAction               string
 	mimeRules                []string
@@ -149,7 +150,7 @@ func (p *panel) restore(v places) {
 		if v.Selected != "" {
 			order = append([]string{v.Selected}, slices.DeleteFunc(order, func(root string) bool { return root == v.Selected })...)
 		}
-		result := outcome{registry: true, locations: v}
+		result := outcome{registry: true, locations: v, keepPage: true}
 		for _, root := range order {
 			s, st, err := p.repos().open(root, notifyDeviceUI)
 			if err != nil {
@@ -168,7 +169,7 @@ func (p *panel) restore(v places) {
 	}()
 }
 
-func (p *panel) open(root, name string, port int, create bool) {
+func (p *panel) open(root, name string, port int, create bool, destination, parent string) {
 	ttl := "off"
 	if create {
 		var ok bool
@@ -207,7 +208,7 @@ func (p *panel) open(root, name string, port int, create bool) {
 		// First enrollment starts the daemon while the Activity is visible.
 		// Subsequent opens also wake it; a saved manual stop is respected.
 		startErr := daemonOpen()
-		deliver(outcome{session: s, opened: true, status: st, locations: v, registry: true, err: startErr})
+		deliver(outcome{session: s, opened: true, status: st, locations: v, registry: true, destination: destination, parent: parent, err: startErr})
 	}()
 }
 
@@ -303,7 +304,10 @@ func (p *panel) repairPort(root string, port int) {
 }
 
 func (p *panel) run(label string, background bool, args ...string) {
-	s := p.current
+	p.runFor(p.current, label, background, args...)
+}
+
+func (p *panel) runFor(s *session, label string, background bool, args ...string) {
 	if s == nil || p.busy != "" {
 		return
 	}
@@ -318,7 +322,7 @@ func (p *panel) run(label string, background bool, args ...string) {
 	if background {
 		if err := s.acquireService(label); err != nil {
 			s.workersDone.Done()
-			p.message, p.failed = "Could not start background work: "+err.Error(), true
+			p.feedback("Could not start background work: "+err.Error(), true)
 			return
 		}
 	}
@@ -409,6 +413,19 @@ func (p *panel) accept(r outcome) {
 	}
 	// Only the view that started the operation owns its feedback. Repository and
 	// queue state still advance if the user has navigated elsewhere.
+	feedback := r.text
+	if r.err != nil {
+		if feedback != "" {
+			feedback += "\n"
+		}
+		feedback += r.err.Error()
+	}
+	if feedback != "" {
+		p.lastOutput, p.lastFailed = feedback, r.err != nil
+		if r.session != nil && r.session.root != "" {
+			p.lastOutput = r.session.root + "\n" + feedback
+		}
+	}
 	fresh := r.view == p.viewGeneration
 	if r.view == p.busyView {
 		p.busy, p.interrupt = "", nil
@@ -435,7 +452,7 @@ func (p *panel) accept(r outcome) {
 		if r.keepPage {
 			p.goTo(p.page)
 		} else {
-			p.goTo("repo")
+			p.enterPage(r.destination, r.parent)
 		}
 		p.device.SetText(r.status.Name)
 	}
@@ -446,7 +463,7 @@ func (p *panel) accept(r outcome) {
 		p.state.Jobs = r.session.repo.TransferJobs()
 		p.nextJobPoll = time.Time{}
 	}
-	if !fresh || (r.session != nil && !selected && !r.opened && !r.registry) {
+	if !fresh || (r.session != nil && !selected && !r.opened && !r.registry && !(r.jobsUpdated && p.page == "transfers")) {
 		return
 	}
 	if r.foundPeer != "" && selected {
@@ -463,7 +480,7 @@ func (p *panel) accept(r outcome) {
 		p.chooseFiles = false
 		p.scroll.Position = layout.Position{}
 	}
-	p.message, p.failed = r.text, r.err != nil
+	p.message, p.failed = feedback, r.err != nil
 	if r.mimeAction != "" && r.err == nil && p.current == r.session {
 		p.mimeList = r.mimeRules
 		if r.mimeAction != "list" {
@@ -488,12 +505,6 @@ func (p *panel) accept(r outcome) {
 				p.reviewLines = append(p.reviewLines, group+" · "+path)
 			}
 		}
-	}
-	if r.err != nil {
-		if len(p.message) > 0 {
-			p.message += "\n"
-		}
-		p.message += r.err.Error()
 	}
 	p.nextPoll = time.Now().Add(12 * time.Second)
 	if r.opened {
@@ -557,7 +568,7 @@ func (p *panel) resumeWork() {
 	s := p.current
 	if err := s.acquireService("Resuming queued work…"); err != nil {
 		p.hold = true
-		p.message, p.failed = err.Error(), true
+		p.feedback(err.Error(), true)
 		return
 	}
 	p.hold = false
@@ -566,7 +577,7 @@ func (p *panel) resumeWork() {
 	s.serviceMu.Unlock()
 	continueWork(s, true)
 	if err := s.releaseService(); err != nil {
-		p.message, p.failed = err.Error(), true
+		p.feedback(err.Error(), true)
 	}
 }
 

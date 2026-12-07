@@ -17,6 +17,7 @@ export PATH="$HOME/.local/bin:$PATH"
 For future login shells, add the export line to `~/.profile` if needed. The executable includes libgit2 and the transfer client. Run this on each Linux device, choosing a worktree on that device:
 
 ```sh
+muh-disk --version
 muh-disk repo create "$HOME/disk" --device "$(hostname)"
 cd "$HOME/disk"
 muh-disk whoami
@@ -53,9 +54,11 @@ If two older repos use the same port, stop the daemons serving one of them (incl
 
 Install the native arm64 APK. Tap **Set up storage access**. On GrapheneOS grant Storage Scopes for your chosen folder. Choose **Create repository** or **Open existing folder** in shared storage. Each repo keeps its files and Git state in that folder. Leave **Listen port** on **Auto** unless you need a specific port.
 
-Open the app with an enrolled repo to start its LAN peer service. The repo overview shows **Daemon running** or **Daemon stopped**, with a **Stop daemon** or **Start daemon** button. Allow notifications to see the ongoing **muh-disk** notification. You can leave the app while the service listens and transfers. An explicit stop stays in effect until you start the service again. Android can delay scheduled work during deep sleep. After an Android force-stop, open the app again.
+Open the app with an enrolled repo to start its LAN peer service. Open **☰ → Daemon settings** to see **Daemon running** or **Daemon stopped**, with a **Stop daemon** or **Start daemon** button. Allow notifications to see the ongoing **muh-disk** notification. You can leave the app while the service listens and transfers. An explicit stop stays in effect until you start the service again. Android can delay scheduled work during deep sleep. After an Android force-stop, open the app again.
 
-Tap **Switch repository** to see registered folders and their listening ports. Switching folders keeps the others serving and their downloads running.
+The dashboard shows your last command output for this session, then your repositories. Tap a row to enter its repo, or the gear to configure that folder. Inside the repo, **Peers** manages trust and **Files and transfers → Receive all** downloads its blobs. Switching folders keeps the others serving.
+
+Open **☰ → Manage transfers** to see and control jobs across all folders. **Whoami**, **MIME setup** and **Schedule** each let you choose a repo. **Manage repos** returns to the dashboard. The header shows the installed app version.
 
 ## Daily automatic update
 
@@ -67,7 +70,7 @@ muh-disk schedule show
 muh-disk schedule off   # when you want to disable it
 ```
 
-On Android, open **Settings → Daily schedule**, enter **Local time (24 hour)** and tap **Save schedule**. Use **Turn off schedule** to disable it. Both platforms use the device’s local 24-hour clock. The next occurrence is shown in `schedule show`. A missed run catches up when the daemon can reach a paired peer on the LAN.
+On Android, open **☰ → Schedule**, choose the repo, enter **Local time (24 hour)** and tap **Save schedule**. Use **Turn off schedule** to disable it. Both platforms use the device’s local 24-hour clock. The next occurrence is shown in `schedule show`. A missed run catches up when the daemon can reach a paired peer on the LAN.
 
 Each run fetches from reachable paired peers, commits newly added local files, publishes metadata, and downloads missing blobs. Local edits, removals, restored names awaiting approval, staged changes and disputed files stay available for manual review. Unrelated new files continue syncing. When two 0.1.5 devices use the same scheduled time, each also receives a late publication from the other’s run. A matching local TTL removal stays removed. Paused and cancelled downloads stay under your control. Full-retention receivers record delivery receipts for the next metadata exchange.
 
@@ -76,9 +79,9 @@ Use **Review and commit** or `muh-disk repo review` for changes the schedule lef
 ## Pair and transfer
 
 1. On each device, open the repo. Open **Peers → This device** and tap **Copy invitation** beside the reachable LAN address, or run `muh-disk whoami` on Linux. The full invitation includes the IP, port, `#` and device fingerprint.
-2. On Linux, enter `muh-disk peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk peer pair 'HOST:PORT#ID'` with the other device’s address. On Android open **Peers → Add a peer**, enter the Linux IP, tap **Find peer**, compare the ID, then tap **Trust this peer**. If you paste a full invitation, tap **Trust this pairing address**. Pair both directions for this repo.
+2. On Linux, enter `muh-disk repo peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk repo peer pair 'HOST:PORT#ID'` with the other device’s address. On Android open **Peers → Add a peer**, enter the Linux IP, tap **Find peer**, compare the ID, then tap **Trust this peer**. If you paste a full invitation, tap **Trust this pairing address**. Pair both directions for this repo.
 3. Put a photo in the source repo. Run `muh-disk repo commit` or tap **Review and commit → Commit reviewed changes**. This fetches, commits your edits and publishes. Keep the source daemon or serving Android app available.
-4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata** to exchange committed changes. Then run `muh-disk blob pull` or tap **Files and transfers → Receive all** to download the files.
+4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Files and transfers → Receive all** to download the files.
 5. The next **Sync metadata** shares receipts from a full-retention receiver. A receiver with expiry enabled downloads without issuing a receipt.
 
 On both platforms, sync shows the old and new commit IDs when local history changes. A push reports how many peers received it. If local history stayed the same and there was nothing to publish, you see `No metadata changes`. A failed exchange shows the peer error and leaves the work pending.
@@ -88,22 +91,22 @@ To select individual files or patterns on Android, tap **Files and transfers →
 On Linux, pass paths or quoted patterns.
 
 ```sh
-muh-disk blob pull '*.jpg'                 # JPEG filenames at any depth
-muh-disk blob pull 'photos/*.jpg'          # JPEGs directly under photos/
-muh-disk blob pull 'clips/*.mp4' cover.png # Combine patterns and exact paths
+muh-disk repo blob pull '*.jpg'                 # JPEG filenames at any depth
+muh-disk repo blob pull 'photos/*.jpg'          # JPEGs directly under photos/
+muh-disk repo blob pull 'clips/*.mp4' cover.png # Combine patterns and exact paths
 ```
 
 Quote patterns so muh-disk can match files that are still missing locally. Exact paths are relative to the worktree root.
 
 Several addresses carrying the same fingerprint are different ways to reach the same device on this repo. Choose one reachable address for that device. **Peers trusted by this repository** lists the distinct devices you have added.
 
-Pair each device that should exchange files directly. For a phone, laptop and tablet, add and verify the other two addresses on each device. `muh-disk peer list` shows the directly trusted peers for the current repo.
+Pair each device that should exchange files directly. For a phone, laptop and tablet, add and verify the other two addresses on each device. `muh-disk repo peer list` shows the directly trusted peers for the current repo.
 
 ## Working offline
 
 `repo commit` stages local changes immediately. If a peer is unavailable, you can leave the pending work to the daemon. Repeated commit requests use the latest staged changes. Each repo runs its pending metadata work in fetch, commit, push order.
 
-Use `job list` to see transfers. You can `job pause RELPATH`, `job resume RELPATH` or `job cancel RELPATH`. Resume reuses verified blocks after interruption and checks an already matching destination file. If a different file occupies the path, move it aside and resume.
+Use `repo job list` to see transfers. You can `repo job pause RELPATH`, `repo job resume RELPATH` or `repo job cancel RELPATH`. Resume reuses verified blocks after interruption and checks an already matching destination file. If a different file occupies the path, move it aside and resume.
 
 ## File routing
 
@@ -146,7 +149,7 @@ muh-disk -C "$HOME/disk" repo status
 muh-disk -C "$HOME/disk" repo rules
 muh-disk -C "$HOME/disk" repo commit --delete 'photos/removed.jpg'
 muh-disk -C "$HOME/disk" repo update laptop
-muh-disk -C "$HOME/disk" peer list
+muh-disk -C "$HOME/disk" repo peer list
 muh-disk -C "$HOME/disk" daemon status
 muh-disk -C "$HOME/disk" daemon stop
 ```
@@ -184,6 +187,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Use app **0.1.7** on every device. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7** and **0.1.8** both use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

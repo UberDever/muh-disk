@@ -15,14 +15,15 @@ import (
 	"gioui.org/font"
 	"gioui.org/font/gofont"
 	"gioui.org/io/clipboard"
-	"gioui.org/io/key"
+
 	"gioui.org/layout"
 	"gioui.org/op"
-	"gioui.org/op/paint"
+
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/engine"
 )
@@ -61,6 +62,12 @@ type decision struct {
 	selected   widget.Bool
 }
 type panel struct {
+	drawerOpen                                               bool
+	drawerScroll                                             widget.List
+	menuButton, dismissDrawer                                widget.Clickable
+	detailParents                                            map[string]string
+	lastOutput                                               string
+	lastFailed                                               bool
 	notificationsChecked, notificationsBlocked               bool
 	viewGeneration, busyView                                 uint64
 	viewSession                                              *session
@@ -123,13 +130,13 @@ func (p *panel) display() {
 				p.loaded = true
 				volume, err := sharedVolume()
 				if err != nil {
-					p.message, p.failed = err.Error(), true
+					p.feedback(err.Error(), true)
 				} else {
 					p.defaultFolder = filepath.Join(volume, "Documents", "muh-disk")
 				}
 				v, err := readPlaces()
 				if err != nil {
-					p.message, p.failed = "Could not read repository list: "+err.Error(), true
+					p.feedback("Could not read repository list: "+err.Error(), true)
 				}
 				p.locations = v
 				p.restore(v)
@@ -138,7 +145,7 @@ func (p *panel) display() {
 				p.startOnFrame = false
 				if len(p.locations.Folders) > 0 {
 					if err := daemonOpen(); err != nil {
-						p.message, p.failed = err.Error(), true
+						p.feedback(err.Error(), true)
 					}
 				}
 			}
@@ -164,12 +171,20 @@ func (p *panel) goTo(page string) {
 		p.message, p.failed = "", false
 	}
 	p.page = page
+	p.drawerOpen = false
+	if page == "schedule" {
+		p.scheduleTime.SetText(p.state.Schedule.At)
+	}
+	if page == "mime" {
+		p.editingMIME = ""
+		p.mime.SetText("")
+		p.mimeList, _ = catalog.MIMERules(p.state.Rules.MIME)
+	}
 	p.chooseFiles, p.moreSyncOptions = false, false
 	p.receivePattern.SetText("")
 	p.resetPeer, p.historyPeer = "", ""
 	if page == "settings" && from != "mime" {
 		p.threshold.SetText(strconv.FormatInt(p.state.Rules.MinBytes, 10))
-		p.scheduleTime.SetText(p.state.Schedule.At)
 		p.setRetentionMode(p.state.Rules.OriginalTTL)
 		p.device.SetText(p.state.Name)
 	}
@@ -243,109 +258,59 @@ func (p *panel) disclosure(g layout.Context, id, show, hide string, open *bool) 
 	p.button(g, id, label, false, true, func() { *open = !*open })
 }
 func (p *panel) nav(g layout.Context, page, title string) {
-	p.button(g, "nav-"+page, title, false, true, func() { p.goTo(page) })
+	p.button(g, "nav-"+page, title, false, true, func() { p.enterPage(page, p.page) })
 }
 
-func (p *panel) render(g layout.Context) {
-	paint.Fill(g.Ops, backgroundColor)
-	p.rows = p.rows[:0]
-	parent, backLabel := "", ""
+func (p *panel) repoPage(g layout.Context) {
+	p.title(pageTitle(p.page))
+	p.note(p.state.Root)
+	if p.busy != "" && p.busyView == p.viewGeneration {
+		p.label(p.busy, 15, accentColor, font.Medium)
+		if p.interrupt != nil {
+			p.button(g, "stop", "Stop this operation", false, true, func() {
+				p.interrupt()
+				p.hold = true
+			})
+		}
+	}
+	p.showOutput(p.message, p.failed)
+	if p.refreshError != "" && (p.page == "repo" || p.page == "settings") {
+		p.label("Could not refresh repository status. "+p.refreshError, 14, errorColor, font.Normal)
+	}
 	switch p.page {
-	case "create", "open":
-		parent, backLabel = "home", "Repositories"
-	case "home":
-		if p.current != nil {
-			parent, backLabel = "repo", filepath.Base(p.state.Root)
-		}
-	case "mime":
-		parent, backLabel = "settings", "Settings"
+	case "whoami":
+		p.heading("Device ID")
+		p.note(p.state.ID)
+		p.localInvitations(g)
+	case "schedule":
+		p.scheduleControls(g)
 	case "repo":
-	default:
-		if p.current != nil {
-			parent, backLabel = "repo", filepath.Base(p.state.Root)
-		}
+		p.overview(g)
+	case "peers":
+		p.peers(g)
+	case "blobs":
+		p.blobs(g)
+	case "review":
+		p.review(g)
+	case "mime":
+		p.mimePage(g)
+	case "settings":
+		p.settings(g)
 	}
-	if parent != "" {
-		if _, back := g.Event(key.Filter{Name: key.NameBack}); back {
-			p.goTo(parent)
-		} else {
-			p.nav(g, parent, "‹  "+backLabel)
+	if p.busy == "" {
+		if time.Now().After(p.nextPoll) {
+			switch {
+			case p.current.retrying():
+				// The worker already runs maintenance and refreshes the full status.
+				p.nextPoll = time.Now().Add(12 * time.Second)
+			case !p.hold && !p.repos().listenersPaused() && hasWork(p.state):
+				p.resumeWork()
+			default:
+				p.refresh()
+			}
 		}
+		g.Execute(op.InvalidateCmd{At: p.nextPoll})
 	}
-	if p.page == "home" || p.page == "create" || p.page == "open" || p.current == nil {
-		p.home(g)
-	} else {
-		p.nav(g, "home", "Switch repository")
-		if p.page == "repo" {
-			p.title(filepath.Base(p.state.Root))
-			p.note(p.state.Root)
-		} else {
-			switch p.page {
-			case "peers":
-				p.title("Peers")
-			case "blobs":
-				p.title("Files and transfers")
-			case "mime":
-				p.title("Blob MIME types")
-			case "review":
-				p.title("Review changes")
-			case "settings":
-				p.title("Settings")
-			}
-		}
-		if p.busy != "" && p.busyView == p.viewGeneration {
-			p.label(p.busy, 15, accentColor, font.Medium)
-			if p.interrupt != nil {
-				p.button(g, "stop", "Stop this operation", false, true, func() {
-					p.interrupt()
-					p.hold = true
-				})
-			}
-		}
-		if p.message != "" {
-			c := accentColor
-			if p.failed {
-				c = errorColor
-			}
-			p.label(p.message, 14, c, font.Normal)
-		}
-		if p.refreshError != "" && (p.page == "repo" || p.page == "settings") {
-			p.label("Could not refresh repository status. "+p.refreshError, 14, errorColor, font.Normal)
-		}
-		switch p.page {
-		case "repo":
-			p.overview(g)
-		case "peers":
-			p.peers(g)
-		case "blobs":
-			p.blobs(g)
-		case "review":
-			p.review(g)
-		case "mime":
-			p.mimePage(g)
-		case "settings":
-			p.settings(g)
-		}
-		if p.busy == "" {
-			if time.Now().After(p.nextPoll) {
-				switch {
-				case p.current.retrying():
-					// The worker already runs maintenance and refreshes the full status.
-					p.nextPoll = time.Now().Add(12 * time.Second)
-				case !p.hold && !p.repos().listenersPaused() && hasWork(p.state):
-					p.resumeWork()
-				default:
-					p.refresh()
-				}
-			}
-			g.Execute(op.InvalidateCmd{At: p.nextPoll})
-		}
-	}
-	layout.UniformInset(18).Layout(g, func(g layout.Context) layout.Dimensions {
-		return material.List(p.theme, &p.scroll).Layout(g, len(p.rows), func(g layout.Context, i int) layout.Dimensions {
-			return layout.Inset{Bottom: 8}.Layout(g, p.rows[i])
-		})
-	})
 }
 
 func (p *panel) readPath() (string, error) {
@@ -358,7 +323,7 @@ func (p *panel) readPath() (string, error) {
 func (p *panel) accessButton(g layout.Context) {
 	p.button(g, "storage", "Set up storage access", false, p.busy == "", func() {
 		if err := openStorageSettings(); err != nil {
-			p.message, p.failed = "Open Settings → Apps → Special app access → All files access → muh-disk. "+err.Error(), true
+			p.feedback("Open Settings → Apps → Special app access → All files access → muh-disk. "+err.Error(), true)
 		}
 	})
 }
@@ -369,7 +334,6 @@ func counted(n int, noun string) string {
 	return fmt.Sprintf("%d %s", n, noun)
 }
 func (p *panel) overview(g layout.Context) {
-	p.daemonControls(g)
 	p.note(strings.Join([]string{p.state.Name, counted(len(p.state.Peers), "peer"), counted(len(p.state.Blobs), "media file")}, "  ·  "))
 	if len(p.state.Pending) > 0 {
 		p.note("Pending: " + strings.Join(p.state.Pending, ", "))
@@ -378,7 +342,7 @@ func (p *panel) overview(g layout.Context) {
 		p.button(g, "stop-retries", "Stop background retries", false, true, func() {
 			p.hold = true
 			p.current.stopRetries()
-			p.message = "Queued work is saved. Resume it here when ready."
+			p.feedback("Queued work is saved. Resume it here when ready.", false)
 		})
 	} else if p.hold && hasWork(p.state) {
 		p.button(g, "start-retries", "Resume queued work", false, p.busy == "", p.resumeWork)
@@ -414,7 +378,7 @@ func (p *panel) peers(g layout.Context) {
 	_, listenerError, _ := p.repos().info(p.state.Root)
 	if listenerError != "" {
 		p.label(listenerError, 14, errorColor, font.Normal)
-		p.note("Open Switch repository to see listener options for this folder.")
+		p.note("Open Manage repos to see listener options for this folder.")
 	}
 	p.heading("Add a peer")
 	p.note("This repository trusts " + counted(len(p.state.Peers), "peer") + ". Add each device here using its own address.")
@@ -502,7 +466,7 @@ func (p *panel) localInvitations(g layout.Context) {
 		addr, _, _ := strings.Cut(invite, "#")
 		p.button(g, "copy-"+invite, "Copy invitation · "+addr, false, true, func() {
 			g.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(invite))})
-			p.message, p.failed = "Pairing address copied.", false
+			p.feedback("Pairing address copied.", false)
 		})
 	}
 }
@@ -600,12 +564,12 @@ func (p *panel) blobs(g layout.Context) {
 	}
 	for _, j := range p.state.Jobs {
 		if j.State != "received" {
-			p.transferRow(g, j)
+			p.transferRow(g, p.current, j)
 		}
 	}
 	for _, j := range p.state.Jobs {
 		if j.State == "received" {
-			p.transferRow(g, j)
+			p.transferRow(g, p.current, j)
 		}
 	}
 	if len(p.state.Receipts) > 0 {
@@ -644,7 +608,7 @@ func (p *panel) blobs(g layout.Context) {
 		}
 	}
 }
-func (p *panel) transferRow(g layout.Context, j engine.Job) {
+func (p *panel) transferRow(g layout.Context, s *session, j engine.Job) {
 	p.label(j.Path, 16, textColor, font.Medium)
 	switch j.State {
 	case "transferring":
@@ -666,12 +630,12 @@ func (p *panel) transferRow(g layout.Context, j engine.Job) {
 		}
 	case "received":
 		label := "Received · " + j.ACKDetail()
-		if !j.ACKKnown && !j.Acknowledged && p.hasLocalReceipt(j.Path, j.CID, j.Size) {
+		if !j.ACKKnown && !j.Acknowledged && s == p.current && p.hasLocalReceipt(j.Path, j.CID, j.Size) {
 			label = "Received · delivery ACK on record"
 		}
 		p.note(label)
 	case "waiting":
-		if p.current.retrying() {
+		if s.retrying() {
 			p.note("Waiting for retry")
 		} else {
 			p.note("Waiting")
@@ -688,13 +652,22 @@ func (p *panel) transferRow(g layout.Context, j engine.Job) {
 	if j.Error != "" {
 		p.label(j.Error, 14, errorColor, font.Normal)
 	}
+	control := func(action, label string, background bool) {
+		id := action + "-" + s.root + "\x00" + j.Path
+		p.button(g, id, label, false, p.busy == "", func() {
+			if s == p.current {
+				p.hold = false
+			}
+			p.runFor(s, label, background, "job", action, j.Path)
+		})
+	}
 	switch j.State {
 	case "paused", "cancelled":
-		p.act(g, "resume-"+j.Path, "Resume transfer", false, true, "job", "resume", j.Path)
+		control("resume", "Resume transfer", true)
 	case "waiting", "queued", "transferring":
-		p.act(g, "retry-"+j.Path, "Retry transfer", false, true, "job", "retry", j.Path)
-		p.act(g, "pause-"+j.Path, "Pause transfer", false, false, "job", "pause", j.Path)
-		p.act(g, "cancel-"+j.Path, "Cancel transfer", false, false, "job", "cancel", j.Path)
+		control("retry", "Retry transfer", true)
+		control("pause", "Pause transfer", false)
+		control("cancel", "Cancel transfer", false)
 	}
 }
 
@@ -714,7 +687,7 @@ func formatSize(n int64) string {
 }
 func (p *panel) settings(g layout.Context) {
 	p.note("Metadata format · " + p.state.MetadataFormat)
-	p.scheduleControls(g)
+	p.nav(g, "schedule", "Daily schedule")
 	p.field("This device’s name", "phone", &p.device)
 	p.button(g, "rename", "Save name", false, p.busy == "", func() { p.run("Updating name…", false, "repo", "update", strings.TrimSpace(p.device.Text())) })
 	p.retentionForm(g)
@@ -735,9 +708,9 @@ func (p *panel) settings(g layout.Context) {
 	p.accessButton(g)
 	p.button(g, "notify", "Enable transfer notifications", false, true, func() {
 		if err := notificationSettings(p.view); err != nil {
-			p.message, p.failed = err.Error(), true
+			p.feedback(err.Error(), true)
 		} else {
-			p.message, p.failed = "Notification access can also be changed in Android app settings.", false
+			p.feedback("Notification access can also be changed in Android app settings.", false)
 		}
 	})
 	p.heading("Repository")

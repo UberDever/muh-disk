@@ -114,14 +114,14 @@ func (p *panel) daemonControls(g layout.Context) {
 		p.note("Android is hiding the daemon notification.")
 		p.button(g, "notify-daemon", "Enable daemon notifications", false, p.view != 0, func() {
 			if err := notificationSettings(p.view); err != nil {
-				p.message, p.failed = err.Error(), true
+				p.feedback(err.Error(), true)
 			}
 			p.daemonNext = time.Time{}
 		})
 	}
 	p.button(g, "toggle-daemon", action, false, p.busy == "", func() {
 		if err := daemonSetEnabled(enable); err != nil {
-			p.message, p.failed = err.Error(), true
+			p.feedback(err.Error(), true)
 		}
 		p.daemonNext = time.Time{}
 	})
@@ -158,7 +158,7 @@ func (p *panel) scheduleControls(g layout.Context) {
 		value := strings.TrimSpace(p.scheduleTime.Text())
 		at, err := time.Parse("15:04", value)
 		if err != nil || value != at.Format("15:04") {
-			p.message, p.failed = "Enter a 24-hour time such as 03:00.", true
+			p.feedback("Enter a 24-hour time such as 03:00.", true)
 			return
 		}
 		p.run("Saving schedule…", false, "schedule", "set", value)

@@ -45,7 +45,7 @@ func (p *panel) ttlValue() (string, bool) {
 	value := strings.ToLower(strings.TrimSpace(p.originalTTL.Text()))
 	switch value {
 	case "", "off", "full", "none", "0", "0d":
-		p.message, p.failed = "Enter a positive duration such as 7d or 12h.", true
+		p.feedback("Enter a positive duration such as 7d or 12h.", true)
 		return "", false
 	}
 	return value, true
@@ -97,13 +97,7 @@ func (p *panel) hasLocalReceipt(path, cid string, size int64) bool {
 }
 
 func (p *panel) mimeLink(g layout.Context) {
-	p.button(g, "manage-mime", "Manage blob MIME types", false, p.busy == "", func() {
-		p.editingMIME = ""
-		p.mime.SetText("")
-		p.mimeList = nil
-		p.goTo("mime")
-		p.run("Loading MIME rules…", false, "mime", "list")
-	})
+	p.nav(g, "mime", "Manage blob MIME types")
 }
 
 func (p *panel) mimePage(g layout.Context) {

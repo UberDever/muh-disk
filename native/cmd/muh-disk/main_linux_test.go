@@ -25,6 +25,14 @@ func TestCommandOverviews(t *testing.T) {
 		}
 		return out.String()
 	}
+	for _, group := range []string{"peer", "blob", "job"} {
+		if nested := show("repo", group); nested != show(group) || nested != show("help", "repo", group) || !strings.Contains(nested, "repo "+group+" COMMAND") {
+			t.Fatalf("inconsistent repository help for %s: %s", group, nested)
+		}
+	}
+	if v := show("--version"); v != show("version") || !strings.Contains(show("--help"), strings.TrimSpace(v)) {
+		t.Fatalf("inconsistent version %q", v)
+	}
 	short := show("repo")
 	for _, action := range []string{"repo create", "repo list", "muh-disk -C ~/work repo status", "repo commit", "repo sync", "blob pull", "repo --help"} {
 		if !strings.Contains(short, action) {
@@ -39,11 +47,11 @@ func TestCommandOverviews(t *testing.T) {
 		t.Fatalf("everyday repo help includes advanced commands: %s", short)
 	}
 	for _, cmd := range commands {
-		if strings.HasPrefix(cmd.name, "repo ") && !strings.Contains(full, cmd.name+" ") && !strings.Contains(full, cmd.name+"\n") {
+		if cmd.name != "repo job retry" && strings.HasPrefix(cmd.name, "repo ") && !strings.Contains(full, cmd.name+" ") && !strings.Contains(full, cmd.name+"\n") {
 			t.Fatalf("full help omitted %q", cmd.name)
 		}
 	}
-	if !strings.Contains(show("job"), "job resume RELPATH   (alias: job retry)") || !strings.Contains(show("job", "retry", "--help"), "Alias for job resume") {
+	if !strings.Contains(show("job"), "repo job resume RELPATH   (alias: repo job retry)") || !strings.Contains(show("job", "retry", "--help"), "Alias for repo job resume") {
 		t.Fatal("job retry alias is missing from help")
 	}
 }
@@ -238,16 +246,16 @@ func TestBlobPullAllPatternsAndLiteralArguments(t *testing.T) {
 			t.Fatalf("download %q: %q, %v", name, data, err)
 		}
 	}
-	runCLI("blob", "pull", "*.jpg", "cover.png", "literal[1].jpeg")
+	runCLI("repo", "blob", "pull", "*.jpg", "cover.png", "literal[1].jpeg")
 	for _, name := range paths[:3] {
 		verify(name)
 	}
 	if _, err := os.Stat(filepath.Join(root, "clips/film.mp4")); !os.IsNotExist(err) {
 		t.Fatalf("selector unexpectedly downloaded film: %v", err)
 	}
-	runCLI("blob", "pull", "--", "--help")
+	runCLI("repo", "blob", "pull", "--", "--help")
 	verify("--help")
-	runCLI("blob", "pull")
+	runCLI("repo", "blob", "pull")
 	for _, name := range paths {
 		verify(name)
 	}

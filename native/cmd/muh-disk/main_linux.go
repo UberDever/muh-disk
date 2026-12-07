@@ -21,6 +21,7 @@ import (
 
 	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/engine"
+	"github.com/UberDever/muh-disk/native/version"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,6 +32,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func repoResource(name string) bool {
+	return name == "peer" || name == "blob" || name == "job"
+}
+
+// Accept older scripts while presenting a single command tree in help.
+func canonicalArgs(args []string) []string {
+	if len(args) > 0 && repoResource(args[0]) {
+		return append([]string{"repo"}, args...)
+	}
+	return args
 }
 
 func run(ctx context.Context, args []string, out, diag io.Writer) error {
@@ -49,26 +62,35 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		fmt.Fprint(out, msg)
 		return err
 	}
+	args = canonicalArgs(args)
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
+		fmt.Fprintln(out, "muh-disk", version.Name)
+		return nil
+	}
+	parts := 2
+	if args[0] == "whoami" || args[0] == "version" {
+		parts = 1
+	}
+	nested := len(args) >= 2 && args[0] == "repo" && repoResource(args[1])
+	if nested {
+		parts = 3
+	}
 	helpArgs := args
-	if len(args) >= 2 && args[0] == "blob" && args[1] == "pull" {
-		if marker := slices.Index(args[2:], "--"); marker >= 0 {
-			helpArgs = args[:2+marker]
-			args = append(slices.Clone(helpArgs), args[3+marker:]...)
+	if nested && len(args) >= parts && args[1] == "blob" && args[2] == "pull" {
+		if marker := slices.Index(args[parts:], "--"); marker >= 0 {
+			helpArgs = args[:parts+marker]
+			args = append(slices.Clone(helpArgs), args[parts+marker+1:]...)
 		}
 	}
 	for i, arg := range helpArgs {
 		if arg == "--help" || arg == "-h" {
-			msg, err := help(helpArgs[:min(i, 2)])
+			msg, err := help(helpArgs[:min(i, parts)])
 			fmt.Fprint(out, msg)
 			return err
 		}
 	}
-	parts := 2
-	if args[0] == "whoami" {
-		parts = 1
-	}
 	if len(args) < parts {
-		if args[0] == "repo" {
+		if len(args) == 1 && args[0] == "repo" {
 			fmt.Fprint(out, repoOverview)
 			return nil
 		}
@@ -125,7 +147,11 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%w\nUsage: muh-disk %s", err, strings.TrimSpace(name+" "+cmd.args))
 	}
-	if name == "peer pair" && !strings.Contains(params[0], "#") {
+	// The engine and the daemon wire protocol use resource + verb.
+	if nested {
+		args = args[1:]
+	}
+	if name == "repo peer pair" && !strings.Contains(params[0], "#") {
 		invite, err := confirmPeer(ctx, params[0], diag)
 		if err != nil {
 			return err
@@ -348,7 +374,7 @@ func checkArgs(cmd usage, params []string) error {
 		if len(params) != 0 && !slices.Equal(params, []string{"--all"}) {
 			return errors.New("expected no arguments or --all")
 		}
-	case "blob pull":
+	case "repo blob pull":
 		// Selection is resolved against the committed catalog by the engine.
 		return nil
 	case "repo commit":

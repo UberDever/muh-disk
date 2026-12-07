@@ -234,7 +234,7 @@ func (e *Engine) transferResult(ctx context.Context, path, expectedCID string) (
 		return "Transfer saved for retry", err
 	}
 	if ack == nil {
-		return "Transfer " + path + " (see job list)", nil
+		return "Transfer " + path + " (see repo job list)", nil
 	}
 	result := Job{State: "received", ACKKnown: true, Acknowledged: *ack}
 	return "Received " + path + ". " + result.ACKDetail() + ".", nil
