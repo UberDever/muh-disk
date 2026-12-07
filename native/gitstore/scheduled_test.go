@@ -46,7 +46,7 @@ func TestScheduledIntegrationProjectsOnlyIndependentAdditions(t *testing.T) {
 			snapshot(t, peer, "peer-change", "peer change")
 			snapshot(t, peer, "new.txt", "new file")
 			snapshot(t, peer, "collides", "new peer file")
-			snapshot(t, peer, ".muh-disk/deleted/item", "tombstone")
+			snapshot(t, peer, ".muh-disk/deleted/item", "d(v[1B]2[1B]x)")
 			write(t, local, "collides", "private")
 			write(t, local, "unrelated", "queued")
 			check(t, Stage(local, []string{"unrelated"}))
@@ -96,11 +96,11 @@ func TestScheduledIntegrationProjectsOnlyIndependentAdditions(t *testing.T) {
 
 func TestScheduledLogicalDisputeAndManualIntegration(t *testing.T) {
 	peer, local := repo(t), repo(t)
-	snapshot(t, peer, ".muh-disk/blobs/key", "pointer data")
+	snapshot(t, peer, ".muh-disk/blobs/key", "b(v[1B]2[1B]x[1B]c[1B]1)")
 	snapshot(t, peer, "ok", "independent")
 	allow := func(path string, payload []byte) (bool, error) {
 		if path == ".muh-disk/blobs/key" {
-			if string(payload) != "pointer data" {
+			if string(payload) != "b(v[1B]2[1B]x[1B]c[1B]1)" {
 				t.Fatalf("wrong registry bytes: %q", payload)
 			}
 			return false, fmt.Errorf("%w: logical path %q has local data", ErrNeedsReview, "photo.jpg")
@@ -120,7 +120,7 @@ func TestScheduledLogicalDisputeAndManualIntegration(t *testing.T) {
 		t.Fatal("installed denied record")
 	}
 	check(t, transfer(t, peer, local))
-	if read(t, local, ".muh-disk/blobs/key") != "pointer data" {
+	if read(t, local, ".muh-disk/blobs/key") != "b(v[1B]2[1B]x[1B]c[1B]1)" {
 		t.Fatal("full peer revision unavailable for manual merge")
 	}
 }

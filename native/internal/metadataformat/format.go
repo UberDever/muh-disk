@@ -1,46 +1,61 @@
-// Package metadataformat versions the shared registry independently of app releases.
+// Package metadataformat defines the shared registry independently of app releases.
 package metadataformat
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"strings"
+
+	sexpr "github.com/UberDever/muh-sexpr"
 )
 
-// Headerless native records and peers predate the first explicit version.
-const Current = "1"
-const Legacy = "1"
+const Current = "2"
+const Legacy = "1" // HTTP peers that predate the version announcement.
 const HTTPHeader = "Muh-Disk-Metadata-Format"
-const declaration = "# muh-disk-format"
-const Preamble = declaration + " " + Current + "\n"
+const VersionSigil byte = 'v'
 
 func Check(version string) error {
 	if version != Current {
-		return fmt.Errorf("unsupported muh-disk metadata format %q (this app reads %s); update muh-disk", version, Current)
+		return fmt.Errorf("unsupported muh-disk metadata format %.32q (expected %s); use matching releases and a format-%s repo", version, Current, Current)
 	}
 	return nil
 }
 
-// CheckRecord reads the leading S-expression comments only. Chunk payloads
-// are arbitrary bytes and may themselves contain text resembling a header.
-func CheckRecord(raw []byte) error {
-	version := Legacy
-	declared := false
-	for {
-		raw = bytes.TrimLeft(raw, " \t\r\n\v\f")
-		if len(raw) == 0 || raw[0] != '#' {
-			return Check(version)
-		}
-		line, rest, _ := bytes.Cut(raw, []byte{'\n'})
-		raw = rest
-		fields := strings.Fields(string(line))
-		if len(fields) < 2 || fields[0] != "#" || fields[1] != "muh-disk-format" {
-			continue
-		}
-		if declared || len(fields) != 3 {
-			return errors.New("invalid or duplicate muh-disk metadata format declaration")
-		}
-		declared, version = true, fields[2]
+// ParseRecord requires the first child of each record to be its tagged version.
+// All remaining children are the untagged payload fields for that record kind.
+func ParseRecord(raw []byte) (byte, []sexpr.Element, error) {
+	doc, err := sexpr.Parse(raw)
+	if err != nil {
+		return 0, nil, err
 	}
+	if len(doc) != 1 || doc[0].Kind() != sexpr.ElementKindGroup {
+		return 0, nil, errors.New("expected one metadata record")
+	}
+	children := doc[0].Children()
+	if len(children) == 0 || children[0].Kind() != sexpr.ElementKindChunk || children[0].Sigil() != VersionSigil {
+		return 0, nil, errors.New("missing version field in metadata record; for format 1 use muh-disk 0.1.6 or create a fresh format-2 repo")
+	}
+	if err := Check(string(children[0].Bytes())); err != nil {
+		return 0, nil, err
+	}
+	kind, fields := doc[0].Sigil(), children[1:]
+	var count int
+	switch kind {
+	case 'a':
+		count = 4
+	case 'b':
+		count = 3
+	case 'd':
+		count = 1
+	default:
+		return 0, nil, errors.New("unknown metadata record kind")
+	}
+	if len(fields) != count {
+		return 0, nil, errors.New("wrong number of metadata fields")
+	}
+	for _, f := range fields {
+		if f.Kind() != sexpr.ElementKindChunk || f.Sigil() != 0 {
+			return 0, nil, errors.New("expected untagged metadata field")
+		}
+	}
+	return kind, fields, nil
 }

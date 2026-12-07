@@ -196,13 +196,26 @@ func Probe(ctx context.Context, address string) (string, error) {
 	if err := validateAddr(address); err != nil {
 		return "", err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	var id string
-	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 8 * time.Second}, Config: peerConfig(func(got string) error { id = got; return nil })}
-	conn, err := d.DialContext(ctx, "tcp", address)
+	tr := &http.Transport{TLSClientConfig: peerConfig(func(got string) error { id = got; return nil }), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+address+"/muh-disk/v1/head", nil)
 	if err != nil {
 		return "", err
 	}
-	conn.Close()
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if err := checkFormatHeader(resp.Header); err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("pairing probe: %s", resp.Status)
+	}
 	return id, nil
 }
 

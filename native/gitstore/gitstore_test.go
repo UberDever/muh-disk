@@ -123,11 +123,11 @@ func TestReceiptAndUnbornStaging(t *testing.T) {
 	write(t, b, "pending", "unstaged")
 	check(t, transfer(t, a, b))
 	p := ".muh-disk/receipts/pixel"
-	write(t, b, p, "ACK")
+	write(t, b, p, "a(v[1B]2[1B]p[1B]x[1B]c[1B]1)")
 	check(t, CommitOnly(b, "received", []string{p}))
 	f, err := FilesAtHead(b, ".muh-disk/receipts")
 	check(t, err)
-	if string(f["pixel"]) != "ACK" {
+	if string(f["pixel"]) != "a(v[1B]2[1B]p[1B]x[1B]c[1B]1)" {
 		t.Fatal("receipt missing")
 	}
 	check(t, transfer(t, b, a))

@@ -118,9 +118,12 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if metadataEndpoint(r.URL.Path) {
+			// Discovery can check the format before either user grants trust.
+			w.Header().Set(metadataformat.HTTPHeader, metadataformat.Current)
+		}
 		if allowed(r) {
 			if metadataEndpoint(r.URL.Path) {
-				w.Header().Set(metadataformat.HTTPHeader, metadataformat.Current)
 				if err := checkFormatHeader(r.Header); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return

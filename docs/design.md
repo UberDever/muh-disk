@@ -168,6 +168,7 @@ Brief: System publishes metadata to other peers
 | Format | Shared metadata | Compatibility |
 | --- | --- | --- |
 | 1 | S-expression blob pointers, deletion records and delivery receipts | Unmarked native records through app 0.1.5 and records declaring `# muh-disk-format 1` have identical semantics. |
+| 2 | Each record’s first child is a version-tagged chunk, `v[1B]2`. The shared record kinds are `b`, `d` and `a`. | App 0.1.7 requires format 2 on all peers. Format-1 repos remain accessible with 0.1.6. |
 
 A change that an older reader cannot interpret safely gets a new format number. Before emitting it, define and test how to read or migrate the previous format. Check a peer’s format before publishing and check the records before moving Git refs. Opening or inspecting an existing repository must preserve its history.
 

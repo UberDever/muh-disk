@@ -167,7 +167,7 @@ func TestMetadataPeerFormatGate(t *testing.T) {
 	for _, test := range []struct {
 		version string
 		want    int
-	}{{"", 200}, {"1", 200}, {"2", 409}} {
+	}{{"", 409}, {"1", 409}, {"2", 200}, {"3", 409}} {
 		req, err := http.NewRequestWithContext(t.Context(), "GET", "https://"+peer.Address+"/muh-disk/v1/head", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -180,7 +180,7 @@ func TestMetadataPeerFormatGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != test.want || resp.Header.Get(metadataformat.HTTPHeader) != "1" {
+		if resp.StatusCode != test.want || resp.Header.Get(metadataformat.HTTPHeader) != "2" {
 			t.Fatalf("peer format %q: %s %v", test.version, resp.Status, resp.Header)
 		}
 	}
@@ -188,7 +188,7 @@ func TestMetadataPeerFormatGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set(metadataformat.HTTPHeader, "2")
+	req.Header.Set(metadataformat.HTTPHeader, "1")
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)

@@ -42,9 +42,9 @@ func key(fields ...string) string {
 
 func encode(kind byte, fields ...string) ([]byte, error) {
 	var out bytes.Buffer
-	out.WriteString(metadataformat.Preamble)
 	enc := sexpr.NewEncoder(&out)
 	enc.BeginGroupWithSigil(kind)
+	enc.ChunkWithSigil(metadataformat.VersionSigil, []byte(metadataformat.Current))
 	for _, s := range fields {
 		enc.Chunk([]byte(s))
 	}
@@ -57,22 +57,16 @@ func encode(kind byte, fields ...string) ([]byte, error) {
 }
 
 func decode(raw []byte, kind byte, count int) ([]string, error) {
-	if err := metadataformat.CheckRecord(raw); err != nil {
-		return nil, err
-	}
-	es, err := sexpr.Parse(raw)
+	got, fields, err := metadataformat.ParseRecord(raw)
 	if err != nil {
 		return nil, err
 	}
-	if len(es) != 1 || es[0].Kind() != sexpr.ElementKindGroup || es[0].Sigil() != kind || len(es[0].Children()) != count {
-		return nil, errors.New("invalid catalog record")
+	if got != kind || len(fields) != count {
+		return nil, errors.New("unexpected catalog record kind or field count")
 	}
-	var out []string
-	for _, entry := range es[0].Children() {
-		if entry.Kind() != sexpr.ElementKindChunk {
-			return nil, errors.New("invalid catalog field")
-		}
-		out = append(out, string(entry.Bytes()))
+	out := make([]string, len(fields))
+	for i, f := range fields {
+		out[i] = string(f.Bytes())
 	}
 	return out, nil
 }

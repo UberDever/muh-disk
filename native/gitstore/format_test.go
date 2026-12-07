@@ -21,7 +21,7 @@ func TestFutureRegistryLeavesPeerRefsAndCheckoutIntact(t *testing.T) {
 	check(t, err)
 	// A foreign writer is independent of muh-disk's version gate.
 	record := ".muh-disk/deleted/" + strings.Repeat("a", 64) + ".sexp"
-	write(t, source, record, "# muh-disk-format 2\n(d 1:B)")
+	write(t, source, record, "d(v[1B]3[1B]x)")
 	write(t, source, "note", "new")
 	run := func(root string, args ...string) []byte {
 		t.Helper()
@@ -38,7 +38,7 @@ func TestFutureRegistryLeavesPeerRefsAndCheckoutIntact(t *testing.T) {
 	pack := run(source, "pack-objects", "--all", "--stdout")
 	requireReject := func(err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "metadata format \"2\"") {
+		if err == nil || !strings.Contains(err.Error(), "metadata format \"3\"") {
 			t.Fatalf("missing format error: %v", err)
 		}
 	}

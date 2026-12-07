@@ -172,6 +172,18 @@ The prototype fetches full Git history. Outgoing media stages are stored by CID 
 
 ## Shared metadata format
 
-Run `muh-disk repo status` or open **Settings** on Android to see the format version. Format **1** covers the Git-tracked blob pointers, deletion records and delivery receipts in `.muh-disk/`. Each newly written record starts with the S-expression comment `# muh-disk-format 1`. The unmarked native records written through app 0.1.5 are also format 1. Opening an existing repo preserves its commits, files and pairing.
+Run `muh-disk repo status` or open **Settings** on Android to see the shared format version. In **format 2**, every blob pointer, deletion record and delivery receipt starts with a tagged version field inside the S-expression. For example, this deletion record names `abunch.jpg`:
 
-The metadata endpoints announce the format on fetch and publish. A missing announcement means legacy format 1. A peer or record declaring an unsupported format stops that exchange before the new Git revision is applied. Upgrade the older app and retry. Bump the format version for incompatible changes to record layout or meaning. Application releases and the local state file have separate version numbers.
+```text
+d(v[1B]2[10B]abunch.jpg)
+```
+
+The `v` tag marks the version. Its one-byte value is `2`. The next field holds the ten-byte filename. The reader checks the version before interpreting the other fields. A blob pointer has the path, content ID and size after the version. For a test file named `abunch.jpg` containing the three bytes `abc`, the complete record is:
+
+```text
+b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
+```
+
+Use app **0.1.7** on every device. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+
+Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.
