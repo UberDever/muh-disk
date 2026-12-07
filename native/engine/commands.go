@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/UberDever/muh-disk/native/catalog"
@@ -29,29 +28,6 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		return "", errors.New("expected a resource and command")
 	}
 	action, params := strings.Join(args[:2], " "), args[2:]
-	// The CLI keeps confirmation on the client; the repository owner verifies
-	// eligibility and the reviewed version in both standalone and daemon modes.
-	switch action {
-	case "repo review-local-removal":
-		if len(params) != 1 {
-			return "", errors.New("expected one relative file path")
-		}
-		token, err := e.ReviewLocalRemoval(ctx, params[0])
-		if err != nil {
-			return "", err
-		}
-		data, err := json.Marshal(token)
-		return string(data), err
-	case "repo apply-local-removal":
-		var token catalog.LocalRemoval
-		if len(params) != 1 || json.Unmarshal([]byte(params[0]), &token) != nil {
-			return "", errors.New("expected a reviewed local file")
-		}
-		if err := e.RemoveFromDevice(ctx, token); err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Removed %q from this device.", token.Path), nil
-	}
 	if action == "job pause" || action == "job cancel" || action == "job resume" || action == "job retry" {
 		if len(params) != 1 {
 			return "", errors.New("expected a transfer path")

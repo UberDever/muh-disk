@@ -17,3 +17,11 @@ Use `linux`, `android`, or `test` in place of `all` for local adjustments. Insta
 Local Android builds use a persistent development key in `native/build/cache/developer.p12`. Back up this key privately to continue updating the same installation. To sign with an existing key, set `MUH_NATIVE_KEYSTORE` to a keystore containing one private key and export its password in `MUH_NATIVE_KEYPASS`.
 
 The native workflow builds both platforms in one job when tag `native-ci-1` is pushed. It also supports manual dispatch when the workflow is on the default branch. For repeatable CI signing, set the repository secrets `MUH_DISK_RELEASE_KEYSTORE_BASE64` and `MUH_DISK_RELEASE_PASSWORD`. Otherwise the runner generates a temporary development key. Android updates require the same signer as the installed APK.
+
+To publish locally signed packages, tag the source commit `native-VERSION`. Tag its direct child `native-downloads-VERSION` with `download/muh-disk.apk`, `download/muh-disk-linux-amd64.tar.gz` and their `download/SHA256SUMS`. Push both tags and run the publish workflow on the default branch.
+
+```sh
+gh workflow run native-release.yml --ref master -f version=0.1.18 -f notes='Local file deletion is available in Android commit review.'
+```
+
+The job verifies the source and package tags and checksums, then attaches both downloads and their checksums to the GitHub prerelease. It preserves the APK signature and can resume a partial release.

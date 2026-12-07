@@ -253,9 +253,6 @@ parsed:
 	if err != nil {
 		return err
 	}
-	if name == "repo remove-local" {
-		return removeLocal(ctx, root, address, params[0], len(params) == 2, os.Stdin, diag, out)
-	}
 	if name == "daemon run" {
 		return daemon(ctx, root, address, diag, nil)
 	}
@@ -473,10 +470,6 @@ func checkArgs(cmd usage, params []string) error {
 	case "repo job list", "repo blob list", "repo blob pull":
 		// Selection is resolved against the committed catalog by the engine.
 		return nil
-	case "repo remove-local":
-		if len(params) < 1 || len(params) > 2 || params[0] == "" || params[0] == "--yes" || (len(params) == 2 && params[1] != "--yes") {
-			return errors.New("expected RELPATH followed optionally by --yes")
-		}
 	case "repo status":
 		if len(params) > 0 && !slices.Equal(params, []string{"--summary"}) {
 			return errors.New("expected no arguments or --summary")

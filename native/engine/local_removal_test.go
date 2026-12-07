@@ -2,13 +2,11 @@ package engine
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
-	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/gitstore"
 )
 
@@ -51,15 +49,7 @@ func TestRemoveReviewedFromDeviceKeepsGitAndJobs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := json.Marshal(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var transported catalog.LocalRemoval
-		if err = json.Unmarshal(raw, &transported); err != nil {
-			t.Fatal(err)
-		}
-		if err = e.RemoveFromDevice(ctx, transported); err != nil {
+		if err = e.RemoveFromDevice(ctx, r); err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
 		if _, err = os.Stat(filepath.Join(e.root, p)); !os.IsNotExist(err) {
@@ -89,7 +79,11 @@ func TestLocalRemovalRefusesStaleReview(t *testing.T) {
 			const p = "folder/file.md"
 			full := filepath.Join(e.root, p)
 			scheduledWrite(t, e, p, "before")
-			r, err := e.ReviewLocalRemoval(ctx, p)
+			_, rows, err := e.ReviewFiles(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := e.PrepareLocalRemoval(ctx, rows[p])
 			if err != nil {
 				t.Fatal(err)
 			}

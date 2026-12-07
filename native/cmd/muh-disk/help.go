@@ -25,7 +25,6 @@ var commands = []usage{
 	{"repo sync", "", "Fetch and publish committed metadata, including delivery receipts. The result shows whether your local commit changed and how many peers received an update. Use repo commit to record new local edits. Use repo blob pull to receive file contents stored as blobs."},
 	{"repo open", "[PATH]", "Register an existing native worktree in the local repository list. Use -C PATH or cd PATH to target it in future commands."},
 	{"repo update", "[--device NAME] [--mime CSV] [--min-bytes N] [--original-ttl full|Nd|none] [--schedule HH:MM|off]", "With no arguments, show this repo’s local settings. Combine options to save them together. Example: muh-disk repo update --original-ttl 7d --schedule 21:30. Full keeps originals and allows delivery receipts. A duration starts after durable staging. None makes staged originals eligible immediately. To change only the listen port, stop the repo’s daemon and run repo update --port auto|PORT. For individual MIME rules use repo update mime --help. For schedule details use repo update schedule show. A positional NAME also sets the device label."},
-	{"repo remove-local", "RELPATH [--yes]", "Remove one pending added, modified, or restored file from this device. The prompt names the file. Use --yes to confirm that path in scripts. An explicit repo commit --delete is a separate decision for sharing a deletion."},
 	{"repo delete", "[PATH] [--force]", "Detach the selected repo and stop its daemon. Files and Git history stay on disk. For a missing or inaccessible folder, run muh-disk repo delete --force PATH using the exact path from repo list. This forgets the registration without opening the folder. PATH defaults to -C DIR or the current directory."},
 	{"repo rules", "[--mime CSV] [--min-bytes N] [--original-ttl full|Nd|none]", "Set the original-file retention period. Full (alias off, the default) keeps originals and lets a receiver issue delivery receipts. Use 7d for seven days or none for immediate expiry after durable staging. A TTL-enabled receiver can download a file. Only a receiver with retention set to full/off issues an ACK. Use repo update mime --help for content routing."},
 	{"repo fetch", "", "Fetch and integrate metadata from paired peers. File downloads are started separately with repo blob pull."},
@@ -65,7 +64,6 @@ const repoOverview = `muh-disk repo
   repo list           List enrolled worktrees
   repo delete [PATH]  Detach a repo; use --force to forget a missing folder
   repo update         Show or change this repo’s device, MIME, size, TTL and schedule
-  repo remove-local PATH  Remove one pending file from this device
   repo status         Show sync state and local changes
   repo commit         Fetch, commit local edits and publish
   repo sync           Exchange committed metadata and receipts

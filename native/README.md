@@ -196,7 +196,7 @@ Review and commit reuse verified file hashes under `.git/muh-disk-native/catalog
 - If you intentionally removed a file and status shows `missing`, use `muh-disk repo commit --delete 'photos/trip.jpg'`.
 - To re-add it, put the file back at that path. When status shows `restored`, use `muh-disk repo commit --restore 'photos/trip.jpg'`.
 
-In Android’s **Status and commit**, tap an added or modified file, then confirm **Delete from this device**. For a re-added file, tap **Delete local copy…** and confirm. This removes the file immediately from this device and keeps the shared deletion record. To share the re-added file again, select **Restore in repository** and commit. On Linux, `muh-disk repo remove-local 'photos/trip.jpg'` prompts before removing the local copy.
+In Android’s **Status and commit**, tap an added or modified file, then confirm **Delete from this device**. For a re-added file, tap **Delete local copy…** and confirm. This removes the file immediately from this device and keeps the shared deletion record. To share the re-added file again, select **Restore in repository** and commit.
 
 Repeat each flag for each path, e.g. `muh-disk repo commit --delete one.jpg --delete two.jpg --restore notes.md`. These flags approve individual paths in a normal commit, which also includes other eligible local changes. Missing files stay undecided until you approve deletion.
 
@@ -235,6 +235,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.17** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.18** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

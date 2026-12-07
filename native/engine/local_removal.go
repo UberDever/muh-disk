@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-
 	"fmt"
 	"strings"
 
@@ -58,19 +57,6 @@ func (e *Engine) currentRemoval(ctx context.Context, p string) (catalog.LocalRem
 		return catalog.RemovalCandidate(e.root, p, kind)
 	}
 	return catalog.LocalRemoval{}, fmt.Errorf("%q is no longer an added, restored or modified file in this review", p)
-}
-
-// ReviewLocalRemoval prepares a CLI confirmation for one current review path.
-func (e *Engine) ReviewLocalRemoval(ctx context.Context, p string) (catalog.LocalRemoval, error) {
-	if err := e.lock(ctx); err != nil {
-		return catalog.LocalRemoval{}, err
-	}
-	defer e.unlock()
-	candidate, err := e.currentRemoval(ctx, p)
-	if err != nil {
-		return catalog.LocalRemoval{}, err
-	}
-	return catalog.PrepareLocalRemoval(ctx, e.root, candidate)
 }
 
 func (e *Engine) PrepareLocalRemoval(ctx context.Context, r catalog.LocalRemoval) (catalog.LocalRemoval, error) {
