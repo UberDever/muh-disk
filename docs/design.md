@@ -44,6 +44,8 @@ Flow
     - On failure:
         + signal a conflict, discard task
         + User goto: ResolveConflits
+    - On skip fetch:
+        + enqueue commit task, do when fetch is performed
     - System creates a commit with a generated message locally
     - goto: PushMeta
 
@@ -97,7 +99,7 @@ Brief: System asynchronously transfers files FROM the destination
 - On resume: destination is validated, transfer is proceeded
 - On cancel: nothing is cleaned up
 - On retry: system puts new file at the destination, no prev cleanup
-- On file present, identity being equal on source and dest: skip
+- On file present, identity being equal on source and dest: skip, write ACK to meta
 - On success: write ACK to meta
 
 ## UC7 SetupDevice
