@@ -7,6 +7,9 @@ Tasks should be executed in this order: Fetch, Commit, Push.
 These are per repo. If one succeeds, and other is pending, other
 launches.
 
+Blobs are considered by mime types; there should be a config, provided
+by default, with all mime types considered a blob.
+
 # Usecases
 
 ## UC0 Login
@@ -29,8 +32,7 @@ Flow
 - User selects a directory
 - User enters rules for synchronisation
     + select repository path
-    + select history: full, N days, none
-    + select mime types (or file size thresholds) for blob sync
+    + select TTL: full, N days, none
     + select if staging is needed for files
 - System remembers a repo
 
@@ -72,6 +74,8 @@ Flow
 - User sees "see transfers" for a repo
     + User can do usual operations to a transfer
     + User can initiate transfers, goto: PullBlobs
+- User sees "modify blob mime types"
+    + User can do CRUD on every mime type that is considered a blob
 
 ## UC4 ResolveConflicts
 
@@ -109,7 +113,7 @@ Brief: System asynchronously transfers files FROM the destination
 - On cancel: nothing is cleaned up
 - On retry: system puts new file at the destination, no prev cleanup
 - On file present, identity being equal on source and dest: skip, write ACK to meta
-- On success: write ACK to meta
+- On success: write ACK to meta, only if this device has no TTL setup
 
 ## UC7 SetupDevice
 
