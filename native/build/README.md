@@ -1,6 +1,8 @@
 # Build the native apps
 
-Use an x86-64 Linux host with the Go version in `native/go.mod`, GCC and static libc, CMake 3.x, Make, pkg-config, curl, tar, zip and unzip. The script downloads and verifies the pinned libgit2 source and builds a static library for each target.
+Use an x86-64 Linux host with the Go version in `native/go.mod`, GCC and static libc, CMake 3.x, Make, pkg-config, curl, patch, tar, zip and unzip. The script downloads and verifies the pinned libgit2 source and builds a static library for each target.
+
+The Android packaging script applies the checked-in Gio 0.10.3 patch in a temporary module copy. It handles Activity reattachment, callbacks between Android views and system Back dispatch.
 
 For Android, install JDK 21, the Android SDK platform 36, Build Tools 36.0.0, NDK 27.2.12479018 and Gio's packager. Set `ANDROID_HOME` to the SDK directory.
 

@@ -34,7 +34,7 @@ func TestCommandOverviews(t *testing.T) {
 		t.Fatalf("inconsistent version %q", v)
 	}
 	short := show("repo")
-	for _, action := range []string{"repo create", "repo list", "muh-disk -C ~/work repo status", "repo commit", "repo sync", "blob pull", "repo --help"} {
+	for _, action := range []string{"repo create", "repo list", "repo delete", "muh-disk -C ~/work repo status", "repo commit", "repo sync", "blob pull", "repo --help"} {
 		if !strings.Contains(short, action) {
 			t.Fatalf("repo overview omitted %q: %s", action, short)
 		}

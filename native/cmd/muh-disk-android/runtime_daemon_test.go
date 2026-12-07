@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -33,7 +34,11 @@ func TestColdDaemonRunsSchedulesAndReleasesListenersOnStop(t *testing.T) {
 		return engine.WithLAN(ctx), nil
 	}
 	run := func() []engine.ScheduleStatus {
-		return r.cycle(t.Context(), roots, now, offline, func() {})
+		schedules, err := r.cycle(t.Context(), func() ([]string, error) { return roots, nil }, now, offline, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return schedules
 	}
 	schedules := run()
 	if len(schedules) != 2 || schedules[0].State != "Waiting" || schedules[1].At != "" {
@@ -71,4 +76,34 @@ func TestColdDaemonRunsSchedulesAndReleasesListenersOnStop(t *testing.T) {
 	}
 	reachable(t, ast)
 	reachable(t, bst)
+}
+
+func TestDaemonSkipsMissingFolderAndReadsCurrentEnrollments(t *testing.T) {
+	var r repoRuntime
+	defer r.stopAll()
+	good := runtimeRepo(t, availablePort(t))
+	missing := filepath.Join(t.TempDir(), "deleted")
+	roots := []string{missing, good}
+	cycle := func() {
+		t.Helper()
+		schedules, err := r.cycle(t.Context(), func() ([]string, error) { return roots, nil }, time.Now(), nil, func() {})
+		if err != nil || len(schedules) != 1 {
+			t.Fatalf("healthy repository unavailable: %v, %v", schedules, err)
+		}
+	}
+	cycle()
+	if r.get(missing).err == nil || !r.get(good).serving {
+		t.Fatal("missing repo blocked healthy listener")
+	}
+	r.ops.Lock()
+	roots = []string{good}
+	if err := r.remove(missing); err != nil {
+		r.ops.Unlock()
+		t.Fatal(err)
+	}
+	r.ops.Unlock()
+	cycle()
+	if r.get(missing).err != nil || !r.get(good).serving {
+		t.Fatal("forgotten folder reopened")
+	}
 }

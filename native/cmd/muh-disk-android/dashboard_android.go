@@ -80,7 +80,7 @@ func (p *panel) enterPage(page, parent string) {
 }
 
 func (p *panel) selectPage(root, page string) {
-	if p.current != nil && p.state.Root == root {
+	if p.current != nil && p.current.ctx.Err() == nil && p.state.Root == root {
 		p.enterPage(page, p.page)
 	} else {
 		p.open(root, "", 0, false, page, p.page)
@@ -182,7 +182,7 @@ func (p *panel) drawer(g layout.Context) layout.Dimensions {
 
 func (p *panel) repositoryRow(g layout.Context, root string) {
 	port, problem, serving := p.repos().info(root)
-	state := "Opening…"
+	state := "Ready to open"
 	switch {
 	case problem != "":
 		state = "Unavailable"

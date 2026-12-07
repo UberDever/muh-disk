@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,38 +134,6 @@ func (p *panel) shutdown() {
 	if p.viewDone != nil {
 		close(p.viewDone)
 	}
-}
-
-func (p *panel) restore(v places) {
-	if len(v.Folders) == 0 && v.Selected == "" {
-		return
-	}
-	p.busy = "Opening repositories…"
-	deliver := p.foregroundResult()
-	go func() {
-		p.repos().ops.Lock()
-		defer p.repos().ops.Unlock()
-		order := slices.Clone(v.Folders)
-		if v.Selected != "" {
-			order = append([]string{v.Selected}, slices.DeleteFunc(order, func(root string) bool { return root == v.Selected })...)
-		}
-		result := outcome{registry: true, locations: v, keepPage: true}
-		for _, root := range order {
-			s, st, err := p.repos().open(root, notifyDeviceUI)
-			if err != nil {
-				if root == v.Selected {
-					result.err = fmt.Errorf("open %s: %w", root, err)
-				}
-				continue
-			}
-			if root == v.Selected {
-				result.session = s
-				result.status = st
-				result.opened = true
-			}
-		}
-		deliver(result)
-	}()
 }
 
 func (p *panel) open(root, name string, port int, create bool, destination, parent string) {

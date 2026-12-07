@@ -35,18 +35,19 @@ func (p *panel) repos() *repoRuntime {
 }
 
 func runDaemonCycle(ctx context.Context) {
-	list, err := readPlaces()
-	if err != nil {
-		recordDaemonIssue(err)
-		return
-	}
 	if ctx.Err() != nil {
 		return
 	}
-	now := androidLocalNow()
-	schedules := deviceRepos.cycle(ctx, list.Folders, now, scheduledLANContext, notifyDeviceUI)
+	enrolled := func() ([]string, error) {
+		list, err := readPlaces()
+		return list.Folders, err
+	}
+	schedules, err := deviceRepos.cycle(ctx, enrolled, androidLocalNow(), scheduledLANContext, notifyDeviceUI)
 	if ctx.Err() == nil {
-		recordDaemonIssue(setDaemonAlarm(nextDaemonAlarm(androidLocalNow(), schedules)))
+		if err == nil {
+			err = setDaemonAlarm(nextDaemonAlarm(androidLocalNow(), schedules))
+		}
+		recordDaemonIssue(err)
 	}
 }
 

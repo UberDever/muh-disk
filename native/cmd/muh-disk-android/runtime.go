@@ -286,8 +286,15 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 
 // A foreground service wake restores the registry even in a fresh process with
 // no Activity. Work runs independently across repositories and serially per repo.
-func (r *repoRuntime) cycle(ctx context.Context, roots []string, now time.Time, lanContext func(context.Context) (context.Context, error), notify func()) []engine.ScheduleStatus {
+func (r *repoRuntime) cycle(ctx context.Context, enrolled func() ([]string, error), now time.Time, lanContext func(context.Context) (context.Context, error), notify func()) ([]engine.ScheduleStatus, error) {
 	r.ops.Lock()
+	// Forget and detach update the registry under this lock. Read after acquiring
+	// it so a wake that was already queued cannot reopen a forgotten folder.
+	roots, err := enrolled()
+	if err != nil {
+		r.ops.Unlock()
+		return nil, err
+	}
 	r.mu.Lock()
 	r.paused = false
 	r.mu.Unlock()
@@ -344,7 +351,7 @@ func (r *repoRuntime) cycle(ctx context.Context, roots []string, now time.Time, 
 	}
 	passes.Wait()
 	notify()
-	return schedules
+	return schedules, nil
 }
 
 func (r *repoRuntime) listenersPaused() bool {

@@ -35,9 +35,19 @@ android() (
   local app=cmd/muh-disk-android sdk="$ANDROID_HOME/build-tools/36.0.0" platform="$ANDROID_HOME/platforms/android-36/android.jar"
   local tmp
   tmp=$(mktemp -d)
-  trap 'rm -rf -- "$tmp"' EXIT
+  trap 'chmod -R u+w "$tmp" && rm -rf -- "$tmp"' EXIT
   local_id=$(sed -n 's/.*package="\([^"]*\)".*/\1/p' "$app/AndroidManifest.xml" | head -1)
   : "${local_id:?AndroidManifest.xml must declare its package}"
+  # Both gogio's javac step and its Go compiler must see the same patched driver.
+  local gio_src
+  gio_src=$(go list -m -f '{{.Dir}}' gioui.org)
+  cp -R "$gio_src" "$tmp/gio"
+  chmod u+w "$tmp/gio/app/"{os_android.go,GioActivity.java} "$tmp/gio/app"
+  patch --batch --fuzz=0 -s -d "$tmp/gio" -p1 < build/gio-android-lifecycle.patch
+  cp go.mod "$tmp/android.mod"
+  cp go.sum "$tmp/android.sum"
+  go mod edit -modfile="$tmp/android.mod" -replace="gioui.org=$tmp/gio"
+  export GOFLAGS="$GOFLAGS -modfile=$tmp/android.mod"
   gogio -buildmode archive -target android -arch arm64 -minsdk 30 -targetsdk 36 \
     -appid "$local_id" -o "$tmp/app.aar" "./$app"
   unzip -q "$tmp/app.aar" -d "$tmp/aar"

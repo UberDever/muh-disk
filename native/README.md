@@ -58,7 +58,7 @@ Open the app with an enrolled repo to start its LAN peer service. Open **☰ →
 
 The dashboard shows your last command output for this session, then your repositories. Tap a row to enter its repo, or the gear to configure that folder. Inside the repo, **Peers** manages trust and **Files and transfers → Receive all** downloads its blobs. Switching folders keeps the others serving.
 
-Open **☰ → Manage transfers** to see and control jobs across all folders. **Whoami**, **MIME setup** and **Schedule** each let you choose a repo. **Manage repos** returns to the dashboard. The header shows the installed app version.
+Open **☰ → Manage transfers** to see and control jobs across all folders. **Whoami**, **MIME setup** and **Schedule** each let you choose a repo. **Manage repos** returns to the dashboard. The header shows the installed app version. Use Android Back to close the menu or return one screen. Back on the dashboard backgrounds the app.
 
 ## Daily automatic update
 
@@ -154,7 +154,7 @@ muh-disk -C "$HOME/disk" daemon status
 muh-disk -C "$HOME/disk" daemon stop
 ```
 
-`repo delete` detaches the selected worktree and leaves its files and Git history on disk. Use `repo create` at the same path to re-enroll it. `repo open PATH` adds an existing, enrolled worktree to this user's list. The local path list is under `${XDG_CONFIG_HOME:-$HOME/.config}/muh-disk/native/repos/`. Repo identity, blocks, jobs and Git history live with the worktree.
+For example, `muh-disk -C ~/work repo delete` detaches the selected worktree and leaves its files and Git history on disk. Use `repo create` at the same path to re-enroll it. `repo open PATH` adds an existing, enrolled worktree to this user's list. The local path list is under `${XDG_CONFIG_HOME:-$HOME/.config}/muh-disk/native/repos/`. Repo settings and transfer jobs live in `.git/muh-disk-native/state.json` inside the worktree. Repo identity, blocks and Git history also live with the worktree.
 
 Run `muh-disk repo` for everyday commands and `muh-disk repo --help` for the full list. `repo fetch` and `repo push` are one-way controls under **More sync options** on Android. Add `--help` to any command for details.
 
@@ -187,6 +187,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7** and **0.1.8** both use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.9** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

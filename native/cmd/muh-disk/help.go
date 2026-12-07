@@ -62,6 +62,7 @@ const repoOverview = `muh-disk repo
 
   repo create [PATH]  Create or enroll a worktree
   repo list           List enrolled worktrees
+  repo delete         Detach the selected repo and keep its files
   repo status         Show pending work and conflicts
   repo review         Preview local changes
   repo commit         Fetch, commit local edits and publish

@@ -139,7 +139,6 @@ func (p *panel) display() {
 					p.feedback("Could not read repository list: "+err.Error(), true)
 				}
 				p.locations = v
-				p.restore(v)
 			}
 			if p.startOnFrame {
 				p.startOnFrame = false
