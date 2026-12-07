@@ -28,6 +28,7 @@ type Rules struct {
 	MIME        string
 	MinBytes    int64
 	OriginalTTL time.Duration
+	Reclassify  bool `json:",omitempty"` // Apply an explicit routing change on the next reviewed commit.
 }
 
 func DefaultRules() Rules {
@@ -271,12 +272,15 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 	if err != nil {
 		return err
 	}
-	isBlob, err := rules.external(p, f, st.Size())
-	if err != nil {
-		return err
+	prev, wasBlob := s.blobs[p]
+	isBlob := wasBlob
+	if rules.Reclassify || (!wasBlob && !s.small[p]) {
+		isBlob, err = rules.external(p, f, st.Size())
+		if err != nil {
+			return err
+		}
 	}
 	ptr := path.Join(pointers, key(p))
-	prev, wasBlob := s.blobs[p]
 	if !isBlob && !wasBlob {
 		cs.stage = append(cs.stage, p)
 		return nil

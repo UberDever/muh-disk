@@ -88,7 +88,7 @@ func logicalRecord(dir, name string, raw []byte) (string, error) {
 
 // ScheduledFilter protects a user-visible path even when Git sees only a
 // hashed registry pointer. Normal Git file/index conflicts are checked by checkout.
-func ScheduledFilter(root string) (gitstore.AdditionFilter, error) {
+func ScheduledFilter(ctx context.Context, root string) (gitstore.AdditionFilter, error) {
 	names, err := readScheduleNames(root)
 	if err != nil {
 		return nil, err
@@ -101,6 +101,9 @@ func ScheduledFilter(root string) (gitstore.AdditionFilter, error) {
 			logical, err := logicalRecord(pointers, strings.TrimPrefix(p, pointers+"/"), raw)
 			if err != nil {
 				return false, err
+			}
+			if names.git.Has(logical) {
+				return false, &gitstore.CatalogReplacement{Record: logical, Path: logical}
 			}
 			if names.git.Overlaps(logical) {
 				return disputed(logical)
@@ -132,10 +135,39 @@ func ScheduledFilter(root string) (gitstore.AdditionFilter, error) {
 			if err != nil {
 				return false, err
 			}
+			if st.Mode&unix.S_IFMT != unix.S_IFREG {
+				return disputed(logical)
+			}
+			fields, err := decode(raw, 'b', 3)
+			if err != nil {
+				return false, err
+			}
+			b, err := fieldsBlob(fields)
+			if err != nil {
+				return false, err
+			}
+			if st.Size != b.Size {
+				return disputed(logical)
+			}
+			f, err := openRegular(d, path.Base(logical))
+			if err != nil {
+				return false, err
+			}
+			defer f.Close()
+			cid, err := content.Hash(ctx, f)
+			if err != nil {
+				return false, err
+			}
+			if cid == b.CID {
+				return true, nil
+			}
 			return disputed(logical)
 		}
 		if strings.HasPrefix(p, ".muh-disk/") {
 			return true, nil
+		}
+		if names.blobs.Has(p) {
+			return false, &gitstore.CatalogReplacement{Record: path.Join(pointers, key(p)), Path: p}
 		}
 		if names.blobs.Overlaps(p) {
 			return disputed(p)

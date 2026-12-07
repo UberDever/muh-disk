@@ -145,6 +145,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if len(params) != 0 {
 			break
 		}
+
 		return e.schedule(ctx, action != "repo push", false, action != "repo fetch", TraceSink(ctx))
 	case "repo reset", "repo rebase":
 		if len(params) != 1 {
@@ -290,11 +291,26 @@ func (e *Engine) commitReviewed(ctx context.Context, deletes, restores []string,
 }
 
 func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool, phase func(string)) (string, error) {
-	if err := e.update(func(s *record) { s.Fetch = s.Fetch || fetch; s.Commit = s.Commit || commit; s.Push = s.Push || push }); err != nil {
+	if err := e.update(func(s *record) {
+		s.Fetch = s.Fetch || fetch
+		s.Commit = s.Commit || commit
+		s.Push = s.Push || push
+		if commit {
+			s.Rules.Reclassify = false
+		}
+	}); err != nil {
 		return "", err
 	}
 	before := e.view()
 	oldHead, readBefore := gitstore.Head(e.root)
+	if id := before.Conflict; id != "" && fetch && !commit {
+		if err := gitstore.Resolve(e.root, id, "retry"); err != nil {
+			return "", err
+		}
+		if err := e.update(func(s *record) { s.Conflict = ""; s.LastError = "" }); err != nil {
+			return "", err
+		}
+	}
 	runErr := e.runMetadata(ctx, phase)
 	newHead, readAfter := gitstore.Head(e.root)
 	after := e.view()
@@ -366,7 +382,9 @@ func setRule(r *catalog.Rules, option, value string) error {
 		if err != nil {
 			return err
 		}
-		r.MIME = strings.Join(rules, ",")
+		mime := strings.Join(rules, ",")
+		r.Reclassify = r.Reclassify || r.MIME != mime
+		r.MIME = mime
 	case "--original-ttl":
 		ttl, err := parseTTL(value)
 		if err != nil {
@@ -378,6 +396,7 @@ func setRule(r *catalog.Rules, option, value string) error {
 		if err != nil || v < 0 {
 			return errors.New("minimum size must be a nonnegative byte count")
 		}
+		r.Reclassify = r.Reclassify || r.MinBytes != v
 		r.MinBytes = v
 	default:
 		return errors.New("expected --mime, --min-bytes or --original-ttl")

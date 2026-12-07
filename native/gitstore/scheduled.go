@@ -19,6 +19,15 @@ import (
 // tip for manual review. Uncontested additions may already be visible in HEAD.
 var ErrNeedsReview = errors.New("peer changes need review")
 
+// CatalogReplacement requires removal of the old registry entry in the same
+// integration. Projecting the addition alone would leave both representations.
+type CatalogReplacement struct{ Record, Path string }
+
+func (e *CatalogReplacement) Error() string {
+	return fmt.Sprintf("%s: catalog already contains %q", ErrNeedsReview, e.Path)
+}
+func (e *CatalogReplacement) Unwrap() error { return ErrNeedsReview }
+
 // AdditionFilter checks a new peer path against local catalog rules. For
 // registry entries, record contains their bounded contents. It is nil for
 // ordinary files, including large inline Git blobs. Returning ErrNeedsReview
@@ -146,6 +155,15 @@ func scheduledIntegration(r *C.git_repository, ref, tip *C.char, allow AdditionF
 	committedPaths := indexPaths(projected, fold)
 	stagedPaths := indexPaths(staged, fold)
 	root := filepath.Clean(C.GoString(C.git_repository_workdir(r)))
+	removals := make(map[string]bool)
+	for i, n := C.size_t(0), C.git_diff_num_deltas(diff); i < n; i++ {
+		d := C.git_diff_get_delta(diff, i)
+		if d.status == C.GIT_DELTA_DELETED &&
+			indexMatches(C.git_index_get_bypath(projected, d.old_file.path, 0), &d.old_file) &&
+			indexMatches(C.git_index_get_bypath(staged, d.old_file.path, 0), &d.old_file) {
+			removals[C.GoString(d.old_file.path)] = true
+		}
+	}
 	var dispute error
 	additions := 0
 	for i, n := C.size_t(0), C.git_diff_num_deltas(diff); i < n; i++ {
@@ -166,6 +184,11 @@ func scheduledIntegration(r *C.git_repository, ref, tip *C.char, allow AdditionF
 			ok, err := allow(path, raw)
 			if err != nil && !errors.Is(err, ErrNeedsReview) {
 				return err
+			}
+			var replacement *CatalogReplacement
+			if errors.As(err, &replacement) && removals[replacement.Record] {
+				// Full SAFE checkout verifies any file already at the incoming path.
+				continue
 			}
 			if !ok || err != nil {
 				if dispute == nil {
@@ -190,7 +213,7 @@ func scheduledIntegration(r *C.git_repository, ref, tip *C.char, allow AdditionF
 		if err != nil {
 			return err
 		}
-		if !missing {
+		if !missing && (strings.HasPrefix(path, ".muh-disk/") || muhGoMatchingFile(r, &d.new_file, C.git_index_caps(staged)) == 0) {
 			continue
 		}
 		var addition C.git_index_entry

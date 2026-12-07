@@ -379,7 +379,7 @@ func (p *panel) overview(g layout.Context) {
 	for _, task := range p.state.Pending {
 		if id, ok := strings.CutPrefix(task, "resolve "); ok {
 			p.heading("Integration conflict")
-			p.note("Choose which version to keep for conflicting files from " + id + ".")
+			p.note("Tap Sync metadata with peers to retry. If changes still conflict, choose which version to keep from " + id + ".")
 			p.act(g, "ours-"+id, "Keep local version", false, true, "repo", "resolve", id, "local")
 			p.act(g, "theirs-"+id, "Keep peer version", false, true, "repo", "resolve", id, "peer")
 		}

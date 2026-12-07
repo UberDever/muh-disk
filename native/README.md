@@ -129,6 +129,8 @@ muh-disk -v repo blob pull                      # live transfer details on stder
 
 A job can have several tags. An unsuccessful attempt awaiting retry is both `failed` and `waiting`. Completed jobs distinguish `acked`, `no-ack`, and `ack-unknown` for older records. Use `repo job list --tag acked` to see receipts for the latest local download attempt. `repo status` omits delivery receipts. Use `-v` or `--verbose` before any CLI command. On Android, **Transfer jobs → Filter** selects a tag. **Recent events** keeps outcomes, transfer totals and errors. **Full log** includes operation starts, individual paths and metadata phases.
 
+If an older version reported a conflict while syncing identical copies, tap **Sync metadata with peers** or run `muh-disk repo sync` to retry the whole repo. Existing files that match incoming Git content stay in place.
+
 ## File routing
 
 Markdown files ending in `.md` or `.markdown` use Git at any size by default. To route them as blobs, explicitly include `text/markdown`, `text/*`, or `*/*`. After changing existing rules, commit on the device holding the Markdown files and sync.
@@ -142,7 +144,7 @@ muh-disk repo update mime set-defaults
 muh-disk repo commit
 ```
 
-This changes only MIME routing. The next commit reclassifies files present on that device, keeping the existing size threshold and retention policy. Run `repo sync` on your other devices to integrate that commit. To change how those devices classify their own future commits, set their local MIME rules too.
+This changes only MIME routing. Ordinary commits preserve each known file’s Git or blob representation, even when devices have different MIME rules. An explicit routing change applies once to files present at the next reviewed commit on that device. Run `repo sync` on your other devices to integrate that commit. To change how those devices classify their own future commits, set their local MIME rules too.
 
 To customize the list, use `repo update mime list`, `repo update mime create 'application/pdf'`, `repo update mime update 'audio/*' 'audio/ogg'`, and `repo update mime delete 'application/pdf'`. Quote patterns so your shell passes them to muh-disk literally. On Android, open **Repository settings → Manage blob MIME types**.
 
@@ -221,6 +223,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.14** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.15** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

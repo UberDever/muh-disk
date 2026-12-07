@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/UberDever/muh-disk/native/catalog"
@@ -123,7 +124,7 @@ func TestDeferredPeerPathWillNotBecomeAScheduledLocalAddition(t *testing.T) {
 		scheduledWrite(t, local, p, "local bytes")
 	}
 	head, pack := scheduledExport(t, remote)
-	if err := local.integrateScheduled(remote.node.ID(), head, pack); !errors.Is(err, gitstore.ErrNeedsReview) {
+	if err := local.integrateScheduled(t.Context(), remote.node.ID(), head, pack); !errors.Is(err, gitstore.ErrNeedsReview) {
 		t.Fatalf("want review for conflicting logical paths, got %v", err)
 	}
 	original(t, local, "unrelated-peer.txt", []byte("remote bytes"))
@@ -157,5 +158,60 @@ func TestDeferredPeerPathWillNotBecomeAScheduledLocalAddition(t *testing.T) {
 	got, err = catalog.List(copy.root)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("disputed image after reopen: %+v %v", got, err)
+	}
+}
+
+func TestScheduledRoutingRoundTripKeepsExistingPayload(t *testing.T) {
+	source, receiver := testRepo(t, "source"), testRepo(t, "receiver")
+	run := func(e *Engine, args ...string) string {
+		t.Helper()
+		out, err := e.Do(t.Context(), args...)
+		if err != nil {
+			t.Fatalf("%v: %s (%v)", args, out, err)
+		}
+		return out
+	}
+	sync := func() {
+		t.Helper()
+		tip, pack := scheduledExport(t, source)
+		if err := receiver.integrateScheduled(t.Context(), source.node.ID(), tip, pack); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const p = "notes/note.md"
+	for _, e := range []*Engine{source, receiver} {
+		scheduledWrite(t, e, p, "unchanged")
+	}
+	originalFile, err := os.Stat(filepath.Join(receiver.root, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(source, "repo", "rules", "--mime", "*/*")
+	run(source, "repo", "commit")
+	sync()
+	run(receiver, "repo", "commit")
+	if !strings.Contains(run(receiver, "blob", "list"), p) {
+		t.Fatal("receiver converted a blob during ordinary commit")
+	}
+	run(source, "mime", "defaults")
+	run(source, "repo", "commit")
+	sync()
+	if strings.Contains(run(receiver, "blob", "list"), p) {
+		t.Fatal("old pointer survived")
+	}
+	now, err := os.Stat(filepath.Join(receiver.root, p))
+	if err != nil || !os.SameFile(originalFile, now) {
+		t.Fatalf("rewrote inline Git copy: %v", err)
+	}
+	run(source, "repo", "rules", "--mime", "*/*")
+	run(source, "repo", "commit")
+	sync()
+	original(t, receiver, p, []byte("unchanged"))
+	if !strings.Contains(run(receiver, "blob", "list"), p) {
+		t.Fatal("missing pointer")
+	}
+	now, err = os.Stat(filepath.Join(receiver.root, p))
+	if err != nil || !os.SameFile(originalFile, now) {
+		t.Fatalf("rewrote blob payload: %v", err)
 	}
 }

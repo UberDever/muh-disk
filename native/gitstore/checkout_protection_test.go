@@ -191,3 +191,54 @@ func TestScheduledCaseInsensitiveStagedParent(t *testing.T) {
 		t.Fatal("lost case-insensitive staged parent")
 	}
 }
+
+func TestCheckoutAdoptsIdenticalFilesInPlace(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		peer, local := repo(t), repo(t)
+		for _, name := range []string{"notes/a.md", "notes/b.md"} {
+			snapshot(t, peer, name, "same")
+			write(t, local, name, "same")
+		}
+		original, err := os.Stat(filepath.Join(local, "notes/a.md"))
+		check(t, err)
+		if retry {
+			write(t, local, "notes/b.md", "edit")
+			if err := transfer(t, peer, local); !errors.Is(err, ErrConflict) {
+				t.Fatalf("want conflict, got %v", err)
+			}
+			paths, err := Tracked(local)
+			check(t, err)
+			if len(paths) != 0 || read(t, local, "notes/b.md") != "edit" {
+				t.Fatal("partial checkout")
+			}
+			write(t, local, "notes/b.md", "same")
+		}
+		check(t, transfer(t, peer, local))
+		now, err := os.Stat(filepath.Join(local, "notes/a.md"))
+		check(t, err)
+		if !os.SameFile(original, now) || original.ModTime() != now.ModTime() {
+			t.Fatal("rewrote matching copy")
+		}
+		paths, err := Tracked(local)
+		check(t, err)
+		if len(paths) != 2 {
+			t.Fatalf("missing Git entries: %v", paths)
+		}
+		changes, err := ChangedTracked(local)
+		check(t, err)
+		if len(changes) != 0 {
+			t.Fatalf("matching paths reported dirty: %v", changes)
+		}
+		// An already tracked copy can also reach the peer's new bytes independently.
+		write(t, local, "notes/a.md", "new version")
+		edited, err := os.Stat(filepath.Join(local, "notes/a.md"))
+		check(t, err)
+		snapshot(t, peer, "notes/a.md", "new version")
+		check(t, transfer(t, peer, local))
+		now, err = os.Stat(filepath.Join(local, "notes/a.md"))
+		check(t, err)
+		if !os.SameFile(edited, now) {
+			t.Fatal("rewrote matching tracked file")
+		}
+	}
+}

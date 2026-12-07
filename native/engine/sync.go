@@ -29,7 +29,7 @@ func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, provid
 		return err
 	}
 	if automatic {
-		err = e.integrateScheduled(id, t.Commit, f)
+		err = e.integrateScheduled(ctx, id, t.Commit, f)
 	} else {
 		err = gitstore.Integrate(e.root, id, t.Commit, f)
 	}

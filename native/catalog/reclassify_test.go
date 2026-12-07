@@ -62,7 +62,7 @@ func TestReclassifyBlobWithPeerAndLocalEdits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rules := Rules{MIME: "image/*"}
+			rules := Rules{MIME: "image/*", Reclassify: true}
 			lines, err := Changes(ctx, root, rules)
 			if err != nil {
 				t.Fatal(err)

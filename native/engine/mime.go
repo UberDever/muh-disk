@@ -14,7 +14,10 @@ func (e *Engine) mime(action string, args []string) (string, error) {
 		if len(args) != 0 {
 			return "", fmt.Errorf("mime set-defaults accepts no arguments")
 		}
-		if err := e.update(func(s *record) { s.Rules.MIME = catalog.DefaultRules().MIME }); err != nil {
+		if err := e.update(func(s *record) {
+			s.Rules.Reclassify = true
+			s.Rules.MIME = catalog.DefaultRules().MIME
+		}); err != nil {
 			return "", err
 		}
 		return "Restored default blob MIME rules. Run repo commit to apply them to files on this device.", nil
@@ -60,7 +63,10 @@ func (e *Engine) mime(action string, args []string) (string, error) {
 			rules[idx] = next
 		}
 	}
-	if err := e.update(func(s *record) { s.Rules.MIME = strings.Join(rules, ",") }); err != nil {
+	if err := e.update(func(s *record) {
+		s.Rules.Reclassify = true
+		s.Rules.MIME = strings.Join(rules, ",")
+	}); err != nil {
 		return "", err
 	}
 	return "Updated blob MIME rules", nil

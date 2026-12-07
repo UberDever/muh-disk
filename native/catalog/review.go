@@ -45,7 +45,7 @@ func Changes(ctx context.Context, root string, rules Rules) ([]string, error) {
 			continue
 		case files.small[p]:
 			status = tracked[p]
-			if status == "" {
+			if rules.Reclassify && status == "" {
 				f, external, err := reviewFile(root, p, rules)
 				if err != nil {
 					return nil, err
@@ -150,6 +150,9 @@ func reviewFile(root, p string, rules Rules) (*os.File, bool, error) {
 	if err != nil {
 		f.Close()
 		return nil, false, err
+	}
+	if !rules.Reclassify {
+		return f, true, nil
 	}
 	external, err := rules.external(p, f, stat.Size())
 	if err != nil {

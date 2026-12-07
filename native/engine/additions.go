@@ -18,8 +18,8 @@ func (e *Engine) commitAdditions(ctx context.Context) error {
 	return catalog.CommitAdditions(ctx, e.root, e.node, s.Rules, applied)
 }
 
-func (e *Engine) integrateScheduled(peer, tip string, r io.Reader) error {
-	filter, err := catalog.ScheduledFilter(e.root)
+func (e *Engine) integrateScheduled(ctx context.Context, peer, tip string, r io.Reader) error {
+	filter, err := catalog.ScheduledFilter(ctx, e.root)
 	if err != nil {
 		return err
 	}

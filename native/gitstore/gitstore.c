@@ -323,7 +323,7 @@ static int index_matches(const git_index_entry *entry, const git_diff_file *file
     return entry->mode == file->mode && git_oid_equal(&entry->id, &file->id);
 }
 
-extern int muhGoCheckWorktree(git_repository *, git_diff *, git_diff *, git_index *, int);
+extern int muhGoCheckWorktree(git_repository *, git_tree *, git_diff *, git_diff *, git_index *, int);
 
 static int protect_staged(git_index **baseline, git_repository *repo,
         const git_commit *local, git_commit *next, int resolving) {
@@ -335,7 +335,7 @@ static int protect_staged(git_index **baseline, git_repository *repo,
             (ret = git_commit_tree(&after, next)) < 0 ||
             (ret = git_diff_tree_to_tree(&diff, repo, before, after, NULL)) < 0 ||
             (ret = git_diff_tree_to_index(&pending, repo, before, index, NULL)) < 0 ||
-            (ret = muhGoCheckWorktree(repo, diff, pending, index, resolving)) < 0)
+            (ret = muhGoCheckWorktree(repo, after, diff, pending, index, resolving)) < 0)
         goto done;
     if (git_index_has_conflicts(index)) {
         git_error_set(GIT_ERROR_INDEX, "resolve the existing index conflict before syncing");
@@ -393,6 +393,62 @@ static int checkout_conflict(git_checkout_notify_t reason, const char *path,
     return 0;
 }
 
+/* An incoming ordinary Git file may already be present as a delivered
+   payload. Treat an exact match as unchanged during checkout, then adopt
+   its target entry in the same index write as the other checkout changes. */
+extern int muhGoMatchingFile(git_repository *, const git_diff_file *, int);
+extern int muhGoHasPointer(git_repository *, git_tree *, const char *);
+static int checkout_index_changes(git_index *matches, git_index *untrack, git_repository *repo,
+        git_commit *local, git_commit *next, git_index *index) {
+    git_tree *before = NULL, *after = NULL;
+    git_diff *diff = NULL;
+    int ret = 0;
+    if ((local && (ret = git_commit_tree(&before, local)) < 0) ||
+            (ret = git_commit_tree(&after, next)) < 0 ||
+            (ret = git_diff_tree_to_tree(&diff, repo, before, after, NULL)) < 0)
+        goto done;
+    for (size_t i = 0; i < git_diff_num_deltas(diff); i++) {
+        const git_diff_delta *d = git_diff_get_delta(diff, i);
+        const git_diff_file *f = &d->new_file;
+        git_index *entries = matches;
+        if (!strncmp(f->path, ".muh-disk/", 10)) continue;
+        if (d->status == GIT_DELTA_DELETED) {
+            ret = muhGoHasPointer(repo, after, f->path);
+            if (ret < 0) break;
+            if (!ret) continue;
+            entries = untrack;
+            f = &d->old_file;
+        } else {
+            if (d->status != GIT_DELTA_ADDED && d->status != GIT_DELTA_MODIFIED) continue;
+            const git_index_entry *entry = git_index_get_bypath(index, f->path, 0);
+            if ((!index_matches(entry, &d->old_file) && !index_matches(entry, f)) ||
+                    !muhGoMatchingFile(repo, f, git_index_caps(index))) continue;
+        }
+        git_index_entry entry = {0};
+        entry.path = f->path;
+        entry.id = f->id;
+        entry.mode = f->mode;
+        if ((ret = git_index_add(entries, &entry)) < 0) break;
+    }
+done:
+    git_diff_free(diff);
+    git_tree_free(after);
+    git_tree_free(before);
+    return ret;
+}
+
+static int apply_index_changes(git_index *to, git_index *from, git_index *untrack) {
+    for (size_t i = 0; i < git_index_entrycount(untrack); i++) {
+        int ret = git_index_remove_bypath(to, git_index_get_byindex(untrack, i)->path);
+        if (ret < 0 && ret != GIT_ENOTFOUND) return ret;
+    }
+    for (size_t i = 0; i < git_index_entrycount(from); i++) {
+        int ret = git_index_add(to, git_index_get_byindex(from, i));
+        if (ret < 0) return ret;
+    }
+    return 0;
+}
+
 /* Lock the checked-out branch across checkout and ref update. SAFE checkout
    protects unrelated staged/unstaged files, including ignored media. */
 static int checkout_commit(git_repository *repo, git_commit *local, git_commit *next,
@@ -401,7 +457,8 @@ static int checkout_commit(git_repository *repo, git_commit *local, git_commit *
     git_reference *head = NULL;
     git_transaction *txn = NULL;
     git_commit *current = NULL, *resolved = NULL;
-    git_index *baseline = NULL;
+    git_index *baseline = NULL, *matches = NULL, *untrack = NULL, *index = NULL;
+    int adjust_index = 0;
     git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
     opts.checkout_strategy = GIT_CHECKOUT_SAFE | GIT_CHECKOUT_DONT_OVERWRITE_IGNORED;
     opts.notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT;
@@ -427,13 +484,28 @@ static int checkout_commit(git_repository *repo, git_commit *local, git_commit *
     if (baseline) {
         if ((ret = merge_reviewed(&resolved, repo, baseline, local, remote, choice)) < 0) goto done;
         next = resolved;
-        opts.baseline_index = baseline;
     }
     if ((ret = validate_commit(repo, next)) < 0 ||
-            (ret = git_transaction_set_target(txn, branch, git_commit_id(next), NULL, "muh-disk integrate")) < 0 ||
+            (ret = git_repository_index(&index, repo)) < 0 ||
+            (ret = git_index_new(&matches)) < 0 ||
+            (ret = git_index_new(&untrack)) < 0 ||
+            (ret = checkout_index_changes(matches, untrack, repo, local, next, index)) < 0) goto done;
+    adjust_index = git_index_entrycount(matches) || git_index_entrycount(untrack);
+    if (adjust_index) {
+        if ((!baseline && (ret = muh_head_index(&baseline, repo)) < 0) ||
+                (ret = apply_index_changes(baseline, matches, untrack)) < 0) goto done;
+        opts.checkout_strategy |= GIT_CHECKOUT_DONT_WRITE_INDEX;
+    }
+    opts.baseline_index = baseline;
+    if ((ret = git_transaction_set_target(txn, branch, git_commit_id(next), NULL, "muh-disk integrate")) < 0 ||
             (ret = git_checkout_tree(repo, (git_object *)next, &opts)) < 0) goto done;
+    if (adjust_index &&
+            ((ret = apply_index_changes(index, matches, untrack)) < 0 || (ret = git_index_write(index)) < 0)) goto done;
     ret = git_transaction_commit(txn);
 done:
+    git_index_free(index);
+    git_index_free(matches);
+    git_index_free(untrack);
     if (ret == GIT_ECONFLICT && conflict_path)
         git_error_set(GIT_ERROR_CHECKOUT, "incoming change overlaps worktree path %s", conflict_path);
     free(conflict_path);

@@ -433,12 +433,14 @@ func integrate(root, peer, tip string, src io.Reader, scheduled bool, allow Addi
 func Resolve(root, peer, choice string) error {
 	var side C.int
 	switch choice {
+	case "retry":
+		side = 0
 	case "local":
 		side = 1
 	case "peer":
 		side = 2
 	default:
-		return errors.New("choose local or peer")
+		return errors.New("choose retry, local or peer")
 	}
 	return edit(root, func(r *C.git_repository) error {
 		ref := C.CString(trackingRef(peer))
