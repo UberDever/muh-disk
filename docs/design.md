@@ -39,13 +39,14 @@ Flow
 
 - User selects "commit repo"
 - User goto ConfirmDeletionsOrAdditions, and back
+- System stages files worth staging
 - System queues the following flow as a task:
     - goto FetchMeta, and back
     - On failure:
         + signal a conflict, discard task
         + User goto: ResolveConflits
     - On skip fetch:
-        + enqueue commit task, do when fetch is performed
+        + reenqueue commit task, do when fetch is performed
     - System creates a commit with a generated message locally
     - goto: PushMeta
 
