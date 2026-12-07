@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/errgroup"
 	"io"
 	"io/fs"
 	"mime"
@@ -14,11 +15,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/gitstore"
 )
+
+const scanConcurrency = 4
 
 type Rules struct {
 	MIME        string
@@ -74,6 +78,66 @@ func collect(root string) (inventory, error) {
 	if err != nil {
 		return s, err
 	}
+	err = gitstore.WithIgnoreCheck(root, func(isIgnored func(string) (bool, error)) error {
+		return filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			if rel == "." {
+				return nil
+			}
+			if !safePath(rel) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if !s.small[rel] && s.blobs[rel].Path == "" && !s.deleted[rel] {
+				ignore, err := isIgnored(rel)
+				if err != nil {
+					return err
+				}
+				if ignore {
+					return nil
+				}
+			}
+			if !d.Type().IsRegular() {
+				return fmt.Errorf("move or ignore unsupported entry %q before committing", rel)
+			}
+			s.local[rel] = true
+			return nil
+		})
+	})
+	if err != nil {
+		return s, err
+	}
+	// Expiry records only affect paths that are absent from this worktree.
+	// Check both ordinary tracked paths and external blob pointers.
+	needsExpiry := false
+	for p := range s.blobs {
+		if !s.local[p] {
+			needsExpiry = true
+			break
+		}
+	}
+	if !needsExpiry {
+		for p := range s.small {
+			if !s.local[p] {
+				needsExpiry = true
+				break
+			}
+		}
+	}
+	if !needsExpiry {
+		return s, nil
+	}
 	states, err := allOrigins(root)
 	if err != nil {
 		return s, err
@@ -89,41 +153,6 @@ func collect(root string) (inventory, error) {
 			}
 		}
 	}
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		if !safePath(rel) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if !s.small[rel] && s.blobs[rel].Path == "" && !s.deleted[rel] {
-			ignore, err := gitstore.Ignored(root, rel)
-			if err != nil {
-				return err
-			}
-			if ignore {
-				return nil
-			}
-		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("move or ignore unsupported entry %q before committing", rel)
-		}
-		s.local[rel] = true
-		return nil
-	})
 	return s, err
 }
 
@@ -353,21 +382,46 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 			cs.stage = append(cs.stage, p)
 		}
 	}
+	// Files can be read independently. Keep the Git index and catalog
+	// publication below this barrier so a scan error cannot commit a partial list.
+	group, scanCtx := errgroup.WithContext(ctx)
+	group.SetLimit(scanConcurrency)
+	var mu sync.Mutex
 	index := 0
 	for p := range s.local {
+		if scanCtx.Err() != nil {
+			break
+		}
 		index++
 		if progress != nil {
 			progress(index, len(s.local), p)
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		if s.deleted[p] && !restore[p] {
 			continue
 		}
-		if err := cs.record(ctx, root, p, s, n, rules); err != nil {
-			return nil, err
-		}
+		group.Go(func() error {
+			part := changeSet{write: map[string][]byte{}}
+			if err := part.record(scanCtx, root, p, s, n, rules); err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for name, raw := range part.write {
+				cs.write[name] = raw
+			}
+			cs.remove = append(cs.remove, part.remove...)
+			cs.stage = append(cs.stage, part.stage...)
+			cs.untrack = append(cs.untrack, part.untrack...)
+			cs.seen = append(cs.seen, part.seen...)
+			cs.origins = append(cs.origins, part.origins...)
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if phase != nil {
 		phase("Saving file metadata and Git index")

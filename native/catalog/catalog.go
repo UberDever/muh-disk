@@ -105,7 +105,7 @@ func eachRecord(root, dir string, visit func(string, []byte) error) error {
 			return fmt.Errorf("unexpected catalog entry %q in %s", name, dir)
 		}
 		p := path.Join(dir, name)
-		raw, err := readRecord(root, p)
+		raw, err := readRecordAt(d, name)
 		if err == nil {
 			err = visit(name, raw)
 		}

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"golang.org/x/sync/errgroup"
 	"os"
 	"path"
 	"slices"
@@ -30,6 +31,7 @@ func Changes(ctx context.Context, root string, rules Rules) ([]string, error) {
 		committed[b.Path] = b
 	}
 	var lines []string
+	var media []Blob
 	for p := range files.local {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -39,10 +41,8 @@ func Changes(ctx context.Context, root string, rules Rules) ([]string, error) {
 		case files.deleted[p]:
 			status = "restored"
 		case files.blobs[p].Path != "":
-			status, err = reviewBlob(ctx, root, files.blobs[p], committed[p], rules)
-			if err != nil {
-				return nil, err
-			}
+			media = append(media, files.blobs[p])
+			continue
 		case files.small[p]:
 			status = tracked[p]
 			if status == "" {
@@ -60,6 +60,34 @@ func Changes(ctx context.Context, root string, rules Rules) ([]string, error) {
 		}
 		if status != "" {
 			lines = append(lines, status+"\t"+p)
+		}
+	}
+	// Hash independent files concurrently without trusting shared-storage
+	// timestamps. Each worker owns its descriptor and one output slot.
+	group, scanCtx := errgroup.WithContext(ctx)
+	group.SetLimit(scanConcurrency)
+	results := make([]string, len(media))
+	for i, b := range media {
+		if scanCtx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			status, err := reviewBlob(scanCtx, root, b, committed[b.Path], rules)
+			if status != "" {
+				results[i] = status + "\t" + b.Path
+			}
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for _, line := range results {
+		if line != "" {
+			lines = append(lines, line)
 		}
 	}
 	for p := range files.small {

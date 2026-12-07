@@ -249,13 +249,26 @@ func Tracked(root string) ([]string, error) {
 }
 
 func Ignored(root, path string) (bool, error) {
-	var ignored C.int
-	err := open(root, false, func(r *C.git_repository) error {
-		name := C.CString(path)
-		defer C.free(unsafe.Pointer(name))
-		return result("check ignore rules", C.git_ignore_path_is_ignored(&ignored, r, name))
+	var ignored bool
+	err := WithIgnoreCheck(root, func(check func(string) (bool, error)) error {
+		var err error
+		ignored, err = check(path)
+		return err
 	})
-	return ignored != 0, err
+	return ignored, err
+}
+
+// WithIgnoreCheck reuses libgit2's parsed ignore rules for one worktree walk.
+func WithIgnoreCheck(root string, walk func(ignored func(string) (bool, error)) error) error {
+	return open(root, false, func(r *C.git_repository) error {
+		return walk(func(path string) (bool, error) {
+			name := C.CString(path)
+			defer C.free(unsafe.Pointer(name))
+			var ignored C.int
+			err := result("check ignore rules", C.git_ignore_path_is_ignored(&ignored, r, name))
+			return ignored != 0, err
+		})
+	})
 }
 
 func Commit(root, message string) error {

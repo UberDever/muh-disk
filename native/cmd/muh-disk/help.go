@@ -42,7 +42,7 @@ var commands = []usage{
 	{"repo update mime update", "OLD NEW", "Replace a MIME rule, for example muh-disk repo update mime update 'audio/*' 'audio/ogg'."},
 	{"repo update mime delete", "RULE", "Remove a MIME rule from this repo. Files can still qualify through other rules or the size threshold."},
 	{"repo blob list", "", "List media paths and content identifiers in this repository's metadata."},
-	{"repo blob pull", "[PATH-OR-PATTERN ...]", "With no arguments, receive every committed blob, including nested files. Pass exact paths or quote patterns. '*.jpg' matches filenames at any depth. 'photos/*.jpg' matches files directly under photos/. Use -- before a filename such as --help. Use repo job list for results and repo sync to share receipts from a full-retention receiver."},
+	{"repo blob pull", "[PATH-OR-PATTERN ...]", "With no arguments, receive every committed blob, including nested files. Your shell expands an unquoted * to local names. Pass exact paths or quote patterns. '*.jpg' matches filenames at any depth. 'photos/*.jpg' matches files directly under photos/. Use -- before a filename such as --help. Use repo job list for results and repo sync to share receipts from a full-retention receiver."},
 	{"repo job list", "", "Show saved transfer jobs and their state."},
 	{"repo job pause", "RELPATH", "Pause the saved transfer for this repository-relative path."},
 	{"repo job resume", "RELPATH", "Continue a saved transfer and reuse verified blocks. Alias: repo job retry."},

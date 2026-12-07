@@ -272,52 +272,54 @@ func CommitAdditions(ctx context.Context, root string, n *content.Node, rules Ru
 		return err
 	}
 	cs := changeSet{write: map[string][]byte{}}
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		if !safePath(rel) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
-				return filepath.SkipDir
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			ignored, err := gitstore.Ignored(root, rel)
+	err = gitstore.WithIgnoreCheck(root, func(isIgnored func(string) (bool, error)) error {
+		return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if ignored {
-				return filepath.SkipDir
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		if deferred.Overlaps(rel) || names.git.Overlaps(rel) || names.blobs.Overlaps(rel) || names.deleted.Overlaps(rel) {
-			return nil
-		}
-		ignored, err := gitstore.Ignored(root, rel)
-		if err != nil || ignored {
-			return err
-		}
-		return cs.record(ctx, root, rel, inventory{}, n, rules)
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			if rel == "." {
+				return nil
+			}
+			if !safePath(rel) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
+					return filepath.SkipDir
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				ignored, err := isIgnored(rel)
+				if err != nil {
+					return err
+				}
+				if ignored {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			if deferred.Overlaps(rel) || names.git.Overlaps(rel) || names.blobs.Overlaps(rel) || names.deleted.Overlaps(rel) {
+				return nil
+			}
+			ignored, err := isIgnored(rel)
+			if err != nil || ignored {
+				return err
+			}
+			return cs.record(ctx, root, rel, inventory{}, n, rules)
+		})
 	})
 	if err != nil {
 		return err

@@ -98,6 +98,8 @@ muh-disk repo blob pull 'photos/*.jpg'          # JPEGs directly under photos/
 muh-disk repo blob pull 'clips/*.mp4' cover.png # Combine patterns and exact paths
 ```
 
+For all files, use `muh-disk repo blob pull` with no arguments. Your shell expands an unquoted `*` to names already on this device. Use `muh-disk repo blob list` to see which paths the committed registry offers.
+
 Quote patterns so muh-disk can match files that are still missing locally. Exact paths are relative to the worktree root.
 
 Several addresses carrying the same fingerprint are different ways to reach the same device on this repo. Choose one reachable address for that device. **Peers trusted by this repository** lists the distinct devices you have added.
@@ -204,6 +206,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.12** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.13** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

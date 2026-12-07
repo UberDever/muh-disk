@@ -97,7 +97,11 @@ func readRecord(root, p string) ([]byte, error) {
 		return nil, err
 	}
 	defer d.Close()
-	f, err := openRegular(d, path.Base(p))
+	return readRecordAt(d, path.Base(p))
+}
+
+func readRecordAt(d *os.File, name string) ([]byte, error) {
+	f, err := openRegular(d, name)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +109,7 @@ func readRecord(root, p string) ([]byte, error) {
 	const limit = 32 * 1024
 	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if len(raw) > limit {
-		return nil, fmt.Errorf("metadata exceeds size limit at %q", p)
+		return nil, fmt.Errorf("metadata exceeds size limit at %q", path.Join(d.Name(), name))
 	}
 	return raw, err
 }

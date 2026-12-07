@@ -99,7 +99,7 @@ func allOrigins(root string) ([]originState, error) {
 		if strings.HasPrefix(name, tempPrefix) {
 			continue
 		}
-		raw, err := readRecord(root, path.Join(origins, name))
+		raw, err := readRecordAt(d, name)
 		if err != nil {
 			return nil, err
 		}
