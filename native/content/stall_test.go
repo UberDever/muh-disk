@@ -40,19 +40,14 @@ func TestTransferFallsBackAfterStalledPeer(t *testing.T) {
 				}
 				<-r.Context().Done()
 			})
-			good := serveNode(t, src, Hooks{Allow: func(id string) bool { return id == dst.ID() }, Head: func(context.Context) (Tip, error) { return Tip{}, nil }, Announce: noopAnnounce})
+			good := servePaired(t, src, dst)
 			// Distinct blocks ensure the remaining requests have to use a peer.
-			var want []byte
-			for i := range 5 {
-				want = append(want, bytes.Repeat([]byte{byte(i + 1)}, chunkSize)...)
-			}
+			want := blockPayload(1, 2, 3, 4, 5)
 			key := cached(t, src, want)
 			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
 			defer stop()
 			var got bytes.Buffer
-			if err := dst.WriteTransfer(ctx, "photo.jpg", key, &got, []Peer{bad, good}); err != nil {
-				t.Fatal(err)
-			}
+			check(t, dst.WriteTransfer(ctx, "photo.jpg", key, &got, []Peer{bad, good}))
 			if !bytes.Equal(got.Bytes(), want) {
 				t.Fatal("incorrect file after failover")
 			}
@@ -60,9 +55,7 @@ func TestTransferFallsBackAfterStalledPeer(t *testing.T) {
 				t.Errorf("retried stalled provider %d times", n)
 			}
 			// Verified blocks survive the network session and can resume offline.
-			if err := dst.WriteTransfer(ctx, "photo.jpg", key, io.Discard, nil); err != nil {
-				t.Fatal(err)
-			}
+			check(t, dst.WriteTransfer(ctx, "photo.jpg", key, io.Discard, nil))
 		})
 	}
 }

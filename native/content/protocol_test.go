@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/UberDever/muh-disk/native/internal/metadataformat"
 	"io"
 	"net"
 	"net/http"
@@ -12,15 +11,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UberDever/muh-disk/native/internal/metadataformat"
 	"github.com/ipfs/go-cid"
 )
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func testNode(t *testing.T, dir string) *Node {
 	t.Helper()
 	n, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	t.Cleanup(n.Close)
 	return n
 }
@@ -28,9 +33,7 @@ func testNode(t *testing.T, dir string) *Node {
 func serveNode(t *testing.T, n *Node, h Hooks) Peer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- n.Serve(ctx, ln, h) }()
@@ -43,26 +46,45 @@ func serveNode(t *testing.T, n *Node, h Hooks) Peer {
 	return Peer{Address: ln.Addr().String(), ID: n.ID()}
 }
 
-func noopAnnounce(context.Context, string, Tip) error { return nil }
+func servePaired(t *testing.T, server, client *Node) Peer {
+	t.Helper()
+	return serveNode(t, server, Hooks{
+		Allow:    func(id string) bool { return id == client.ID() },
+		Head:     func(context.Context) (Tip, error) { return Tip{}, nil },
+		Announce: func(context.Context, string, Tip) error { return nil },
+	})
+}
+
+func blockPayload(values ...byte) []byte {
+	var data []byte
+	for _, value := range values {
+		data = append(data, bytes.Repeat([]byte{value}, chunkSize)...)
+	}
+	return data
+}
+
+// Lose the final block first. Once the receiver has saved its partial download,
+// restore that block and remove the first so only a real resume can succeed.
+func interruptProvider(t *testing.T, src *Node, data []byte) (first, last cid.Cid, resume func()) {
+	t.Helper()
+	lastBytes := data[len(data)-chunkSize:]
+	first, last = rawCID(t, data[:chunkSize]), rawCID(t, lastBytes)
+	check(t, os.Remove(src.blockPath(last)))
+	return first, last, func() {
+		t.Helper()
+		check(t, src.keepBlock(last, lastBytes))
+		check(t, os.Remove(src.blockPath(first)))
+	}
+}
 
 func TestPinnedPeersResumeVerifiedUnixFSBlocks(t *testing.T) {
 	ctx := context.Background()
 	src := testNode(t, t.TempDir())
 	dstDir := t.TempDir()
 	dst := testNode(t, dstDir)
-	data := make([]byte, 0, 4*chunkSize)
-	for i := range 4 {
-		data = append(data, bytes.Repeat([]byte{byte(i + 1)}, chunkSize)...)
-	}
-	root, err := src.Add(ctx, bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer := serveNode(t, src, Hooks{
-		Allow:    func(id string) bool { return id == dst.ID() },
-		Head:     func(context.Context) (Tip, error) { return Tip{}, nil },
-		Announce: noopAnnounce,
-	})
+	data := blockPayload(1, 2, 3, 4)
+	root := cached(t, src, data)
+	peer := servePaired(t, src, dst)
 	got, err := Probe(ctx, peer.Address)
 	if err != nil || got != peer.ID {
 		t.Fatalf("probe %s: %v", got, err)
@@ -76,47 +98,40 @@ func TestPinnedPeersResumeVerifiedUnixFSBlocks(t *testing.T) {
 		t.Fatal("server key mismatch accepted")
 	}
 
-	// The provider loses the final block halfway through delivery.
-	key, err := Hash(ctx, bytes.NewReader(data[len(data)-chunkSize:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	last, _ := cid.Decode(key)
-	if err = os.Remove(src.blockPath(last)); err != nil {
-		t.Fatal(err)
-	}
+	first, last, resume := interruptProvider(t, src, data)
 	if err = dst.Write(ctx, root, io.Discard, []Peer{peer}); err == nil {
 		t.Fatal("pull succeeded despite missing final block")
 	}
 	if _, err := dst.localBlock(last); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("receiver should still lack the final block: %v", err)
 	}
-	first, err := Hash(ctx, bytes.NewReader(data[:chunkSize]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _ := cid.Decode(first)
-	if _, err := dst.localBlock(id); err != nil {
+	if _, err := dst.localBlock(first); err != nil {
 		t.Fatal("first block wasn't retained:", err)
 	}
-	// The provider recovers the last block and loses its first block. The
-	// reopened client must combine its verified local copy with new bytes.
-	if err := src.keepBlock(last, data[len(data)-chunkSize:]); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(src.blockPath(id)); err != nil {
-		t.Fatal(err)
-	}
+	resume()
 	reopened := testNode(t, dstDir)
 	if reopened.ID() != dst.ID() {
 		t.Fatal("identity changed on restart")
 	}
 	var received bytes.Buffer
-	if err := reopened.Write(ctx, root, &received, []Peer{peer}); err != nil {
-		t.Fatal(err)
-	}
+	check(t, reopened.Write(ctx, root, &received, []Peer{peer}))
 	if !bytes.Equal(received.Bytes(), data) {
 		t.Fatal("resumed file differs")
+	}
+}
+
+func TestCorruptPeerBlockIsNotCached(t *testing.T) {
+	dst := testNode(t, t.TempDir())
+	id := rawCID(t, []byte("expected bytes"))
+	peer := scriptedPeer(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "modified bytes")
+	})
+	err := dst.Write(t.Context(), id.String(), io.Discard, []Peer{peer})
+	if !errors.Is(err, errCorrupt) {
+		t.Fatalf("corrupt peer response: %v", err)
+	}
+	if _, err := os.Stat(dst.blockPath(id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("corrupt peer block entered cache: %v", err)
 	}
 }
 
@@ -125,10 +140,7 @@ func TestAnnouncePushesPackWithoutReturnConnection(t *testing.T) {
 	src := testNode(t, t.TempDir())
 	dst := testNode(t, t.TempDir())
 	data := []byte(strings.Repeat("metadata", 100001))
-	pack, err := src.Add(ctx, bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
+	pack := cached(t, src, data)
 	tip := Tip{Commit: strings.Repeat("b", 40), CID: pack}
 	received := make(chan Tip, 1)
 	peer := serveNode(t, dst, Hooks{
@@ -145,9 +157,7 @@ func TestAnnouncePushesPackWithoutReturnConnection(t *testing.T) {
 			return nil
 		},
 	})
-	if err := src.Announce(ctx, peer, tip); err != nil {
-		t.Fatal(err)
-	}
+	check(t, src.Announce(ctx, peer, tip))
 	if got := <-received; got != tip {
 		t.Fatalf("received tip %#v", got)
 	}
@@ -159,40 +169,30 @@ func TestAnnouncePushesPackWithoutReturnConnection(t *testing.T) {
 
 func TestMetadataPeerFormatGate(t *testing.T) {
 	src, dst := testNode(t, t.TempDir()), testNode(t, t.TempDir())
-	peer := serveNode(t, dst, Hooks{Allow: func(id string) bool { return id == src.ID() }, Head: func(context.Context) (Tip, error) { return Tip{}, nil }, Announce: noopAnnounce})
+	peer := servePaired(t, dst, src)
 	client, err := src.client(t.Context(), peer)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	for _, test := range []struct {
 		version string
 		want    int
 	}{{"", 409}, {"1", 409}, {"2", 200}, {"3", 409}} {
 		req, err := http.NewRequestWithContext(t.Context(), "GET", "https://"+peer.Address+"/muh-disk/v1/head", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		if test.version != "" {
 			req.Header.Set(metadataformat.HTTPHeader, test.version)
 		}
 		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		resp.Body.Close()
 		if resp.StatusCode != test.want || resp.Header.Get(metadataformat.HTTPHeader) != "2" {
 			t.Fatalf("peer format %q: %s %v", test.version, resp.Status, resp.Header)
 		}
 	}
 	req, err := http.NewRequestWithContext(t.Context(), "POST", "https://"+peer.Address+"/muh-disk/v1/publish", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	req.Header.Set(metadataformat.HTTPHeader, "1")
 	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	defer resp.Body.Close()
 	if resp.StatusCode != 409 {
 		t.Fatalf("incompatible publish: %s", resp.Status)

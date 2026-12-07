@@ -52,12 +52,11 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ipfs/{cid}", func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("cid")
-		if !ValidCID(name) {
+		id, ok := parseCID(r.PathValue("cid"))
+		if !ok {
 			http.Error(w, "invalid CID", http.StatusBadRequest)
 			return
 		}
-		id, _ := cid.Decode(name)
 		data, err := n.servedBlock(r.Context(), id, r.URL.Query().Get("root"))
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)

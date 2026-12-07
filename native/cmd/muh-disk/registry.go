@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 )
 
 func registryDir() (string, error) {
@@ -44,26 +46,7 @@ func register(root string, enroll bool) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".pointer-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.WriteString(path)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	closeErr := tmp.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Rename(tmp.Name(), dst); err != nil {
-		return err
-	}
-	return syncRegistry(dir)
+	return atomicfile.Replace(dst, []byte(path))
 }
 func removeRegistration(dir, path string) error {
 	if err := os.Remove(registrationPath(dir, path)); err != nil {
@@ -72,7 +55,7 @@ func removeRegistration(dir, path string) error {
 		}
 		return err
 	}
-	return syncRegistry(dir)
+	return atomicfile.SyncDir(dir)
 }
 
 // The registry already stores the canonical path. Resolving it again would
@@ -111,15 +94,6 @@ func forgetRegistration(ctx context.Context, path string) (string, error) {
 		return "", err
 	}
 	return "Forgot " + path, nil
-}
-
-func syncRegistry(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }
 
 func registeredRoots() ([]string, error) {
