@@ -197,8 +197,8 @@ func TestReceiverACKReleasesStageIndependentlyOfOriginalTTL(t *testing.T) {
 			if out := retentionCommand(t, b, "job", "retry", name); !strings.Contains(out, "No ACK issued by this download") {
 				t.Fatalf("temporary retry: %s", out)
 			}
-			want := "received\t" + name + "\t" + cid + "\tNo ACK issued by this download"
-			if out := retentionCommand(t, b, "job", "list"); !strings.HasPrefix(out, want) {
+			want := "completed,no-ack\t" + name
+			if out := retentionCommand(t, b, "job", "list", "--all"); !strings.HasPrefix(out, want) {
 				t.Fatalf("job list conflated historical receipt with latest attempt: %s", out)
 			}
 		})
@@ -374,8 +374,8 @@ func TestJobListPreservesUnknownLegacyACK(t *testing.T) {
 	if err := e.update(func(s *record) { s.Jobs = []Job{old} }); err != nil {
 		t.Fatal(err)
 	}
-	want := "received\tphoto\told-cid\tACK outcome unavailable for this older job"
-	if got := retentionCommand(t, e, "job", "list"); got != want {
+	want := "completed,ack-unknown\tphoto"
+	if got := retentionCommand(t, e, "job", "list", "--all"); got != want {
 		t.Fatalf("legacy job list: %q", got)
 	}
 }

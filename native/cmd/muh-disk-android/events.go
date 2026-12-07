@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +51,9 @@ func (h *eventHistory) add(root string, kind eventKind, text string) {
 	if kind == logDetail {
 		return
 	}
+	if line, _, ok := strings.Cut(e.text, "\n"); ok {
+		e.text = line + " · see Full log"
+	}
 	if len(h.entries) == eventLimit {
 		h.entries = slices.Delete(h.entries, 0, 1)
 	}
@@ -80,6 +85,13 @@ func (h *eventHistory) details(root string) []activityEvent {
 	return entries
 }
 
+func (s *session) traced(ctx context.Context) context.Context {
+	if s.events == nil {
+		return ctx
+	}
+	return engine.WithTrace(ctx, func(msg string) { s.events.add(s.root, logDetail, msg) })
+}
+
 // Record job and schedule transitions once per worker pass, including passes
 // completed while another repository is on screen.
 func (s *session) logPass() func() {
@@ -92,23 +104,28 @@ func (s *session) logPass() func() {
 	}
 	scheduled := s.repo.ScheduleStatus()
 	return func() {
+		var changed []engine.Job
 		for _, j := range s.repo.TransferJobs() {
 			old := before[j.Path]
 			if old.CID == j.CID && old.State == j.State && old.Error == j.Error {
 				continue
 			}
-			kind := logInfo
-			switch j.State {
-			case "received":
-				kind = logOK
-			case "waiting":
-				kind = logWait
-			}
+			changed = append(changed, j)
 			msg := j.Path + " · " + j.State
 			if j.Error != "" {
-				msg += "\n" + j.Error
+				msg += " · " + j.Error
 			}
-			s.events.add(s.root, kind, msg)
+			if ack := j.ACKDetail(); ack != "" {
+				msg += " · " + ack
+			}
+			s.events.add(s.root, logDetail, msg)
+		}
+		if len(changed) > 0 {
+			kind := logOK
+			if slices.ContainsFunc(changed, func(j engine.Job) bool { return j.Error != "" || j.State == "waiting" }) {
+				kind = logWait
+			}
+			s.events.add(s.root, kind, engine.JobSummary(changed))
 		}
 		next := s.repo.ScheduleStatus()
 		if next.At != "" && next != scheduled {

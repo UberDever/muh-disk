@@ -128,10 +128,13 @@ func (r outcome) logResult(history *eventHistory, root string) {
 		case r.review:
 			msg = counted(len(r.changes), "local change")
 		case r.closed:
-			msg = "Repository deselected"
+			kind, msg = logDetail, "Repository deselected"
 		default:
-			msg = "Completed"
+			kind, msg = logDetail, "Completed"
 		}
+	}
+	if r.opened && r.err == nil && r.text == "Opened repository" {
+		kind = logDetail
 	}
 	history.add(root, kind, msg)
 }
@@ -314,7 +317,7 @@ func (p *panel) startReviewedCommit(deletes, restores []string) bool {
 		return false
 	}
 	events := &p.repos().events
-	events.add(s.root, logInfo, "Commit requested · waiting to stage local files")
+	events.add(s.root, logDetail, "Commit requested · waiting to stage local files")
 	go func() {
 		defer s.workersDone.Done()
 		defer notifyDeviceUI()
@@ -333,7 +336,7 @@ func (p *panel) startReviewedCommit(deletes, restores []string) bool {
 		go watchService(ctx, cancel)
 		started := time.Now()
 		phase := func(name string) {
-			events.add(s.root, logInfo, name)
+			events.add(s.root, logDetail, name)
 			notifyDeviceUI()
 		}
 		var last time.Time
@@ -344,6 +347,7 @@ func (p *panel) startReviewedCommit(deletes, restores []string) bool {
 				last = time.Now()
 			}
 		}
+		ctx = s.traced(ctx)
 		msg, err := s.repo.CommitReviewed(ctx, deletes, restores, file, phase)
 		if err != nil {
 			if msg != "" {
@@ -417,10 +421,13 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 		}
 		if len(args) == 2 && args[0] == "repo" && args[1] == "review" {
 			changes, reviewErr := catalog.Changes(ctx, root, rules)
+			for _, change := range changes {
+				p.repos().events.add(s.root, logDetail, change)
+			}
 			deliver(outcome{session: s, review: true, changes: changes, err: reviewErr})
 			return
 		} else {
-			msg, err = s.repo.Do(ctx, args...)
+			msg, err = s.repo.Do(s.traced(ctx), args...)
 			if err == nil && args[0] == "schedule" && args[1] != "show" {
 				err = daemonWake()
 			}
@@ -467,6 +474,9 @@ func (p *panel) accept(r outcome) {
 		if r.refreshed && p.current == r.session {
 			p.state = r.status
 			p.state.Jobs = r.session.repo.TransferJobs()
+			if p.busy == "" && !p.hold && !r.session.onHold() && !p.repos().listenersPaused() && !r.session.retrying() && hasWork(p.state) {
+				p.resumeWork()
+			}
 		}
 		return
 	}

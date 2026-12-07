@@ -52,6 +52,9 @@ func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, provid
 func (e *Engine) fetch(ctx context.Context) error {
 	var failures []error
 	for _, p := range e.view().Peers {
+		if log := TraceSink(ctx); log != nil {
+			log("Fetching from " + p.Address)
+		}
 		// A push deposits the pack at this receiver. It can be integrated after its sender goes offline.
 		s := e.view()
 		incoming := s.Incoming[p.ID]
@@ -116,6 +119,9 @@ func (e *Engine) publishTo(ctx context.Context, peers []content.Peer, slot int64
 	for _, p := range peers {
 		if e.view().Sent[p.ID] == head {
 			continue
+		}
+		if log := TraceSink(ctx); log != nil {
+			log("Publishing " + head + " to " + p.Address)
 		}
 		call, done := context.WithTimeout(ctx, 90*time.Second)
 		err = e.node.Announce(call, p, tip)
@@ -188,6 +194,30 @@ func (e *Engine) runMetadata(ctx context.Context, phase func(string)) error {
 	return err
 }
 
+// ReceivePublished handles deposited packs independently of an ongoing blob transfer.
+func (e *Engine) ReceivePublished(ctx context.Context) (int, error) {
+	if err := e.lock(ctx); err != nil {
+		return 0, err
+	}
+	defer e.unlock()
+	s := e.view()
+	if s.Detached {
+		return 0, ErrDetached
+	}
+	if s.Conflict != "" || len(s.Incoming) == 0 {
+		return 0, nil
+	}
+	err := e.receivePublished(ctx, s)
+	after := e.view()
+	count := 0
+	for id, tip := range s.Incoming {
+		if tip.Commit != "" && s.Applied[id] != tip.Commit && after.Applied[id] == tip.Commit {
+			count++
+		}
+	}
+	return count, err
+}
+
 // A push already deposited its pack here. Integrate it without contacting the
 // sender or capturing unrelated local edits. Leave disputed tips for repo fetch.
 func (e *Engine) receivePublished(ctx context.Context, s record) error {
@@ -203,6 +233,9 @@ func (e *Engine) receivePublished(ctx context.Context, s record) error {
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if log := TraceSink(ctx); log != nil {
+			log("Integrating incoming " + tip.Commit + " from " + peer.Address)
 		}
 		err := e.integrate(ctx, peer.ID, tip, nil, true)
 		if err != nil && !errors.Is(err, gitstore.ErrNeedsReview) {
@@ -238,7 +271,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 	}
 	var metaErr error
 	if s := e.view(); s.Conflict == "" && (s.Fetch || s.Commit || s.Push) {
-		metaErr = e.runMetadata(ctx, nil)
+		metaErr = e.runMetadata(ctx, TraceSink(ctx))
 	} else if s.Conflict == "" && len(s.Incoming) > 0 {
 		metaErr = e.receivePublished(ctx, s)
 	}

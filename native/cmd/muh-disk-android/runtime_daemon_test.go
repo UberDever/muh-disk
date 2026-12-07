@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +107,57 @@ func TestDaemonSkipsMissingFolderAndReadsCurrentEnrollments(t *testing.T) {
 	cycle()
 	if r.get(missing).err != nil || !r.get(good).serving {
 		t.Fatal("forgotten folder reopened")
+	}
+}
+
+func TestAndroidReceivesPublishedDeletionWhileTransferPassOccupied(t *testing.T) {
+	r := &repoRuntime{}
+	defer r.stopAll()
+	src, ss := activate(t, r, runtimeRepo(t, availablePort(t)))
+	dst, ds := activate(t, r, runtimeRepo(t, availablePort(t)))
+	one, two := fmt.Sprintf("127.0.0.1:%d#%s", ss.Port, ss.ID), fmt.Sprintf("127.0.0.1:%d#%s", ds.Port, ds.ID)
+	do := func(s *session, args ...string) string {
+		t.Helper()
+		out, err := s.repo.Do(t.Context(), args...)
+		if err != nil {
+			t.Fatal(out, err)
+		}
+		return out
+	}
+	do(src, "peer", "pair", two)
+	do(dst, "peer", "pair", one)
+	path := filepath.Join(src.root, "sunny.jpg")
+	if err := os.WriteFile(path, []byte("media"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	do(src, "repo", "commit")
+	wait := func(cond func() bool) {
+		end := time.Now().Add(4 * time.Second)
+		for time.Now().Before(end) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("did not integrate", r.events.list(dst.root))
+	}
+	list := func() string { return do(dst, "blob", "list") }
+	wait(func() bool { return strings.Contains(list(), "sunny.jpg") })
+	do(dst, "blob", "pull", "sunny.jpg")
+	// Occupy the ordinary pass just as a long receive would.
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		dst.withPass(t.Context(), func(ctx context.Context) { close(started); <-release })
+	}()
+	<-started
+	defer func() { close(release); <-done }()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	do(src, "repo", "commit", "--delete", "sunny.jpg")
+	wait(func() bool { return !strings.Contains(list(), "sunny.jpg") })
+	if _, err := os.Stat(filepath.Join(dst.root, "sunny.jpg")); err != nil {
+		t.Fatal("lost local media", err)
 	}
 }

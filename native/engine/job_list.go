@@ -1,0 +1,134 @@
+package engine
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// Tags describes the latest transfer attempt. A failed attempt can still be waiting for retry.
+func (j Job) Tags() []string {
+	if j.State == "received" {
+		ack := "ack-unknown"
+		if j.Acknowledged {
+			ack = "acked"
+		} else if j.ACKKnown {
+			ack = "no-ack"
+		}
+		return []string{"completed", ack}
+	}
+	tags := []string{j.State}
+	if j.State == "waiting" && j.Error != "" {
+		tags = append(tags, "failed")
+	}
+	return tags
+}
+
+var jobTags = []string{"queued", "transferring", "waiting", "failed", "paused", "cancelled", "completed", "acked", "no-ack", "ack-unknown"}
+
+func JobFilters() []string { return append([]string{"unfinished", "all"}, jobTags...) }
+
+func (j Job) MatchesTag(tag string) bool {
+	switch tag {
+	case "all":
+		return true
+	case "unfinished":
+		return j.State != "received"
+	}
+	return slices.Contains(j.Tags(), tag)
+}
+
+func JobCounts(jobs []Job) map[string]int {
+	counts := make(map[string]int)
+	for _, j := range jobs {
+		for _, tag := range j.Tags() {
+			counts[tag]++
+		}
+	}
+	return counts
+}
+
+func JobSummary(jobs []Job) string {
+	if len(jobs) == 0 {
+		return "No transfers"
+	}
+	counts := JobCounts(jobs)
+	parts := []string{fmt.Sprintf("%d transfers", len(jobs))}
+	for _, tag := range jobTags {
+		if n := counts[tag]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", tag, n))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatJobs(jobs []Job, args []string, verbose bool) (string, error) {
+	var tags []string
+	rows := verbose
+	order := "path"
+	for i := 0; i < len(args); i++ {
+		key, value, inline := strings.Cut(args[i], "=")
+		switch key {
+		case "--all":
+			if inline {
+				return "", fmt.Errorf("--all takes no value")
+			}
+			rows = true
+		case "--tag", "--sort":
+			if !inline {
+				i++
+				if i == len(args) {
+					return "", fmt.Errorf("%s requires a value", key)
+				}
+				value = args[i]
+			}
+			rows = true
+			if key == "--sort" {
+				if value != "tag" && value != "path" {
+					return "", fmt.Errorf("sort by tag or path")
+				}
+				order = value
+				continue
+			}
+			if value != "unfinished" && !slices.Contains(jobTags, value) {
+				return "", fmt.Errorf("unknown job tag %q; choose unfinished or %s", value, strings.Join(jobTags, ", "))
+			}
+			tags = append(tags, value)
+		default:
+			return "", fmt.Errorf("unknown job list option %q", args[i])
+		}
+	}
+	if !rows || len(jobs) == 0 {
+		return JobSummary(jobs), nil
+	}
+	slices.SortFunc(jobs, func(a, b Job) int {
+		if order == "tag" {
+			if c := strings.Compare(strings.Join(a.Tags(), ","), strings.Join(b.Tags(), ",")); c != 0 {
+				return c
+			}
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	var lines []string
+	for _, j := range jobs {
+		jt := j.Tags()
+		if slices.ContainsFunc(tags, func(tag string) bool { return !j.MatchesTag(tag) }) {
+			continue
+		}
+		columns := []string{strings.Join(jt, ","), j.Path}
+		if verbose {
+			columns = append(columns, j.CID, fmt.Sprintf("%d bytes", j.Size))
+			if j.TransferPhase != "" {
+				columns = append(columns, fmt.Sprintf("%s %d/%d", j.TransferPhase, j.ReceivedBytes, j.Size))
+			}
+		}
+		if j.Error != "" {
+			columns = append(columns, j.Error)
+		}
+		lines = append(lines, strings.Join(columns, "\t"))
+	}
+	if len(lines) == 0 {
+		return "No matching transfers", nil
+	}
+	return strings.Join(lines, "\n"), nil
+}

@@ -356,7 +356,9 @@ func (e *Engine) invitations(port int) []string {
 	sort.Strings(a)
 	return slices.Compact(a)
 }
-func (e *Engine) Snapshot() (Status, error) {
+func (e *Engine) Snapshot() (Status, error) { return e.snapshot(true) }
+
+func (e *Engine) snapshot(includeReceipts bool) (Status, error) {
 	if err := e.CheckIdentity(); err != nil {
 		return Status{}, err
 	}
@@ -390,7 +392,9 @@ func (e *Engine) Snapshot() (Status, error) {
 	if v.LocalFiles, err = catalog.LocalFiles(e.root); err != nil {
 		return v, err
 	}
-	v.Receipts, err = catalog.Receipts(e.root)
+	if includeReceipts {
+		v.Receipts, err = catalog.Receipts(e.root)
+	}
 	return v, err
 }
 

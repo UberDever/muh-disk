@@ -141,8 +141,17 @@ func (e *Engine) deliverFrom(ctx context.Context, path, expectedCID string, lan 
 	if err != nil {
 		return nil, err
 	}
+	write := TraceSink(ctx)
+	if write != nil {
+		write(fmt.Sprintf("Receiving %s · %s · %d bytes", j.Path, j.CID, j.Size))
+	}
 	b := catalog.Blob{Path: j.Path, CID: j.CID, Size: j.Size}
+	lastPhase := ""
 	report := func(phase string, bytes int64) {
+		if write != nil && lastPhase != phase {
+			write(fmt.Sprintf("%s · %s · %d/%d bytes", path, phase, bytes, j.Size))
+			lastPhase = phase
+		}
 		e.mu.Lock()
 		e.progress[path] = transferProgress{cid: b.CID, phase: phase, bytes: bytes}
 		e.mu.Unlock()
@@ -193,6 +202,18 @@ func (e *Engine) deliverFrom(ctx context.Context, path, expectedCID string, lan 
 		s.Jobs[k].ACKKnown = err == nil
 		s.Jobs[k].Acknowledged = ack && err == nil
 	})
+	if write != nil {
+		switch {
+		case err != nil:
+			write(path + " · " + err.Error())
+		case persist != nil:
+			write(path + " · " + persist.Error())
+		case ack:
+			write(path + " · received, ACK recorded")
+		default:
+			write(path + " · received without ACK")
+		}
+	}
 	if err = errors.Join(err, persist); err != nil {
 		return nil, err
 	}

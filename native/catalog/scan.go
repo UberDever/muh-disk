@@ -191,6 +191,10 @@ func Review(root string) ([]string, error) {
 }
 
 func (r Rules) external(p string, f *os.File, size int64) (bool, error) {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".md", ".markdown":
+		return matchesMIME(r.MIME, "text/markdown"), nil
+	}
 	if r.MIME == "*/*" || r.MinBytes > 0 && size >= r.MinBytes {
 		return true, nil
 	}

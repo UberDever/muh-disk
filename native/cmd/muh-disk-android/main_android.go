@@ -68,6 +68,8 @@ type panel struct {
 	detailParents                                            map[string]string
 	logScroll                                                widget.List
 	fullLog                                                  bool
+	jobFilter                                                string
+	jobFilterOpen                                            bool
 	logToggle                                                widget.Clickable
 	logScope                                                 string
 	logZone                                                  *time.Location
@@ -179,6 +181,10 @@ func (p *panel) goTo(page string) {
 		p.viewSession = p.current
 	}
 	p.fullLog = false
+	if page == "jobs" {
+		p.jobFilter = ""
+		p.jobFilterOpen = false
+	}
 	p.page = page
 	p.drawerOpen = false
 	if page == "schedule" {
@@ -211,7 +217,7 @@ func (p *panel) foregroundResult(root string) func(outcome) {
 	generation := p.viewGeneration
 	p.busyView = generation
 	events := &p.repos().events
-	events.add(root, logInfo, p.busy)
+	events.add(root, logDetail, p.busy)
 	return func(r outcome) {
 		r.view = generation
 		r.logResult(events, root)
@@ -313,15 +319,7 @@ func (p *panel) repoPage(g layout.Context) {
 	}
 	if p.busy == "" {
 		if time.Now().After(p.nextPoll) {
-			switch {
-			case p.current.retrying():
-				// The worker already runs maintenance and refreshes the full status.
-				p.nextPoll = time.Now().Add(12 * time.Second)
-			case !p.hold && !p.repos().listenersPaused() && hasWork(p.state):
-				p.resumeWork()
-			default:
-				p.refresh()
-			}
+			p.refresh()
 		}
 		g.Execute(op.InvalidateCmd{At: p.nextPoll})
 	}
@@ -614,19 +612,33 @@ func (p *panel) jobs(g layout.Context) {
 		p.nextJobPoll = now.Add(time.Second)
 	}
 	g.Execute(op.InvalidateCmd{At: p.nextJobPoll})
-	if len(p.state.Jobs) == 0 {
-		p.note("No transfers for this repository.")
+	jobs := p.state.Jobs
+	p.note(engine.JobSummary(jobs))
+	if len(jobs) == 0 {
+		return
 	}
-	for _, j := range p.state.Jobs {
-		if j.State != "received" {
-			p.transferRow(g, p.current, j)
+	filter := p.jobFilter
+	if filter == "" {
+		filter = "unfinished"
+	}
+	p.disclosure(g, "job-filter", "Filter · "+filter, "Close filter", &p.jobFilterOpen)
+	if p.jobFilterOpen {
+		for _, tag := range engine.JobFilters() {
+			p.button(g, "filter-"+tag, tag, filter == tag, true, func() { p.jobFilter = tag; p.jobFilterOpen = false })
 		}
 	}
-	for _, j := range p.state.Jobs {
-		if j.State == "received" {
-			p.transferRow(g, p.current, j)
+	found := false
+	for _, j := range jobs {
+		if !j.MatchesTag(filter) {
+			continue
 		}
+		found = true
+		p.transferRow(g, p.current, j)
 	}
+	if !found {
+		p.note("No matching transfers.")
+	}
+
 }
 func (p *panel) transferRow(g layout.Context, s *session, j engine.Job) {
 	p.label(j.Path, 16, textColor, font.Medium)

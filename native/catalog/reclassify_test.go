@@ -112,3 +112,22 @@ func TestReclassifyBlobWithPeerAndLocalEdits(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkdownRoutingIndependentOfMIMEDatabaseAndSize(t *testing.T) {
+	rules := DefaultRules()
+	for _, p := range []string{"a.MD", "a.markdown"} {
+		for _, size := range []int64{40, 64 << 20} {
+			got, err := rules.external(p, nil, size)
+			if err != nil || got {
+				t.Fatal(p, size, got, err)
+			}
+		}
+	}
+	for _, explicit := range []string{"text/markdown", "text/*", "*/*"} {
+		rules.MIME = explicit
+		got, err := rules.external("note.md", nil, 2)
+		if err != nil || !got {
+			t.Fatal(explicit, got, err)
+		}
+	}
+}

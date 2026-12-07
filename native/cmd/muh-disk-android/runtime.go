@@ -79,7 +79,7 @@ func (s *session) withPass(ctx context.Context, fn func(context.Context)) {
 	if ctx.Err() == nil {
 		recordChanges := s.logPass()
 		defer recordChanges()
-		fn(ctx)
+		fn(s.traced(ctx))
 	}
 }
 
@@ -231,9 +231,7 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 		if r.clock != nil {
 			repo.SetScheduleClock(r.clock)
 		}
-		if r.scheduleWake != nil {
-			repo.SetScheduleWake(r.scheduleWake)
-		}
+
 		ctx, cancel := context.WithCancel(context.Background())
 		s = &session{events: &r.events, repo: repo, root: canonical, ctx: ctx, stop: cancel, group: &r.service}
 	}
@@ -260,6 +258,20 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 			r.put(canonical, entry)
 		} else {
 			done := make(chan struct{})
+			arrivals := make(chan struct{}, 1)
+			pulse := func() {
+				select {
+				case arrivals <- struct{}{}:
+				default:
+				}
+			}
+			s.repo.SetScheduleWake(func() {
+				pulse()
+				if r.scheduleWake != nil {
+					r.scheduleWake()
+				}
+			})
+			pulse()
 			entry.cancelListener, entry.listenerDone = cancel, done
 			entry.serving = true
 			entry.err = nil
@@ -269,7 +281,36 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 				defer s.workersDone.Done()
 				defer close(done)
 				defer cancel()
+				drained := make(chan struct{})
+				go func() {
+					defer close(drained)
+					for {
+						select {
+						case <-listenCtx.Done():
+							return
+						case <-arrivals:
+							if s.onHold() {
+								continue
+							}
+							count, err := s.repo.ReceivePublished(s.traced(listenCtx))
+							if listenCtx.Err() != nil {
+								return
+							}
+							if err != nil {
+								r.events.add(s.root, logError, err.Error())
+							}
+							if count != 0 {
+								r.events.add(s.root, logOK, fmt.Sprintf("Integrated incoming metadata from %d peer(s)", count))
+							}
+							if onListenerChange != nil {
+								onListenerChange()
+							}
+						}
+					}
+				}()
 				err := s.repo.ServeListener(listenCtx, ln)
+				cancel()
+				<-drained
 				r.mu.Lock()
 				last := r.entries[canonical]
 				if last.session == s && last.listenerDone == done {

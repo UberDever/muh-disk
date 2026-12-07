@@ -58,11 +58,28 @@ func canonicalArgs(args []string) []string {
 
 func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	root := "."
-	if len(args) > 0 && args[0] == "-C" {
-		if len(args) < 2 || args[1] == "" {
-			return errors.New("-C needs a worktree path")
+	verbose := false
+	for len(args) > 0 {
+		switch args[0] {
+		case "-v", "--verbose":
+			verbose = true
+			args = args[1:]
+		case "-C":
+			if len(args) < 2 || args[1] == "" {
+				return errors.New("-C needs a worktree path")
+			}
+			root, args = args[1], args[2:]
+		default:
+			goto parsed
 		}
-		root, args = args[1], args[2:]
+	}
+parsed:
+	if verbose {
+		write := func(s string) { fmt.Fprintln(diag, time.Now().Format("15:04:05.000"), s) }
+		ctx = engine.WithTrace(ctx, write)
+		start := time.Now()
+		write(fmt.Sprintf("Running %q in %s", args, root))
+		defer func() { write(fmt.Sprintf("Elapsed %s", time.Since(start).Round(time.Millisecond))) }()
 	}
 	if len(args) == 0 || args[0] == "help" {
 		if len(args) != 0 {
@@ -237,6 +254,9 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		return err
 	}
 	if lock != nil {
+		if write := engine.TraceSink(ctx); write != nil {
+			write("Opened repository for standalone execution")
+		}
 		defer lock.Close()
 		switch name {
 		case "repo create":
@@ -419,7 +439,7 @@ func checkArgs(cmd usage, params []string) error {
 		if len(params) != 0 && !slices.Equal(params, []string{"--all"}) {
 			return errors.New("expected no arguments or --all")
 		}
-	case "repo blob pull":
+	case "repo job list", "repo blob pull":
 		// Selection is resolved against the committed catalog by the engine.
 		return nil
 	case "repo status":
@@ -515,7 +535,7 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 	workers.Add(3)
 	go func() {
 		defer workers.Done()
-		serveLocal(ctx, ln, func(args []string) result {
+		serveLocal(ctx, ln, func(ctx context.Context, args []string) result {
 			switch {
 			case len(args) == 2 && args[0] == "daemon" && args[1] == "status":
 				return result{Output: daemonPID()}

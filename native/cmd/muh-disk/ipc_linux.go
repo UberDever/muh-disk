@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/UberDever/muh-disk/native/engine"
 	"io"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ import (
 )
 
 type result struct {
+	Trace  string `json:"trace,omitempty"`
 	Output string `json:"output,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
@@ -92,14 +94,27 @@ func localRequest(ctx context.Context, address *net.UnixAddr, args []string) (re
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	sink := engine.TraceSink(ctx)
+	if sink != nil {
+		sink("Connected to repository daemon")
+		args = append([]string{"--verbose"}, args...)
+	}
 	if err := json.NewEncoder(conn).Encode(args); err != nil {
 		return result{}, true, err
 	}
-	var reply result
-	if err := json.NewDecoder(conn).Decode(&reply); err != nil {
-		return reply, true, fmt.Errorf("read daemon response: %w", err)
+	decoder := json.NewDecoder(conn)
+	for {
+		var reply result
+		if err := decoder.Decode(&reply); err != nil {
+			return reply, true, fmt.Errorf("read daemon response: %w", err)
+		}
+		if reply.Trace == "" {
+			return reply, true, nil
+		}
+		if sink != nil {
+			sink(reply.Trace)
+		}
 	}
-	return reply, true, nil
 }
 
 func lockRepo(address *net.UnixAddr) (*net.UnixConn, error) {
@@ -133,7 +148,7 @@ func connectOrLock(ctx context.Context, address *net.UnixAddr, args []string) (r
 // Only the process holding the repository ownership lock calls serveLocal.
 // Each accepted request gets a single response, including errors from the
 // engine. Daemon reads have a bound even if a local process abandons a socket.
-func serveLocal(ctx context.Context, listener *net.UnixListener, run func([]string) result) {
+func serveLocal(ctx context.Context, listener *net.UnixListener, run func(context.Context, []string) result) {
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	var active sync.WaitGroup
@@ -156,7 +171,16 @@ func serveLocal(ctx context.Context, listener *net.UnixListener, run func([]stri
 				json.NewEncoder(conn).Encode(result{Error: "invalid local command: " + err.Error()})
 				return
 			}
-			reply := run(args)
+			opCtx := engine.WithTrace(ctx, nil)
+			encoder := json.NewEncoder(conn)
+			if len(args) > 0 && args[0] == "--verbose" {
+				args = args[1:]
+				opCtx = engine.WithTrace(ctx, func(msg string) {
+					conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+					_ = encoder.Encode(result{Trace: msg})
+				})
+			}
+			reply := run(opCtx, args)
 			conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 			json.NewEncoder(conn).Encode(reply)
 		}()

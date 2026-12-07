@@ -58,7 +58,7 @@ Open the app with an enrolled repo to start its LAN peer service. Open **☰ →
 
 The dashboard lists your repos. Tap a row to enter its repo, or the gear to open its settings. Each repo has **Manage peers**, **Whoami · identity and addresses**, **Receive files**, and **Transfer jobs**. Open **Repository settings** for MIME rules, original-file retention, the size threshold, device name, listen port, or daily schedule. The drawer contains the dashboard and device-wide daemon settings.
 
-**Recent events** stays at the bottom and scrolls independently. The dashboard shows events across repos with their paths. Inside a repo you see its own events. The log holds the latest 200 entries in memory while the app process runs. Blue marks information, green completion, amber waiting, and red errors. Each entry has a local timestamp. Scroll to the bottom to follow new events. Tap **Full log** for up to 2,000 recent events, including individual file paths during commit. Android Back or **Collapse** returns to the compact log.
+**Recent events** stays at the bottom and scrolls independently. The dashboard shows events across repos with their paths. Inside a repo you see its own events. The compact log holds the latest 200 entries in memory while the app process runs. Blue marks information, green completion, amber waiting, and red errors. Each entry has a local timestamp. Scroll to the bottom to follow new events. Tap **Full log** for up to 2,000 recent events, including individual file paths during commit. Android Back or **Collapse** returns to the compact log.
 
 System Back closes the drawer or goes up one screen. On the dashboard press Back twice within two seconds to background the app. A running daemon continues serving repos.
 
@@ -108,15 +108,30 @@ Pair each device that should exchange files directly. For a phone, laptop and ta
 
 ## Working offline
 
-On Android, **Commit reviewed changes** starts a repo worker and returns to the repo immediately. You can navigate or background the app. **Recent events** shows staging counts, then fetch, local commit and publish. New blobs still need time to read and stage on the device. After staging and saving the pending metadata work, the daemon can retry after a restart. If Android kills the process earlier, review and submit again.
+On Android, **Commit reviewed changes** starts a repo worker and returns to the repo immediately. You can navigate or background the app. **Full log** shows staging counts, then fetch, local commit and publish. New blobs still need time to read and stage on the device. After staging and saving the pending metadata work, the daemon can retry after a restart. If Android kills the process earlier, review and submit again.
 
 `repo commit` stages local changes immediately. If a peer is unavailable, you can leave the pending work to the daemon. Repeated commit requests use the latest staged changes. Each repo runs its pending metadata work in fetch, commit, push order.
 
-With the daemon running, a paired peer’s publication is integrated on a background pass. Linux checks about every five seconds when idle. Android wakes its running daemon on arrival. The pack is already on the receiver, so the sender can disconnect. Clean changes and small files appear in the worktree. Blob contents still need **Receive files** or a scheduled download. If changes overlap, check `repo status` and use `repo fetch` to review the incoming history.
+With the daemon running, a paired peer’s publication is integrated on a background pass. Linux checks about every five seconds when idle. Android wakes its running daemon on arrival and integrates deposited metadata independently of the blob transfer queue. Deleting a blob removes its catalog entry. A downloaded media copy on another device stays on disk. The pack is already on the receiver, so the sender can disconnect. Clean changes and small files appear in the worktree. Blob contents still need **Receive files** or a scheduled download. If changes overlap, check `repo status` and use `repo fetch` to review the incoming history.
 
 Use `repo job list` to see transfers. You can `repo job pause RELPATH`, `repo job resume RELPATH` or `repo job cancel RELPATH`. Resume reuses verified blocks after interruption and checks an already matching destination file. If a different file occupies the path, move it aside and resume.
 
+### Observing transfers
+
+```sh
+muh-disk repo job list                         # counts by tag
+muh-disk repo job list --tag unfinished         # paths still outstanding
+muh-disk repo job list --tag failed             # latest error for each path
+muh-disk repo job list --tag completed --tag acked
+muh-disk repo job list --all --sort tag
+muh-disk -v repo blob pull                      # live transfer details on stderr
+```
+
+A job can have several tags. An unsuccessful attempt awaiting retry is both `failed` and `waiting`. Completed jobs distinguish `acked`, `no-ack`, and `ack-unknown` for older records. Use `repo job list --tag acked` to see receipts for the latest local download attempt. `repo status` omits delivery receipts. Use `-v` or `--verbose` before any CLI command. On Android, **Transfer jobs → Filter** selects a tag. **Recent events** keeps outcomes, transfer totals and errors. **Full log** includes operation starts, individual paths and metadata phases.
+
 ## File routing
+
+Markdown files ending in `.md` or `.markdown` use Git at any size by default. To route them as blobs, explicitly include `text/markdown`, `text/*`, or `*/*`. After changing existing rules, commit on the device holding the Markdown files and sync.
 
 New repos route `image/*`, `video/*`, `audio/*`, and `application/octet-stream` to blob storage. A file at or above the size threshold also goes to blob storage. The initial threshold is **8 MiB**. Set it with `muh-disk repo update --min-bytes N`, or use `0` to select by MIME alone.
 
@@ -169,7 +184,7 @@ Run `muh-disk repo update` to see this repo’s settings on this device. To chan
 - If you intentionally removed a file and status shows `missing`, use `muh-disk repo commit --delete 'photos/trip.jpg'`.
 - To re-add it, put the file back at that path. When status shows `restored`, use `muh-disk repo commit --restore 'photos/trip.jpg'`.
 
-These flags approve individual paths in a normal commit, which also includes other eligible local changes. Missing files stay undecided until you approve deletion.
+Repeat each flag for each path, e.g. `muh-disk repo commit --delete one.jpg --delete two.jpg --restore notes.md`. These flags approve individual paths in a normal commit, which also includes other eligible local changes. Missing files stay undecided until you approve deletion.
 
 If the folder was already removed, use the exact path printed by `muh-disk repo list`, for example `muh-disk repo delete --force /home/uber/test2`. This stops its daemon and removes its local registration.
 
@@ -206,6 +221,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.13** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.14** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.
