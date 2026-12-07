@@ -95,3 +95,49 @@ func TestCreateRejectsExtraArgumentsBeforeWriting(t *testing.T) {
 		t.Fatalf("unexpected files: %v (%v)", files, err)
 	}
 }
+
+func TestMIMECommandsAndRetentionOnCreate(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
+	root := filepath.Join(t.TempDir(), "device")
+	call := func(args ...string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		err := run(t.Context(), append([]string{"-C", root}, args...), &out, io.Discard)
+		return strings.TrimSpace(out.String()), err
+	}
+	must := func(args ...string) string {
+		t.Helper()
+		out, err := call(args...)
+		if err != nil {
+			t.Fatalf("%v: %s (%v)", args, out, err)
+		}
+		return out
+	}
+	must("repo", "create", "--original-ttl", "7d")
+	if out := must("repo", "rules"); !strings.Contains(out, "7d") {
+		t.Fatal(out)
+	}
+	if out := must("mime", "list"); out != "*/*" {
+		t.Fatalf("new-repo MIME rules = %q", out)
+	}
+	must("mime", "update", "*/*", "image/*")
+	must("mime", "create", "audio/*")
+	if out := must("mime", "list"); !strings.Contains(out, "image/*") || !strings.Contains(out, "audio/*") || strings.Contains(out, "*/*") {
+		t.Fatal(out)
+	}
+	if _, err := call("mime", "update", "audio/*"); err == nil {
+		t.Fatal("expected OLD and NEW")
+	}
+	must("mime", "delete", "audio/*")
+	if out := must("mime", "list"); out != "image/*" {
+		t.Fatal(out)
+	}
+	must("repo", "delete")
+	must("repo", "create", "--original-ttl=full")
+	if out := must("repo", "rules"); !strings.Contains(out, "7d") {
+		t.Fatalf("re-enrolling replaced saved policy: %s", out)
+	}
+	if out := must("mime", "list"); out != "image/*" {
+		t.Fatal("re-enrollment lost saved MIME rules")
+	}
+}

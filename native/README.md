@@ -1,6 +1,6 @@
 # muh-disk native prototype
 
-Use two native devices on the same LAN. Each owns a Git worktree. A repo commit captures small files and media pointers. A metadata sync exchanges commits. Choose **Download** on the receiving device when you want the media itself.
+Use two native devices on the same LAN. Each owns a Git worktree. A repo commit records the files you review. A fresh repo routes all file types to blob storage and commits their pointers. Configure MIME rules to store selected small files directly in Git. A metadata sync exchanges commits. Choose **Download** on the receiving device when you want the media itself.
 
 Start with a fresh worktree on each device. To try files from the Termux prototype, copy the user files into the new worktree and commit them there.
 
@@ -35,13 +35,44 @@ Install the native arm64 APK. Tap **Set up storage access**. On GrapheneOS grant
 2. On Linux, enter `muh-disk peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk peer pair 'HOST:PORT#ID'` with the other device’s address. On the other device, enter the Linux address under **Manage peers → Pair a peer**. This authorizes both identities for this repo.
 3. Put a photo in the source repo. Use **Review and commit → Commit reviewed changes**, or run `muh-disk repo review` followed by `muh-disk repo commit`. Keep the source daemon or serving Android app available.
 4. On the receiver, run `muh-disk repo sync` and `muh-disk blob list`, or choose **Sync metadata → Files and transfers**. Tap **Download** beside the photo, or run `muh-disk blob pull 'photos/example.jpg'` with its exact listed path.
-5. The receiver writes a receipt after verifying the file. Choose **Publish receipts and metadata**, or publish receipts with `muh-disk repo push` and integrate them with `muh-disk repo fetch` on the source.
+5. A receiver set to full retention (TTL off) writes a receipt after verifying the file. A receiver with expiry enabled finishes the download without issuing a receipt. Choose **Publish receipts and metadata**, or publish receipts with `muh-disk repo push` and integrate them with `muh-disk repo fetch` on the source.
 
 ## Working offline
 
 `repo commit` stages your reviewed changes. If a peer is unavailable, you can leave the pending work to the daemon. Repeated commit requests use the latest staged changes. Each repo runs its pending metadata work in fetch, commit, push order.
 
-Use `job list`, `job pause RELPATH`, `job resume RELPATH`, `job cancel RELPATH` and `job retry RELPATH` for manually requested transfers. Received IPFS blocks survive restarts. A retry that finds a complete matching destination file can write its receipt immediately. If a different file already occupies the path, move it aside and retry.
+Use `job list`, `job pause RELPATH`, `job resume RELPATH`, `job cancel RELPATH` and `job retry RELPATH` for manually requested transfers. Received IPFS blocks survive restarts. A retry verifies an already matching destination file. It records an ACK only when that receiver uses full retention (TTL off). If a different file already occupies the path, move it aside and retry.
+
+## File routing
+
+Fresh repos start with the MIME rule `*/*`. To store small text files in Git and route images and videos to blob storage, replace the wildcard and add a rule. Existing repos keep their saved rules. On Android, open **Manage blob MIME types** inside a repo to add, edit or remove a rule.
+
+```sh
+muh-disk mime list
+muh-disk mime update '*/*' 'image/*'
+muh-disk mime create 'video/*'
+muh-disk mime delete 'video/*'
+```
+
+A matching MIME type or a file at or above the size threshold selects blob storage. Configure the threshold with `muh-disk repo rules --min-bytes N`. Set it to `0` to select by MIME alone.
+
+## Original files and delivery receipts
+
+Set the original-file retention for each repo. A fresh repo uses **full** (also called **off**). On Android, choose **Full**, **Duration**, or **None** under **Local copy retention** when creating the repo or in **Repository settings → Save rules**. On Linux, set the policy at creation with `muh-disk repo create ~/disk --original-ttl 7d`, or change it later using one of these settings.
+
+| CLI setting | Worktree originals | After a verified download |
+| --- | --- | --- |
+| `muh-disk repo rules --original-ttl full` | Keep indefinitely | Issue a delivery receipt |
+| `muh-disk repo rules --original-ttl 7d` | Eligible for removal seven days after durable staging | Complete the download without a receipt |
+| `muh-disk repo rules --original-ttl none` | Eligible for removal immediately after durable staging | Complete the download without a receipt |
+
+Expiry applies to unchanged local source files and temporary downloads, including while every peer is offline. The metadata pointer stays in Git. Run `repo status` for the removal reason. A source retains its staged bytes until it integrates another device’s matching receipt for that path, CID and size. That receipt can reach the source through any trusted peer carrying the Git history.
+
+For example, set the phone and laptop to **7d** and the storage machine to **full**. A transfer between the phone and laptop leaves each source’s stage available, including when the receiver already has matching bytes. The storage machine issues a receipt when you download there. Publish it with `repo push` and integrate it on the sources with `repo fetch` or `repo sync`. Their workers can then release their stages.
+
+A receipt already issued under full retention remains a promise to retain those exact bytes even if you later enable expiry.
+
+The Linux daemon checks for due work on its five-second tick. Android checks while the repo is active and catches up when you reopen it.
 
 ## Manage a worktree
 
@@ -73,4 +104,4 @@ Reset and rebase require a clean committed worktree and index. Commit any manual
 
 ## Prototype storage and network
 
-The prototype fetches full Git history. Media that matches the configured rules is staged as content-addressed blocks in the repo’s Git directory. These blocks persist across restarts, including after a cancelled transfer. This version retains them until you remove the repository storage yourself. Account for the blockstore when choosing free space. Peers connect directly over the LAN using the configured port and mutual TLS. This version exchanges verified IPFS UnixFS blocks over that connection.
+The prototype fetches full Git history. Outgoing media stages are stored by CID under `.git/muh-disk-native/staging/`. An upgrade starts the TTL clock for eligible older native stages when it migrates them. Stages survive restarts, and partially received blocks can be reused after interruption. Account for both the worktree bytes and the blockstore when choosing free space. Peers connect directly over the LAN using the configured port and mutual TLS. This version exchanges verified IPFS UnixFS blocks over that connection.

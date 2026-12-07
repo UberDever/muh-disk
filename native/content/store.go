@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/ipld/go-car/v2/blockstore"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	chunker "github.com/ipfs/boxo/chunker"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
@@ -44,18 +46,28 @@ type blocksForFile struct {
 	ctx   context.Context
 	node  *Node
 	peers []Peer
+	root  string
+	cache diskBlocks
+	// Boxo prefetches links on goroutines. Keep them out of a transfer's
+	// block directory once its owning reader has finished or cancelled.
+	life     sync.RWMutex
+	closed   bool
+	archive  *blockstore.ReadOnly
+	addBlock func(context.Context, format.Node) error
 }
 
 func (n *Node) Add(ctx context.Context, r io.Reader) (string, error) {
-	return importFile(ctx, n, r)
+	return importFile(ctx, &blocksForFile{ctx: ctx, node: n}, r)
 }
 
 func Hash(ctx context.Context, r io.Reader) (string, error) {
-	return importFile(ctx, nil, r)
+	return importFile(ctx, &blocksForFile{ctx: ctx}, r)
 }
 
-func importFile(ctx context.Context, n *Node, r io.Reader) (string, error) {
-	store := &blocksForFile{ctx: ctx, node: n}
+func importFile(ctx context.Context, store *blocksForFile, r io.Reader) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	params := helpers.DagBuilderParams{
 		Dagserv:    store,
 		Maxlinks:   helpers.DefaultLinksPerBlock,
@@ -74,11 +86,34 @@ func importFile(ctx context.Context, n *Node, r io.Reader) (string, error) {
 }
 
 func (n *Node) Write(ctx context.Context, key string, w io.Writer, peers []Peer) error {
+	return n.writeWithCache(ctx, key, w, peers, n.diskBlocks)
+}
+
+func (n *Node) writeWithCache(ctx context.Context, key string, w io.Writer, peers []Peer, cache diskBlocks) error {
 	if !ValidCID(key) {
 		return errors.New("invalid UnixFS CID")
 	}
+	store := &blocksForFile{ctx: ctx, node: n, peers: peers, root: key, cache: cache}
+	staged, file, err := n.openStage(key)
+	if err == nil {
+		defer file.Close()
+		defer staged.Close()
+		store.archive = staged
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return writeFile(ctx, key, w, store)
+}
+
+func writeFile(ctx context.Context, key string, w io.Writer, store *blocksForFile) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		cancel()
+		store.life.Lock()
+		store.closed = true
+		store.life.Unlock()
+	}()
 	c, _ := cid.Decode(key)
-	store := &blocksForFile{ctx: ctx, node: n, peers: peers}
 	root, err := store.Get(ctx, c)
 	if err != nil {
 		return err
@@ -101,6 +136,9 @@ func (s *blocksForFile) Add(ctx context.Context, nd format.Node) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.addBlock != nil {
+		return s.addBlock(ctx, nd)
 	}
 	if s.node == nil {
 		return nil
@@ -125,34 +163,75 @@ func (s *blocksForFile) RemoveMany(context.Context, []cid.Cid) error {
 }
 
 func (s *blocksForFile) Get(ctx context.Context, c cid.Cid) (format.Node, error) {
+	s.life.RLock()
+	defer s.life.RUnlock()
+	if s.closed {
+		return nil, context.Canceled
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if !validCID(c) {
 		return nil, errors.New("unsupported linked CID")
 	}
-	data, err := s.node.localBlock(c)
+	if s.archive != nil {
+		block, err := s.archive.Get(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		data := block.RawData()
+		if err := checked(c, data); err != nil {
+			return nil, err
+		}
+		return decodeBlock(c, data)
+	}
+	cache := s.cache
+	if cache == "" {
+		cache = s.node.diskBlocks
+	}
+	data, err := cache.localBlock(c)
+	if cache != s.node.diskBlocks && (errors.Is(err, os.ErrNotExist) || errors.Is(err, errCorrupt)) {
+		data, err = s.node.localBlock(c)
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCorrupt) {
 		return nil, err
 	}
 	if err != nil {
 		for _, p := range s.peers {
-			data, err = s.node.fetchBlock(ctx, p, c)
+			data, err = s.node.fetchBlock(ctx, p, c, s.root)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				continue
 			}
-			if err = s.node.keepBlock(c, data); err != nil {
+			if err = cache.keepBlock(c, data); err != nil {
 				return nil, err
 			}
 			break
 		}
 	}
+	if err != nil && s.root != "" && ctx.Err() == nil {
+		// The CID can also name an interior block in another retained file.
+		// Legacy migration leaves root unset to inspect only ordinary blocks.
+		staged, stageErr := s.node.retainedBlock(ctx, c, s.root)
+		if stageErr == nil {
+			data = staged
+			err = nil
+			if len(s.peers) != 0 {
+				err = cache.keepBlock(c, data)
+			}
+		} else if !errors.Is(stageErr, os.ErrNotExist) {
+			return nil, stageErr
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("block %s unavailable: %w", c, err)
 	}
+	return decodeBlock(c, data)
+}
+
+func decodeBlock(c cid.Cid, data []byte) (format.Node, error) {
 	block, err := blocks.NewBlockWithCid(data, c)
 	if err != nil {
 		return nil, err
@@ -184,9 +263,11 @@ func (s *blocksForFile) GetMany(ctx context.Context, ids []cid.Cid) <-chan *form
 
 var errCorrupt = errors.New("block content does not match CID")
 
-func (n *Node) blockPath(c cid.Cid) string {
+type diskBlocks string
+
+func (n diskBlocks) blockPath(c cid.Cid) string {
 	s := c.String()
-	return filepath.Join(n.blocks, s[len(s)-3:len(s)-1], s)
+	return filepath.Join(string(n), s[len(s)-3:len(s)-1], s)
 }
 
 func checked(c cid.Cid, data []byte) error {
@@ -203,7 +284,7 @@ func checked(c cid.Cid, data []byte) error {
 	return nil
 }
 
-func (n *Node) localBlock(c cid.Cid) ([]byte, error) {
+func (n diskBlocks) localBlock(c cid.Cid) ([]byte, error) {
 	f, err := os.Open(n.blockPath(c))
 	if err != nil {
 		return nil, err
@@ -216,7 +297,7 @@ func (n *Node) localBlock(c cid.Cid) ([]byte, error) {
 	return data, checked(c, data)
 }
 
-func (n *Node) keepBlock(c cid.Cid, data []byte) error {
+func (n diskBlocks) keepBlock(c cid.Cid, data []byte) error {
 	if err := checked(c, data); err != nil {
 		return err
 	}

@@ -48,7 +48,7 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 			return
 		}
 		id, _ := cid.Decode(name)
-		data, err := n.localBlock(id)
+		data, err := n.servedBlock(r.Context(), id, r.URL.Query().Get("root"))
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
 			return
@@ -139,12 +139,12 @@ func (n *Node) request(ctx context.Context, p Peer, method, path string, body io
 	return resp, nil
 }
 
-func (n *Node) fetchBlock(ctx context.Context, p Peer, c cid.Cid) ([]byte, error) {
+func (n *Node) fetchBlock(ctx context.Context, p Peer, c cid.Cid, root string) ([]byte, error) {
 	// Only individual verified blocks are retried. Bound time spent on a
 	// failed provider, even if it sent HTTP headers and then disconnected.
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	resp, err := n.request(ctx, p, http.MethodGet, "/ipfs/"+c.String()+"?format=raw", nil)
+	resp, err := n.request(ctx, p, http.MethodGet, "/ipfs/"+c.String()+"?format=raw&root="+url.QueryEscape(root), nil)
 	if err != nil {
 		return nil, err
 	}

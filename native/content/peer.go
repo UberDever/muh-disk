@@ -29,11 +29,13 @@ type Peer struct {
 }
 
 type Node struct {
-	blocks  string
-	id      string
-	cert    tls.Certificate
-	mu      sync.Mutex
-	clients map[Peer]*http.Client
+	diskBlocks
+	staging    string
+	stageCache *archiveCache
+	id         string
+	cert       tls.Certificate
+	mu         sync.Mutex
+	clients    map[Peer]*http.Client
 }
 
 func (n *Node) ID() string { return n.id }
@@ -46,6 +48,23 @@ func Open(stateDir string) (*Node, error) {
 	}
 	blocks := filepath.Join(stateDir, "blocks")
 	if err := os.MkdirAll(blocks, 0700); err != nil {
+		return nil, err
+	}
+	stateDir, err := filepath.EvalSymlinks(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	staging := filepath.Join(stateDir, "staging")
+	if err := os.MkdirAll(staging, 0700); err != nil {
+		return nil, err
+	}
+	if fi, err := os.Lstat(staging); err != nil || !fi.IsDir() {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("staging path must be a directory")
+	}
+	if err := clearAbandonedStages(staging); err != nil {
 		return nil, err
 	}
 	seed, err := loadSeed(stateDir)
@@ -67,7 +86,7 @@ func Open(stateDir string) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Node{blocks: blocks, id: fingerprint(pub), cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, clients: make(map[Peer]*http.Client)}, nil
+	return &Node{diskBlocks: diskBlocks(blocks), staging: staging, stageCache: newArchiveCache(), id: fingerprint(pub), cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, clients: make(map[Peer]*http.Client)}, nil
 }
 
 func loadSeed(dir string) ([]byte, error) {

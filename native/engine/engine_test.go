@@ -68,6 +68,9 @@ func TestOfflineCommitManualPullAndReceipt(t *testing.T) {
 		}
 		return out
 	}
+	// This fixture verifies that a small text file travels inside Git while
+	// the photo is manually pulled. New repos otherwise route all MIME types.
+	cmd(a, "repo", "rules", "--mime", "image/*", "--min-bytes", "0")
 	for _, pair := range [][2]*Engine{{a, b}, {b, a}} {
 		remote := pair[1]
 		cmd(pair[0], "peer", "pair", fmt.Sprintf("127.0.0.1:%d#%s", remote.view().Port, remote.node.ID()))

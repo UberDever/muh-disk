@@ -179,6 +179,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 	if s := e.view(); s.Conflict == "" && (s.Fetch || s.Commit || s.Push) {
 		metaErr = e.runMetadata(ctx)
 	}
+	maintenanceErr := e.maintenance(ctx, time.Now().UTC())
 	e.unlock()
 	var errs []error
 	for _, j := range e.view().Jobs {
@@ -186,10 +187,10 @@ func (e *Engine) Tick(ctx context.Context) error {
 			if ctx.Err() != nil {
 				break
 			}
-			if err := e.deliver(ctx, j.Path); err != nil {
+			if _, err := e.deliver(ctx, j.Path); err != nil {
 				errs = append(errs, err)
 			}
 		}
 	}
-	return errors.Join(append(errs, metaErr)...)
+	return errors.Join(append(errs, metaErr, maintenanceErr)...)
 }

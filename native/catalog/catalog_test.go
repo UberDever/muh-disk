@@ -117,9 +117,11 @@ func TestManualRemovalRestoreAndCommittedCatalog(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, small), []byte("text"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	rules := DefaultRules()
+	rules.MIME = "image/*"
 	save := func(del, restore []string) {
 		t.Helper()
-		paths, err := ScanDecisions(ctx, root, n, del, restore, DefaultRules())
+		paths, err := ScanDecisions(ctx, root, n, del, restore, rules)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +132,7 @@ func TestManualRemovalRestoreAndCommittedCatalog(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	paths, err := Scan(ctx, root, n, nil)
+	paths, err := ScanWithRules(ctx, root, n, nil, rules)
 	if err != nil || slices.Contains(paths, p) || !slices.Contains(paths, small) {
 		t.Fatalf("wrong staged paths: %v, %v", paths, err)
 	}
@@ -149,7 +151,7 @@ func TestManualRemovalRestoreAndCommittedCatalog(t *testing.T) {
 	if err != nil || !slices.Contains(missing, p) {
 		t.Fatalf("review: %q, %v", missing, err)
 	}
-	if _, err := Scan(ctx, root, n, nil); err != nil {
+	if _, err := ScanWithRules(ctx, root, n, nil, rules); err != nil {
 		t.Fatal(err)
 	}
 	save([]string{p}, nil)
@@ -164,7 +166,7 @@ func TestManualRemovalRestoreAndCommittedCatalog(t *testing.T) {
 	if err != nil || !slices.Contains(restores, p) {
 		t.Fatalf("restore candidates: %q %v", restores, err)
 	}
-	paths, err = Scan(ctx, root, n, nil)
+	paths, err = ScanWithRules(ctx, root, n, nil, rules)
 	if err != nil || slices.Contains(paths, filepath.Join(pointers, key(p))) {
 		t.Fatalf("restored without approval: %q %v", paths, err)
 	}

@@ -64,12 +64,12 @@ func Changes(ctx context.Context, root string, rules Rules) ([]string, error) {
 		}
 	}
 	for p := range files.small {
-		if !files.local[p] {
+		if files.missing(p) {
 			lines = append(lines, "missing\t"+p)
 		}
 	}
 	for p := range files.blobs {
-		if !files.local[p] && !files.small[p] {
+		if files.missing(p) && !files.small[p] {
 			lines = append(lines, "missing\t"+p)
 		}
 	}

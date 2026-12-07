@@ -25,11 +25,16 @@ const DefaultPort = 4771
 var ErrDetached = errors.New("repository is detached; create it again at this path to re-enroll")
 
 type Job struct {
+	ACKKnown     bool `json:",omitempty"`
+	Acknowledged bool
 	Path, CID    string
 	Size         int64
 	State, Error string
 }
+type LocalFile = catalog.LocalFile
+
 type Status struct {
+	LocalFiles     []LocalFile
 	Rules          catalog.Rules
 	Name, Root, ID string
 	Port           int
@@ -42,6 +47,7 @@ type Status struct {
 	LastError      string
 }
 type record struct {
+	StagesMigrated      bool
 	Version             int
 	Name                string
 	Port                int
@@ -139,6 +145,15 @@ func readRecord(path string) (record, error) {
 	return s, err
 }
 func Create(root, name string, port int) error {
+	return CreateWithTTL(root, name, port, "full")
+}
+
+// CreateWithTTL sets the local retention policy only when first enrolling a repository.
+func CreateWithTTL(root, name string, port int, ttl string) error {
+	duration, err := parseTTL(ttl)
+	if err != nil {
+		return err
+	}
 	if strings.TrimSpace(root) == "" {
 		return errors.New("choose a repository directory")
 	}
@@ -202,7 +217,9 @@ func Create(root, name string, port int) error {
 		return err
 	}
 	n.Close()
-	return atomicRecord(path, record{Version: 1, Name: name, Port: port, Rules: catalog.DefaultRules()})
+	rules := catalog.DefaultRules()
+	rules.OriginalTTL = duration
+	return atomicRecord(path, record{Version: 1, StagesMigrated: true, Name: name, Port: port, Rules: rules})
 }
 func Open(root string) (*Engine, error) {
 	root, path, err := location(root)
@@ -221,7 +238,12 @@ func Open(root string) (*Engine, error) {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	return &Engine{root: root, statePath: path, node: n, state: s, serial: make(chan struct{}, 1), cancelJobs: map[string]context.CancelFunc{}, serviceCtx: ctx, stop: stop}, nil
+	e := &Engine{root: root, statePath: path, node: n, state: s, serial: make(chan struct{}, 1), cancelJobs: map[string]context.CancelFunc{}, serviceCtx: ctx, stop: stop}
+	if err = e.migrateStages(ctx); err != nil {
+		e.Close()
+		return nil, fmt.Errorf("open previous staging data: %w", err)
+	}
+	return e, nil
 }
 func (e *Engine) Close() error { e.stop(); e.node.Close(); return nil }
 
@@ -291,6 +313,9 @@ func (e *Engine) Snapshot() (Status, error) {
 	}
 	var err error
 	if v.Blobs, err = catalog.List(e.root); err != nil {
+		return v, err
+	}
+	if v.LocalFiles, err = catalog.LocalFiles(e.root); err != nil {
 		return v, err
 	}
 	v.Receipts, err = catalog.Receipts(e.root)

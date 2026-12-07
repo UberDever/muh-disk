@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
@@ -30,7 +31,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		}
 		err := e.jobAction(args[1], params[0])
 		if err == nil && (args[1] == "retry" || args[1] == "resume") {
-			err = e.deliver(ctx, params[0])
+			return e.transferResult(ctx, params[0])
 		}
 		return "Transfer " + params[0], err
 	}
@@ -46,10 +47,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err = e.deliver(ctx, params[0]); err != nil {
-			return "Transfer saved for retry", err
-		}
-		return "Transfer " + params[0] + " (see job list)", nil
+		return e.transferResult(ctx, params[0])
 	}
 	if action == "repo status" || action == "peer list" || action == "job list" || action == "blob list" {
 		if len(params) != 0 {
@@ -81,6 +79,8 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		return "Updated device label", e.update(func(s *record) { s.Name = params[0] })
 	case "repo rules":
 		return e.rules(params)
+	case "mime list", "mime create", "mime update", "mime delete":
+		return e.mime(args[1], params)
 	case "repo review":
 		if len(params) != 0 {
 			break
@@ -215,6 +215,35 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 	}
 	return "", fmt.Errorf("unknown command or incorrect arguments for %q", action)
 }
+
+// ACKDetail describes this completed attempt. Historical receipts in Git can
+// predate a retry or a policy change, so they cannot identify its outcome.
+func (j Job) ACKDetail() string {
+	if j.State != "received" {
+		return ""
+	}
+	switch {
+	case j.Acknowledged:
+		return "Delivery ACK recorded"
+	case j.ACKKnown:
+		return "No ACK issued by this download (expiry enabled)"
+	default:
+		return "ACK outcome unavailable for this older job"
+	}
+}
+
+func (e *Engine) transferResult(ctx context.Context, path string) (string, error) {
+	ack, err := e.deliver(ctx, path)
+	if err != nil {
+		return "Transfer saved for retry", err
+	}
+	if ack == nil {
+		return "Transfer " + path + " (see job list)", nil
+	}
+	result := Job{State: "received", ACKKnown: true, Acknowledged: *ack}
+	return "Received " + path + ". " + result.ACKDetail() + ".", nil
+}
+
 func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool) (string, error) {
 	if err := e.update(func(s *record) { s.Fetch = s.Fetch || fetch; s.Commit = s.Commit || commit; s.Push = s.Push || push }); err != nil {
 		return "", err
@@ -236,7 +265,17 @@ func (e *Engine) rules(args []string) (string, error) {
 		}
 		switch args[i] {
 		case "--mime":
-			r.MIME = args[i+1]
+			rules, err := catalog.MIMERules(args[i+1])
+			if err != nil {
+				return "", err
+			}
+			r.MIME = strings.Join(rules, ",")
+		case "--original-ttl":
+			ttl, err := parseTTL(args[i+1])
+			if err != nil {
+				return "", err
+			}
+			r.OriginalTTL = ttl
 		case "--min-bytes":
 			v, err := strconv.ParseInt(args[i+1], 10, 64)
 			if err != nil || v < 0 {
@@ -244,7 +283,7 @@ func (e *Engine) rules(args []string) (string, error) {
 			}
 			r.MinBytes = v
 		default:
-			return "", errors.New("expected --mime or --min-bytes")
+			return "", errors.New("expected --mime, --min-bytes or --original-ttl")
 		}
 	}
 	if len(args) > 0 {
@@ -252,7 +291,7 @@ func (e *Engine) rules(args []string) (string, error) {
 			return "", err
 		}
 	}
-	return fmt.Sprintf("MIME rules: %s\nMinimum bytes: %d", r.MIME, r.MinBytes), nil
+	return fmt.Sprintf("MIME rules: %s\nMinimum bytes: %d\nOriginal TTL: %s", r.MIME, r.MinBytes, formatTTL(r.OriginalTTL)), nil
 }
 func (e *Engine) describe(action string) (string, error) {
 	s := e.view()
@@ -267,7 +306,14 @@ func (e *Engine) describe(action string) (string, error) {
 		}
 	case "job list":
 		for _, j := range s.Jobs {
-			out = append(out, strings.TrimSpace(fmt.Sprintf("%s\t%s\t%s\t%s", j.State, j.Path, j.CID, j.Error)))
+			columns := []string{j.State, j.Path, j.CID}
+			if j.Error != "" {
+				columns = append(columns, j.Error)
+			}
+			if detail := j.ACKDetail(); detail != "" {
+				columns = append(columns, detail)
+			}
+			out = append(out, strings.Join(columns, "\t"))
 		}
 		if len(out) == 0 {
 			return "No transfers", nil
@@ -295,6 +341,14 @@ func (e *Engine) describe(action string) (string, error) {
 		out = append(out, fmt.Sprintf("%s\n%s\nPeers: %d   Blobs: %d   Transfers: %d\nPending: %s", v.Name, v.Root, len(v.Peers), len(v.Blobs), len(v.Jobs), pending))
 		if v.LastError != "" {
 			out = append(out, "Last error: "+v.LastError)
+		}
+		for _, f := range v.LocalFiles {
+			if !f.ExpiredAt.IsZero() {
+				out = append(out, fmt.Sprintf("Deleted from %s by TTL: %s\t%s\t%s", v.Name, f.Path, f.CID, f.ExpiredAt.Format(time.RFC3339)))
+			}
+			if f.Released {
+				out = append(out, fmt.Sprintf("Stage released after ACK: %s\t%s", f.Path, f.CID))
+			}
 		}
 		for _, receipt := range v.Receipts {
 			out = append(out, fmt.Sprintf("Received: %s\t%s\t%s", receipt.Device, receipt.Path, receipt.CID))

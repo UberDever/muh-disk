@@ -1,0 +1,381 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/UberDever/muh-disk/native/content"
+)
+
+func retentionCommand(t *testing.T, e *Engine, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := e.Do(ctx, args...)
+	if err != nil {
+		t.Fatalf("%v: %s (%v)", args, out, err)
+	}
+	return out
+}
+
+func retentionPair(t *testing.T) (*Engine, *Engine) {
+	t.Helper()
+	a, b := testRepo(t, "laptop"), testRepo(t, "pixel")
+	for _, pair := range [][2]*Engine{{a, b}, {b, a}} {
+		other := pair[1]
+		retentionCommand(t, pair[0], "peer", "pair", fmt.Sprintf("127.0.0.1:%d#%s", other.view().Port, other.node.ID()))
+	}
+	return a, b
+}
+
+func maintenanceAt(t *testing.T, e *Engine, now time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.lock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer e.unlock()
+	if err := e.maintenance(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func retained(t *testing.T, e *Engine, cid string, want bool) {
+	t.Helper()
+	got, err := e.node.HasStage(cid)
+	if err != nil || got != want {
+		t.Fatalf("stage %s present = %t, want %t (%v)", cid, got, want, err)
+	}
+}
+
+func original(t *testing.T, e *Engine, name string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(e.root, name))
+	if want == nil {
+		if !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent in %s, got %v", name, e.root, err)
+		}
+		return
+	}
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("contents of %s in %s differ (%v)", name, e.root, err)
+	}
+}
+
+func sourceMedia(t *testing.T, e *Engine, name string, data []byte) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(e.root, name), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cid, err := content.Hash(context.Background(), bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cid
+}
+
+// Persist an offline commit request, close the source and expire its
+// materialized file before Git can create the commit. Only the retained stage
+// can serve these bytes after reconnecting.
+func TestOriginalExpiresOfflineBeforeGitCommitAndRemainsDeliverable(t *testing.T) {
+	a, b := retentionPair(t)
+	retentionCommand(t, a, "repo", "rules", "--original-ttl", "12h")
+	const name = "offline.jpg"
+	data := bytes.Repeat([]byte("retained offline\n"), 32000)
+	cid := sourceMedia(t, a, name, data)
+	if _, err := a.Do(context.Background(), "repo", "commit"); err == nil || !a.view().Commit {
+		t.Fatal("paired offline source should queue the metadata commit")
+	}
+	retained(t, a, cid, true)
+	// Restart a real engine handle to load the persisted timer and stage.
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a, err = Open(a.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	if got := retentionCommand(t, a, "blob", "list"); strings.Contains(got, name) {
+		t.Fatalf("staging leaked into committed registry: %s", got)
+	}
+	maintenanceAt(t, a, time.Now().Add(time.Hour))
+	original(t, a, name, data)
+	maintenanceAt(t, a, time.Now().Add(13*time.Hour))
+	original(t, a, name, nil)
+	retained(t, a, cid, true)
+	if out := retentionCommand(t, a, "repo", "review"); strings.Contains(out, name) {
+		t.Fatalf("expiry suggested a tracked deletion: %s", out)
+	}
+	if out := retentionCommand(t, a, "repo", "status"); !strings.Contains(out, "by TTL: "+name) {
+		t.Fatalf("status omitted local expiry reason: %s", out)
+	}
+	startServer(t, a, context.Background())
+	startServer(t, b, context.Background())
+	if err := a.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	retentionCommand(t, b, "repo", "sync")
+	if out := retentionCommand(t, b, "blob", "list"); !strings.Contains(out, cid) {
+		t.Fatalf("Git pointer missing after source expiry: %s", out)
+	}
+	original(t, b, name, nil)
+	retentionCommand(t, b, "blob", "pull", name)
+	original(t, b, name, data)
+	// A receipt on the destination has yet to reach source metadata.
+	maintenanceAt(t, a, time.Now().Add(24*time.Hour))
+	retained(t, a, cid, true)
+	retentionCommand(t, b, "repo", "push")
+	retentionCommand(t, a, "repo", "fetch")
+	maintenanceAt(t, a, time.Now().Add(24*time.Hour))
+	retained(t, a, cid, false)
+	original(t, b, name, data)
+
+}
+
+func TestReceiverACKReleasesStageIndependentlyOfOriginalTTL(t *testing.T) {
+	for _, rule := range []string{"7d", "off"} {
+		t.Run(rule, func(t *testing.T) {
+			a, b := retentionPair(t)
+			startServer(t, a, context.Background())
+			startServer(t, b, context.Background())
+			retentionCommand(t, a, "repo", "rules", "--original-ttl", rule)
+			retentionCommand(t, b, "repo", "rules", "--original-ttl", "7d")
+			const name = "same-bytes.jpg"
+			data := []byte("existing photo copy")
+			cid := sourceMedia(t, a, name, data)
+			retentionCommand(t, a, "repo", "commit")
+			retentionCommand(t, b, "repo", "sync")
+			// A user can explicitly accept a matching existing file. Repeated
+			// pulls produce a single receipt and cannot free an unrelated CID.
+			sourceMedia(t, b, name, data)
+			retentionCommand(t, b, "blob", "pull", name)
+			if s, err := b.Snapshot(); err != nil || len(s.Receipts) != 0 {
+				t.Fatalf("TTL-enabled receiver acknowledged existing bytes: %+v (%v)", s.Receipts, err)
+			}
+			retentionCommand(t, b, "repo", "rules", "--original-ttl", "full")
+			for i := 0; i < 2; i++ {
+				if out := retentionCommand(t, b, "blob", "pull", name); !strings.Contains(out, "Delivery ACK recorded") {
+					t.Fatalf("full-retention pull: %s", out)
+				}
+			}
+			maintenanceAt(t, a, time.Now().Add(time.Hour))
+			retained(t, a, cid, true)
+			retentionCommand(t, b, "repo", "push")
+			retentionCommand(t, a, "repo", "fetch")
+			maintenanceAt(t, a, time.Now().Add(time.Hour))
+			retained(t, a, cid, false)
+			original(t, a, name, data)
+			if out := retentionCommand(t, a, "repo", "status"); !strings.Contains(out, "released after ACK: "+name) {
+				t.Fatalf("release reason missing: %s", out)
+			}
+			stats, err := a.Snapshot()
+			if err != nil || len(stats.Receipts) != 1 || stats.Receipts[0].Device != b.node.ID() || stats.Receipts[0].CID != cid {
+				t.Fatalf("unexpected receipts %+v (%v)", stats.Receipts, err)
+			}
+			maintenanceAt(t, a, time.Now().Add(8*24*time.Hour))
+			if rule == "off" {
+				original(t, a, name, data)
+			} else {
+				original(t, a, name, nil)
+			}
+			retentionCommand(t, b, "repo", "commit")
+			maintenanceAt(t, b, time.Now().Add(8*24*time.Hour))
+			original(t, b, name, data)
+			// A receipt is already in Git. Today's temporary retry still
+			// reports what this attempt did under the new policy.
+			retentionCommand(t, b, "repo", "rules", "--original-ttl", "7d")
+			if out := retentionCommand(t, b, "job", "retry", name); !strings.Contains(out, "No ACK issued by this download") {
+				t.Fatalf("temporary retry: %s", out)
+			}
+			want := "received\t" + name + "\t" + cid + "\tNo ACK issued by this download"
+			if out := retentionCommand(t, b, "job", "list"); !strings.HasPrefix(out, want) {
+				t.Fatalf("job list conflated historical receipt with latest attempt: %s", out)
+			}
+		})
+	}
+}
+
+func TestOldACKCannotReleaseStageForNewRevision(t *testing.T) {
+	a, b := retentionPair(t)
+	startServer(t, a, context.Background())
+	startServer(t, b, context.Background())
+	const name = "replace.jpg"
+	old := sourceMedia(t, a, name, []byte("first photo"))
+	retentionCommand(t, a, "repo", "commit")
+	retentionCommand(t, b, "repo", "sync")
+	retentionCommand(t, b, "blob", "pull", name)
+	retentionCommand(t, b, "repo", "push")
+	retentionCommand(t, a, "repo", "fetch")
+	maintenanceAt(t, a, time.Now())
+	retained(t, a, old, false)
+	updated := []byte("a different revision")
+	next := sourceMedia(t, a, name, updated)
+	retentionCommand(t, a, "repo", "commit")
+	maintenanceAt(t, a, time.Now().Add(24*time.Hour))
+	retained(t, a, next, true)
+	original(t, a, name, updated)
+}
+
+func TestExpiredStageCannotRemoveEditedWorktreeFile(t *testing.T) {
+	a, _ := retentionPair(t)
+	retentionCommand(t, a, "repo", "rules", "--original-ttl", "12h")
+	const name = "edited.jpg"
+	old := sourceMedia(t, a, name, []byte("first"))
+	if _, err := a.Do(context.Background(), "repo", "commit"); err == nil || !a.view().Commit {
+		t.Fatal("expected an offline commit request")
+	}
+	edited := []byte("later uncommitted version")
+	sourceMedia(t, a, name, edited)
+	maintenanceAt(t, a, time.Now().Add(13*time.Hour))
+	original(t, a, name, edited)
+	retained(t, a, old, true)
+}
+
+func TestSharedStageNeedsReceiptForEachPath(t *testing.T) {
+	a, b := retentionPair(t)
+	startServer(t, a, context.Background())
+	startServer(t, b, context.Background())
+	data := []byte("photo copied into two album paths")
+	cid := sourceMedia(t, a, "one.jpg", data)
+	sourceMedia(t, a, "two.jpg", data)
+	retentionCommand(t, a, "repo", "commit")
+	retentionCommand(t, b, "repo", "sync")
+	for _, name := range []string{"one.jpg", "two.jpg"} {
+		retentionCommand(t, b, "blob", "pull", name)
+		retentionCommand(t, b, "repo", "push")
+		retentionCommand(t, a, "repo", "fetch")
+		maintenanceAt(t, a, time.Now())
+		retained(t, a, cid, name == "one.jpg")
+	}
+}
+
+// Each mobile device originates one file, fetches the other over its peer
+// connection, then retries an already-matching destination. Only the storage
+// peer's later verified downloads may acknowledge either stage.
+func TestMobileStagesWaitForFullRetentionStoragePeer(t *testing.T) {
+	phone, laptop, storage := testRepo(t, "phone"), testRepo(t, "laptop"), testRepo(t, "storage")
+	mobile := []*Engine{phone, laptop}
+	names := []string{"phone.jpg", "laptop.jpg"}
+	data := [][]byte{bytes.Repeat([]byte("phone image"), 32000), bytes.Repeat([]byte("laptop image"), 33000)}
+	cids := make([]string, 2)
+	for _, e := range []*Engine{phone, laptop, storage} {
+		startServer(t, e, context.Background())
+	}
+	for i, e := range mobile {
+		retentionCommand(t, e, "repo", "rules", "--original-ttl", "7d")
+		cids[i] = sourceMedia(t, e, names[i], data[i])
+		retentionCommand(t, e, "repo", "commit")
+		retained(t, e, cids[i], true)
+	}
+	retentionCommand(t, storage, "repo", "rules", "--original-ttl", "full")
+	for _, pair := range [][2]*Engine{{phone, laptop}, {phone, storage}, {laptop, storage}} {
+		for _, direction := range [][2]*Engine{pair, {pair[1], pair[0]}} {
+			remote := direction[1]
+			retentionCommand(t, direction[0], "peer", "pair", fmt.Sprintf("127.0.0.1:%d#%s", remote.view().Port, remote.node.ID()))
+		}
+	}
+	for i, e := range mobile {
+		other := 1 - i
+		retentionCommand(t, e, "repo", "sync")
+		original(t, e, names[other], nil)
+		for j := 0; j < 2; j++ {
+			retentionCommand(t, e, "blob", "pull", names[other])
+		}
+		original(t, e, names[other], data[other])
+		s, err := e.Snapshot()
+		if err != nil || len(s.Receipts) != 0 || len(s.Jobs) != 1 || s.Jobs[0].State != "received" {
+			t.Fatalf("mobile should complete the transfer without a receipt: %+v, %v", s, err)
+		}
+		retentionCommand(t, e, "repo", "push")
+	}
+	for _, e := range mobile {
+		retentionCommand(t, e, "repo", "fetch")
+		maintenanceAt(t, e, time.Now().Add(8*24*time.Hour))
+		for i, cid := range cids {
+			retained(t, e, cid, true)
+			original(t, e, names[i], nil)
+		}
+	}
+	retentionCommand(t, storage, "repo", "sync")
+	s, err := storage.Snapshot()
+	if err != nil || len(s.Receipts) != 0 {
+		t.Fatalf("no receipt should have circulated: %+v (%v)", s.Receipts, err)
+	}
+	for i, name := range names {
+		retentionCommand(t, storage, "blob", "pull", name)
+		original(t, storage, name, data[i])
+	}
+	// The receipt remains local until explicitly published.
+	for i, e := range mobile {
+		maintenanceAt(t, e, time.Now())
+		retained(t, e, cids[i], true)
+	}
+	retentionCommand(t, storage, "repo", "push")
+	for _, e := range mobile {
+		retentionCommand(t, e, "repo", "fetch")
+		s, err := e.Snapshot()
+		if err != nil || len(s.Receipts) != 2 {
+			t.Fatalf("expected a storage receipt per file: %+v (%v)", s.Receipts, err)
+		}
+		for _, r := range s.Receipts {
+			if r.Device != storage.node.ID() || !(r.Path == names[0] && r.CID == cids[0] || r.Path == names[1] && r.CID == cids[1]) {
+				t.Fatalf("unexpected receipt: %+v", r)
+			}
+		}
+		maintenanceAt(t, e, time.Now())
+		for _, cid := range cids {
+			retained(t, e, cid, false)
+		}
+	}
+}
+
+func TestNoOriginalRetentionMakesStageImmediatelyEligible(t *testing.T) {
+	e := testRepo(t, "immediate")
+	retentionCommand(t, e, "repo", "rules", "--original-ttl", "none")
+	cid := sourceMedia(t, e, "zero.jpg", []byte("stage immediately"))
+	retentionCommand(t, e, "repo", "commit")
+	maintenanceAt(t, e, time.Now())
+	original(t, e, "zero.jpg", nil)
+	retained(t, e, cid, true)
+}
+
+func TestOriginalRuleValidationKeepsPreviousValue(t *testing.T) {
+	e := testRepo(t, "rules")
+	if got := retentionCommand(t, e, "repo", "rules"); !strings.Contains(strings.ToLower(got), "off") && !strings.Contains(strings.ToLower(got), "full") {
+		t.Fatalf("unexpected default: %s", got)
+	}
+	previous := retentionCommand(t, e, "repo", "rules", "--original-ttl", "7d")
+	for _, value := range []string{"-7d", "later", "9223372036854775807d"} {
+		if _, err := e.Do(t.Context(), "repo", "rules", "--original-ttl", value); err == nil {
+			t.Errorf("accepted invalid TTL %q", value)
+		}
+		if got := retentionCommand(t, e, "repo", "rules"); got != previous {
+			t.Fatalf("invalid value %q changed settings to %s", value, got)
+		}
+	}
+}
+
+func TestJobListPreservesUnknownLegacyACK(t *testing.T) {
+	e := testRepo(t, "legacy")
+	var old Job
+	if err := json.Unmarshal([]byte(`{"Path":"photo","State":"received","CID":"old-cid"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.update(func(s *record) { s.Jobs = []Job{old} }); err != nil {
+		t.Fatal(err)
+	}
+	want := "received\tphoto\told-cid\tACK outcome unavailable for this older job"
+	if got := retentionCommand(t, e, "job", "list"); got != want {
+		t.Fatalf("legacy job list: %q", got)
+	}
+}

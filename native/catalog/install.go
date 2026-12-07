@@ -18,23 +18,38 @@ func remember(root string, b Blob) error {
 	return putRecord(root, path.Join(baselines, key(b.Path)), []byte(b.CID))
 }
 
+func unchanged(f, d *os.File, name string, before fileID) error {
+	after, err := identify(f)
+	if err != nil {
+		return err
+	}
+	same, err := nameIs(d, name, before)
+	if err != nil {
+		return err
+	}
+	if !same || before != after {
+		return errors.New("file changed during verification")
+	}
+	return nil
+}
+
 func checkExisting(ctx context.Context, d *os.File, name string, b Blob) error {
 	f, err := openRegular(d, name)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	st, err := f.Stat()
+	before, err := identify(f)
 	if err != nil {
 		return err
 	}
-	if st.Size() == b.Size {
+	if before.Size == b.Size {
 		cid, err := content.Hash(ctx, f)
 		if err != nil {
 			return err
 		}
 		if cid == b.CID {
-			return nil
+			return unchanged(f, d, name, before)
 		}
 	}
 	return fmt.Errorf("%q already exists with different contents; move it before retrying", b.Path)
@@ -65,7 +80,9 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func VerifyAndInstall(ctx context.Context, root string, b Blob, n *content.Node, peers []content.Peer) error {
+// Install downloads and publishes verified bytes. Retention and permission to ACK
+// are decided after installation using the latest repository policy.
+func Install(ctx context.Context, root string, b Blob, n *content.Node, peers []content.Peer) error {
 	if !b.valid() {
 		return errors.New("invalid blob")
 	}
@@ -75,9 +92,15 @@ func VerifyAndInstall(ctx context.Context, root string, b Blob, n *content.Node,
 	}
 	defer d.Close()
 	name := path.Base(b.Path)
+	originMu.Lock()
+	if err = restoreForPull(root, d, b); err != nil {
+		originMu.Unlock()
+		return err
+	}
 	err = checkExisting(ctx, d, name, b)
+	originMu.Unlock()
 	if err == nil {
-		return remember(root, b)
+		return nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -89,7 +112,10 @@ func VerifyAndInstall(ctx context.Context, root string, b Blob, n *content.Node,
 	defer tmp.Close()
 	defer unix.Unlinkat(int(d.Fd()), tmp.Name(), 0)
 	dst := boundedWriter{tmp, b.Size}
-	if err := n.Write(ctx, b.CID, &dst, peers); err != nil {
+	if n == nil {
+		return errors.New("missing content store")
+	}
+	if err := n.WriteTransfer(ctx, b.Path, b.CID, &dst, peers); err != nil {
 		return err
 	}
 	if dst.remaining != 0 {
@@ -111,6 +137,11 @@ func VerifyAndInstall(ctx context.Context, root string, b Blob, n *content.Node,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	originMu.Lock()
+	defer originMu.Unlock()
+	if err = restoreForPull(root, d, b); err != nil {
+		return err
+	}
 	err = publish(d, tmp.Name(), name)
 	if errors.Is(err, os.ErrExist) {
 		err = checkExisting(ctx, d, name, b)
@@ -121,5 +152,24 @@ func VerifyAndInstall(ctx context.Context, root string, b Blob, n *content.Node,
 	if err = d.Sync(); err != nil {
 		return err
 	}
-	return remember(root, b)
+	return nil
+}
+
+// VerifyAndInstall is the durable, TTL-disabled convenience operation.
+func VerifyAndInstall(ctx context.Context, root string, b Blob, n *content.Node, peers []content.Peer) error {
+	if err := Install(ctx, root, b, n, peers); err != nil {
+		return err
+	}
+	if n == nil {
+		yes, err := wasReceived(root, b)
+		if err != nil {
+			return err
+		}
+		if yes {
+			return nil
+		}
+		return errors.New("missing content store for a new receipt")
+	}
+	_, err := FinalizePull(ctx, root, b, n, n.ID(), 0)
+	return err
 }

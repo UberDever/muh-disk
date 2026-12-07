@@ -32,7 +32,7 @@ Flow
 - User selects a directory
 - User enters rules for synchronisation
     + select repository path
-    + select TTL: full, N days, none
+    + Select local retention for this repo. Full keeps files indefinitely. N days expires the local file N days after successful staging. None makes it eligible immediately after staging.
     + select if staging is needed for files
 - System remembers a repo
 
@@ -112,8 +112,9 @@ Brief: System asynchronously transfers files FROM the destination
 - On resume: destination is validated, transfer is proceeded
 - On cancel: nothing is cleaned up
 - On retry: system puts new file at the destination, no prev cleanup
-- On file present, identity being equal on source and dest: skip, write ACK to meta
-- On success: write ACK to meta, only if this device has no TTL setup
+- If the destination already has the file, verify its content and skip the byte transfer when it matches.
+- After a verified download or match, write an ACK to local metadata only if this receiver has full retention for this repo. The next PushMeta shares the ACK.
+- Devices with expiry enabled keep staged bytes available after the local file expires. Once a matching ACK reaches them through metadata sync, they may release the staged bytes. Local expiry leaves the Git file record intact.
 
 ## UC7 SetupDevice
 

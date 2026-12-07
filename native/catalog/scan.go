@@ -14,18 +14,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/gitstore"
 )
 
 type Rules struct {
-	MIME     string
-	MinBytes int64
+	MIME        string
+	MinBytes    int64
+	OriginalTTL time.Duration
 }
 
 func DefaultRules() Rules {
-	return Rules{MIME: "image/*,video/*,audio/*,application/octet-stream", MinBytes: 8 << 20}
+	return Rules{MIME: "*/*", MinBytes: 8 << 20}
 }
 
 type inventory struct {
@@ -33,10 +35,11 @@ type inventory struct {
 	blobs   map[string]Blob
 	deleted map[string]bool
 	local   map[string]bool
+	expired map[string]bool
 }
 
 func collect(root string) (inventory, error) {
-	s := inventory{map[string]bool{}, map[string]Blob{}, map[string]bool{}, map[string]bool{}}
+	s := inventory{map[string]bool{}, map[string]Blob{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	tracked, err := gitstore.Tracked(root)
 	if err != nil {
 		return s, err
@@ -70,6 +73,21 @@ func collect(root string) (inventory, error) {
 	})
 	if err != nil {
 		return s, err
+	}
+	states, err := allOrigins(root)
+	if err != nil {
+		return s, err
+	}
+	for _, state := range states {
+		if !state.Pulled && (!state.ExpiredAt.IsZero() || !state.Moving.IsZero()) {
+			prior, e := readRecord(root, path.Join(baselines, key(state.Path)))
+			if e != nil && !errors.Is(e, os.ErrNotExist) {
+				return s, e
+			}
+			if string(prior) == state.CID {
+				s.expired[state.Path] = true
+			}
+		}
 	}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -110,7 +128,7 @@ func collect(root string) (inventory, error) {
 }
 
 func (s inventory) missing(p string) bool {
-	return !s.local[p] && (s.small[p] || s.blobs[p].Path != "")
+	return !s.local[p] && !s.expired[p] && (s.small[p] || s.blobs[p].Path != "")
 }
 
 func Decisions(root string) (missing, reappeared []string, err error) {
@@ -144,7 +162,7 @@ func Review(root string) ([]string, error) {
 }
 
 func (r Rules) external(p string, f *os.File, size int64) (bool, error) {
-	if r.MinBytes > 0 && size >= r.MinBytes {
+	if r.MIME == "*/*" || r.MinBytes > 0 && size >= r.MinBytes {
 		return true, nil
 	}
 	typ := mime.TypeByExtension(path.Ext(p))
@@ -157,13 +175,7 @@ func (r Rules) external(p string, f *os.File, size int64) (bool, error) {
 		typ = http.DetectContentType(header[:n])
 	}
 	typ, _, _ = strings.Cut(typ, ";")
-	for _, rule := range strings.Split(r.MIME, ",") {
-		rule = strings.TrimSpace(rule)
-		if rule == typ || strings.HasSuffix(rule, "/*") && strings.HasPrefix(typ, strings.TrimSuffix(rule, "*")) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return matchesMIME(r.MIME, typ), nil
 }
 
 func Scan(ctx context.Context, root string, n *content.Node, confirmedDeletes []string) ([]string, error) {
@@ -180,6 +192,7 @@ type changeSet struct {
 	stage   []string
 	untrack []string
 	seen    []Blob
+	origins []originState
 }
 
 func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n *content.Node, rules Rules) error {
@@ -210,15 +223,19 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 		}
 		return nil
 	}
-	cid, err := n.Add(ctx, f)
+	id, err := identify(f)
 	if err != nil {
 		return err
 	}
-	after, err := f.Stat()
+	cid, err := content.Hash(ctx, f)
 	if err != nil {
 		return err
 	}
-	if after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) {
+	after, err := identify(f)
+	if err != nil {
+		return err
+	}
+	if after != id || id.Size != st.Size() {
 		return fmt.Errorf("file %q changed during scan; retry", p)
 	}
 	b := Blob{Path: p, CID: cid, Size: st.Size()}
@@ -233,6 +250,13 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 		if string(prior) != prev.CID {
 			return fmt.Errorf("local and catalog versions differ for %q; move your copy aside and pull the catalog version before reconciling changes", p)
 		}
+	}
+	state, err := prepareOrigin(ctx, root, n, f, b, id, !wasBlob || prev != b)
+	if err != nil {
+		return err
+	}
+	if state != nil {
+		cs.origins = append(cs.origins, *state)
 	}
 	raw, err := encode('b', p, cid, strconv.FormatInt(st.Size(), 10))
 	if err != nil {
@@ -310,7 +334,7 @@ func ScanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 		cs.stage = append(cs.stage, p)
 	}
 	slices.Sort(cs.stage)
-	if len(cs.untrack) > 0 {
+	if len(cs.untrack) > 0 || len(cs.origins) > 0 {
 		// Commit representation changes to the index together. The worktree
 		// continues to contain the original media file.
 		if err := gitstore.StageChanges(root, cs.stage, cs.untrack); err != nil {
@@ -319,6 +343,11 @@ func ScanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 	}
 	for _, b := range cs.seen {
 		if err := remember(root, b); err != nil {
+			return nil, err
+		}
+	}
+	for _, state := range cs.origins {
+		if err := saveNewOrigin(root, state); err != nil {
 			return nil, err
 		}
 	}

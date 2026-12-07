@@ -134,7 +134,7 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		defer lock.Close()
 		switch name {
 		case "repo create":
-			err = engine.Create(root, create.name, create.port)
+			err = engine.CreateWithTTL(root, create.name, create.port, create.ttl)
 			reply.Output = "Enrolled " + root
 		case "repo open":
 			var e *engine.Engine
@@ -226,6 +226,7 @@ type setup struct {
 	name string
 	path string
 	port int
+	ttl  string
 }
 
 func parseSetup(args []string) (setup, error) {
@@ -233,12 +234,12 @@ func parseSetup(args []string) (setup, error) {
 	if err != nil {
 		return setup{}, err
 	}
-	s := setup{name: host, port: 4771}
+	s := setup{name: host, port: 4771, ttl: "full"}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		key, value, hasValue := strings.Cut(arg, "=")
 		switch key {
-		case "--device", "--port", "-device", "-port":
+		case "--device", "--port", "--original-ttl", "-device", "-port":
 			if !hasValue {
 				i++
 				if i >= len(args) {
@@ -246,12 +247,18 @@ func parseSetup(args []string) (setup, error) {
 				}
 				value = args[i]
 			}
-			if strings.Contains(key, "device") {
+			switch key {
+			case "--device", "-device":
 				if strings.TrimSpace(value) == "" {
 					return s, errors.New("empty device label")
 				}
 				s.name = value
-			} else {
+			case "--original-ttl":
+				if strings.TrimSpace(value) == "" {
+					return s, errors.New("empty original TTL; use full, 7d or none")
+				}
+				s.ttl = value
+			case "--port", "-port":
 				n, err := strconv.Atoi(value)
 				if err != nil || n < 1 || n > 65535 {
 					return s, errors.New("port must be between 1 and 65535")
@@ -276,7 +283,11 @@ func checkArgs(cmd usage, params []string) error {
 	case "repo commit":
 		return pairs(params, "--delete", "--restore")
 	case "repo rules":
-		return pairs(params, "--mime", "--min-bytes")
+		return pairs(params, "--mime", "--min-bytes", "--original-ttl")
+	case "mime update":
+		if len(params) != 2 {
+			return errors.New("expected the current rule and its replacement")
+		}
 	case "repo resolve":
 		if len(params) != 2 || (params[1] != "local" && params[1] != "peer") {
 			return errors.New("choose ID and either local or peer")

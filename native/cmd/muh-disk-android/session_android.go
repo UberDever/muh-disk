@@ -83,17 +83,20 @@ func remember(selected, remove string) (places, error) {
 }
 
 type session struct {
-	repo      *engine.Engine
-	ctx       context.Context
-	stop      context.CancelFunc
-	served    chan struct{}
-	serviceMu sync.Mutex
-	leases    int
-	retryStop context.CancelFunc
-	retryDone sync.WaitGroup
+	repo        *engine.Engine
+	ctx         context.Context
+	stop        context.CancelFunc
+	served      chan struct{}
+	serviceMu   sync.Mutex
+	leases      int
+	retryStop   context.CancelFunc
+	workersDone sync.WaitGroup
 }
 
 type outcome struct {
+	mimeAction           string
+	mimeRules            []string
+	maintenance          bool
 	foundPeer, probeText string
 	locations            places
 	review               bool
@@ -115,10 +118,18 @@ func (p *panel) deliver(r outcome) {
 }
 
 func (p *panel) open(path, name string, port int, create bool) {
+	ttl := "off"
+	if create {
+		var ok bool
+		ttl, ok = p.ttlValue()
+		if !ok {
+			return
+		}
+	}
 	p.busy = "Opening repository…"
 	go func() {
 		if create {
-			if err := engine.Create(path, name, port); err != nil {
+			if err := engine.CreateWithTTL(path, name, port, ttl); err != nil {
 				p.deliver(outcome{err: err})
 				return
 			}
@@ -158,7 +169,7 @@ func (p *panel) closeRepo() {
 	go func() {
 		s.stop()
 		<-s.served
-		s.retryDone.Wait()
+		s.workersDone.Wait()
 		err := s.repo.Close()
 		v, saveErr := remember("", "")
 		p.deliver(outcome{session: s, closed: true, locations: v, err: errors.Join(err, saveErr)})
@@ -200,7 +211,7 @@ func (p *panel) run(label string, background bool, args ...string) {
 		if deleting {
 			s.stop()
 			<-s.served
-			s.retryDone.Wait()
+			s.workersDone.Wait()
 			places, saveErr := remember("", root)
 			err = errors.Join(s.repo.Close(), saveErr)
 			if background {
@@ -208,6 +219,18 @@ func (p *panel) run(label string, background bool, args ...string) {
 			}
 			p.deliver(outcome{session: s, closed: true, text: msg, err: err, locations: places})
 			return
+		}
+		var mimeAction string
+		var mimeRules []string
+		if len(args) >= 2 && args[0] == "mime" && err == nil {
+			mimeAction = args[1]
+			list := msg
+			if mimeAction == "list" {
+				msg = ""
+			} else {
+				list, err = s.repo.Do(ctx, "mime", "list")
+			}
+			mimeRules = strings.Fields(list)
 		}
 		status, snapErr := s.repo.Snapshot()
 		err = errors.Join(err, snapErr)
@@ -217,12 +240,21 @@ func (p *panel) run(label string, background bool, args ...string) {
 		if background {
 			err = errors.Join(err, s.releaseService())
 		}
-		p.deliver(outcome{session: s, status: status, refreshed: snapErr == nil, text: msg, err: err})
+		p.deliver(outcome{session: s, status: status, refreshed: snapErr == nil, text: msg, err: err, mimeAction: mimeAction, mimeRules: mimeRules})
 	}()
 }
 
 func (p *panel) accept(r outcome) {
 	if r.passive {
+		if r.maintenance && p.refreshing == r.session {
+			p.refreshing = nil
+			if p.current == r.session {
+				p.maintenanceError = ""
+				if r.err != nil && !errors.Is(r.err, context.Canceled) {
+					p.maintenanceError = r.err.Error()
+				}
+			}
+		}
 		if r.refreshed && p.current == r.session {
 			p.state = r.status
 		}
@@ -240,11 +272,13 @@ func (p *panel) accept(r outcome) {
 	}
 	if r.closed {
 		p.current, p.state, p.page = nil, engine.Status{}, "home"
+		p.setRetentionMode(0)
 		p.deleteArmed = false
 		p.locations = r.locations
 		p.clearDecisions()
 	}
 	if r.opened {
+		p.maintenanceError = ""
 		p.current, p.state = r.session, r.status
 		p.locations = r.locations
 		p.hold = false
@@ -260,6 +294,13 @@ func (p *panel) accept(r outcome) {
 		p.state = r.status
 	}
 	p.message, p.failed = r.text, r.err != nil
+	if r.mimeAction != "" && r.err == nil && p.current == r.session {
+		p.mimeList = r.mimeRules
+		if r.mimeAction != "list" {
+			p.editingMIME = ""
+			p.mime.SetText("")
+		}
+	}
 	if r.review {
 		p.clearDecisions()
 		p.reviewed = r.err == nil
@@ -285,7 +326,7 @@ func (p *panel) accept(r outcome) {
 		p.message += r.err.Error()
 	}
 	p.nextPoll = time.Now().Add(12 * time.Second)
-	if r.opened && hasWork(r.status) {
+	if r.opened {
 		p.nextPoll = time.Now()
 	}
 }
@@ -307,9 +348,16 @@ func hasWork(status engine.Status) bool {
 func (p *panel) refresh() {
 	s := p.current
 	p.nextPoll = time.Now().Add(12 * time.Second)
+	if p.refreshing == s {
+		return
+	}
+	p.refreshing = s
+	s.workersDone.Add(1)
 	go func() {
+		defer s.workersDone.Done()
+		maintenanceErr := s.repo.Maintain(s.ctx)
 		st, err := s.repo.Snapshot()
-		p.deliver(outcome{session: s, passive: true, status: st, refreshed: err == nil, err: err})
+		p.deliver(outcome{session: s, passive: true, maintenance: true, status: st, refreshed: err == nil, err: errors.Join(maintenanceErr, err)})
 	}()
 }
 
@@ -371,11 +419,11 @@ func (p *panel) continueWork(s *session) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.retryStop = cancel
-	s.retryDone.Add(1)
+	s.workersDone.Add(1)
 	s.leases++ // hand off the existing foreground-service lease
 	s.serviceMu.Unlock()
 	go func() {
-		defer s.retryDone.Done()
+		defer s.workersDone.Done()
 		defer func() {
 			cancel()
 			s.serviceMu.Lock()

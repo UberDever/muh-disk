@@ -34,11 +34,12 @@ func main() {
 		p.theme.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
 		p.theme.Palette = material.Palette{Fg: textColor, Bg: backgroundColor, ContrastBg: accentColor, ContrastFg: onAccent}
 		p.scroll.Axis = layout.Vertical
-		for _, e := range []*widget.Editor{&p.folder, &p.device, &p.port, &p.peer, &p.mime, &p.threshold} {
+		for _, e := range []*widget.Editor{&p.folder, &p.device, &p.port, &p.peer, &p.mime, &p.threshold, &p.originalTTL} {
 			e.SingleLine = true
 		}
 		p.device.SetText("phone")
 		p.port.SetText(strconv.Itoa(engine.DefaultPort))
+		p.setRetentionMode(0)
 		p.display()
 	}()
 	app.Main()
@@ -60,27 +61,32 @@ type decision struct {
 	selected   widget.Bool
 }
 type panel struct {
-	reviewLines                                  []string
-	foundPeer, probeText, historyPeer, resetPeer string
-	localAddresses                               []string
-	localRefresh                                 time.Time
-	locations                                    places
-	choices                                      []*decision
-	reviewed                                     bool
-	window                                       *app.Window
-	theme                                        *material.Theme
-	buttons                                      map[string]*widget.Clickable
-	folder, device, port, peer, mime, threshold  widget.Editor
-	scroll                                       widget.List
-	results                                      chan outcome
-	current                                      *session
-	state                                        engine.Status
-	page, message, busy                          string
-	failed, loaded, deleteArmed, hold            bool
-	view                                         uintptr
-	interrupt                                    context.CancelFunc
-	nextPoll                                     time.Time
-	rows                                         []layout.Widget
+	retention                                                widget.Enum
+	editingMIME                                              string
+	mimeList                                                 []string
+	refreshing                                               *session
+	maintenanceError                                         string
+	reviewLines                                              []string
+	foundPeer, probeText, historyPeer, resetPeer             string
+	localAddresses                                           []string
+	localRefresh                                             time.Time
+	locations                                                places
+	choices                                                  []*decision
+	reviewed                                                 bool
+	window                                                   *app.Window
+	theme                                                    *material.Theme
+	buttons                                                  map[string]*widget.Clickable
+	folder, device, port, peer, mime, threshold, originalTTL widget.Editor
+	scroll                                                   widget.List
+	results                                                  chan outcome
+	current                                                  *session
+	state                                                    engine.Status
+	page, message, busy                                      string
+	failed, loaded, deleteArmed, hold                        bool
+	view                                                     uintptr
+	interrupt                                                context.CancelFunc
+	nextPoll                                                 time.Time
+	rows                                                     []layout.Widget
 }
 
 func (p *panel) display() {
@@ -135,8 +141,8 @@ func (p *panel) goTo(page string) {
 	p.page = page
 	p.resetPeer, p.historyPeer = "", ""
 	if page == "settings" {
-		p.mime.SetText(p.state.Rules.MIME)
 		p.threshold.SetText(strconv.FormatInt(p.state.Rules.MinBytes, 10))
+		p.setRetentionMode(p.state.Rules.OriginalTTL)
 		p.device.SetText(p.state.Name)
 	}
 	p.scroll.Position = layout.Position{}
@@ -208,6 +214,8 @@ func (p *panel) render(g layout.Context) {
 				p.title("Peers")
 			case "blobs":
 				p.title("Transfers")
+			case "mime":
+				p.title("Blob MIME types")
 			case "review":
 				p.title("Review changes")
 			case "settings":
@@ -230,6 +238,9 @@ func (p *panel) render(g layout.Context) {
 			}
 			p.label(p.message, 14, c, font.Normal)
 		}
+		if p.maintenanceError != "" {
+			p.label("Local storage cleanup failed. "+p.maintenanceError, 14, errorColor, font.Normal)
+		}
 		switch p.page {
 		case "repo":
 			p.overview(g)
@@ -239,6 +250,8 @@ func (p *panel) render(g layout.Context) {
 			p.blobs(g)
 		case "review":
 			p.review(g)
+		case "mime":
+			p.mimePage(g)
 		case "settings":
 			p.settings(g)
 		}
@@ -287,6 +300,7 @@ func (p *panel) home(g layout.Context) {
 	p.heading("New repository")
 	p.field("This device’s name", "phone", &p.device)
 	p.field("Listen port", "4771", &p.port)
+	p.retentionForm(g)
 	p.button(g, "create", "Create repository", false, p.busy == "", func() {
 		path, err := p.readPath()
 		if err != nil {
@@ -339,6 +353,7 @@ func (p *panel) overview(g layout.Context) {
 	p.button(g, "review", "Review and commit", false, p.busy == "", func() { p.goTo("review"); p.run("Reviewing changes…", false, "repo", "review") })
 	p.nav(g, "peers", "Manage peers")
 	p.nav(g, "blobs", "Files and transfers")
+	p.mimeLink(g)
 	p.nav(g, "settings", "Repository settings")
 	for _, task := range p.state.Pending {
 		if id, ok := strings.CutPrefix(task, "resolve "); ok {
@@ -486,6 +501,7 @@ func (p *panel) review(g layout.Context) {
 }
 func (p *panel) blobs(g layout.Context) {
 	p.heading("Media")
+	p.note(p.receiptPolicy())
 	if len(p.state.Blobs) == 0 {
 		p.note("Sync metadata to see media from your peers.")
 	}
@@ -499,7 +515,15 @@ func (p *panel) blobs(g layout.Context) {
 	}
 	for _, j := range p.state.Jobs {
 		p.label(j.Path, 16, textColor, font.Medium)
-		p.note(j.State)
+		if j.State == "received" {
+			label := "Received · no delivery ACK"
+			if j.Acknowledged || p.hasLocalReceipt(j.Path, j.CID, j.Size) {
+				label = "Received · delivery ACK on record"
+			}
+			p.note(label)
+		} else {
+			p.note(j.State)
+		}
 		if j.Error != "" {
 			p.label(j.Error, 14, errorColor, font.Normal)
 		}
@@ -524,8 +548,33 @@ func (p *panel) blobs(g layout.Context) {
 			p.note(r.Path + " · " + name)
 		}
 	}
-	p.act(g, "receipts", "Publish receipts and metadata", false, true, "repo", "push")
+	p.act(g, "receipts", "Publish metadata and recorded receipts", false, true, "repo", "push")
+	if len(p.state.LocalFiles) > 0 {
+		p.heading("Local storage")
+		for _, file := range p.state.LocalFiles {
+			p.label(file.Path, 16, textColor, font.Medium)
+			p.note(file.CID)
+			if !file.ExpiredAt.IsZero() {
+				p.note("Local copy removed · " + formatLocalTime(file.ExpiredAt))
+			}
+			if !file.Pulled && file.ExpiredAt.IsZero() && !file.StagedAt.IsZero() {
+				switch ttl := p.state.Rules.OriginalTTL; {
+				case ttl < 0:
+					p.note("Local retention · eligible for immediate cleanup")
+				case ttl > 0:
+					p.note("Local retention deadline · " + formatLocalTime(file.StagedAt.Add(ttl)))
+				}
+			}
+			if file.Released {
+				p.note("Staged copy released")
+			} else if !file.StagedAt.IsZero() {
+				p.note("Staged for delivery · " + formatLocalTime(file.StagedAt))
+			}
+		}
+	}
 }
+func formatLocalTime(t time.Time) string { return t.Local().Format("2 Jan 2006, 15:04 MST") }
+
 func formatSize(n int64) string {
 	switch {
 	case n >= 1<<30:
@@ -541,17 +590,20 @@ func formatSize(n int64) string {
 func (p *panel) settings(g layout.Context) {
 	p.field("This device’s name", "phone", &p.device)
 	p.button(g, "rename", "Save name", false, p.busy == "", func() { p.run("Updating name…", false, "repo", "update", strings.TrimSpace(p.device.Text())) })
-	p.heading("Blob rules")
-
-	p.field("MIME types", "image/*,video/*,audio/*", &p.mime)
-	p.field("Size threshold in bytes", "8388608", &p.threshold)
-	p.button(g, "save-rules", "Save rules", false, p.busy == "" && (p.mime.Text() != "" || p.threshold.Text() != ""), func() {
-		args := []string{"repo", "rules", "--mime", strings.TrimSpace(p.mime.Text())}
-		if p.threshold.Text() != "" {
-			args = append(args, "--min-bytes", strings.TrimSpace(p.threshold.Text()))
+	p.retentionForm(g)
+	p.field("Blob size threshold in bytes", "8388608", &p.threshold)
+	p.button(g, "save-rules", "Save rules", true, p.busy == "", func() {
+		ttl, ok := p.ttlValue()
+		if !ok {
+			return
+		}
+		args := []string{"repo", "rules", "--original-ttl", ttl}
+		if value := strings.TrimSpace(p.threshold.Text()); value != "" {
+			args = append(args, "--min-bytes", value)
 		}
 		p.run("Saving rules…", false, args...)
 	})
+	p.mimeLink(g)
 	p.heading("Android")
 	p.accessButton(g)
 	p.button(g, "notify", "Enable transfer notifications", false, true, func() {
