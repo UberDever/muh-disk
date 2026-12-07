@@ -713,6 +713,7 @@ func formatSize(n int64) string {
 	}
 }
 func (p *panel) settings(g layout.Context) {
+	p.note("Metadata format · " + p.state.MetadataFormat)
 	p.scheduleControls(g)
 	p.field("This device’s name", "phone", &p.device)
 	p.button(g, "rename", "Save name", false, p.busy == "", func() { p.run("Updating name…", false, "repo", "update", strings.TrimSpace(p.device.Text())) })

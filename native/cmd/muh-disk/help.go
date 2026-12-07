@@ -16,7 +16,7 @@ type usage struct {
 var commands = []usage{
 	{"repo create", "[PATH] [--device NAME] [--port PORT] [--original-ttl full|Nd|none]", "Create a repo in PATH (default: current directory). Each new repo gets its own port automatically. Run whoami in that repo for its pairing address. Use --port to choose a port, --device to set the label, and --original-ttl to change full retention. Re-enrolled repos keep their settings."},
 	{"repo list", "", "List the paths registered by this Linux user."},
-	{"repo status", "", "Inspect this repository, pending metadata work, original-file expiry and retained-stage release reasons."},
+	{"repo status", "", "Show the shared metadata format version, pending metadata work, original-file expiry and retained-stage release reasons."},
 	{"repo review", "", "Preview additions, missing paths and reappearing files before committing."},
 	{"repo commit", "[--delete RELPATH | --restore RELPATH]...", "Stage local changes, fetch peer metadata, commit and publish. Offline work stays queued. Use --delete for each intentionally removed path, or --restore to add a previously deleted file back. Repeated requests replace pending commit work."},
 	{"repo sync", "", "Fetch and publish committed metadata, including delivery receipts. The result shows whether your local commit changed and how many peers received an update. Use repo commit to record new local edits. Use blob pull to receive file contents stored as blobs."},

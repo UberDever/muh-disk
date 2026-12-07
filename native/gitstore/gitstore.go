@@ -118,7 +118,9 @@ func edit(root string, fn func(*C.git_repository) error) error {
 func Init(root string) error { return open(root, true, func(*C.git_repository) error { return nil }) }
 
 // Open validates the selected worktree without creating files.
-func Open(root string) error { return open(root, false, func(*C.git_repository) error { return nil }) }
+func Open(root string) error {
+	return open(root, false, func(r *C.git_repository) error { return result("read shared metadata format", C.muh_check_registry(r)) })
+}
 
 func Head(root string) (string, error) {
 	var head string

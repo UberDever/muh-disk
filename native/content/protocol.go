@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UberDever/muh-disk/native/internal/metadataformat"
 	"github.com/ipfs/go-cid"
 )
 
@@ -118,6 +119,13 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 	})
 	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if allowed(r) {
+			if metadataEndpoint(r.URL.Path) {
+				w.Header().Set(metadataformat.HTTPHeader, metadataformat.Current)
+				if err := checkFormatHeader(r.Header); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+			}
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -147,6 +155,10 @@ func (n *Node) request(ctx context.Context, p Peer, method, path string, body io
 	if err != nil {
 		return nil, err
 	}
+	metadata := metadataEndpoint(req.URL.Path)
+	if metadata {
+		req.Header.Set(metadataformat.HTTPHeader, metadataformat.Current)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -156,7 +168,28 @@ func (n *Node) request(ctx context.Context, p Peer, method, path string, body io
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return nil, fmt.Errorf("peer %s: %s: %s", p.Address, resp.Status, strings.TrimSpace(string(detail)))
 	}
+	if metadata {
+		if err := checkFormatHeader(resp.Header); err != nil {
+			resp.Body.Close()
+			return nil, err
+		}
+	}
 	return resp, nil
+}
+
+func metadataEndpoint(path string) bool {
+	return path == "/muh-disk/v1/head" || path == "/muh-disk/v1/publish"
+}
+
+func checkFormatHeader(h http.Header) error {
+	values := h.Values(metadataformat.HTTPHeader)
+	if len(values) == 0 {
+		return metadataformat.Check(metadataformat.Legacy)
+	}
+	if len(values) != 1 {
+		return errors.New("multiple peer metadata formats specified")
+	}
+	return metadataformat.Check(values[0])
 }
 
 // A block can take a long time on a slow link. Reset the inactivity timer
@@ -229,6 +262,11 @@ func (n *Node) Head(ctx context.Context, p Peer) (Tip, error) {
 func (n *Node) Announce(ctx context.Context, p Peer, tip Tip) error {
 	if !tip.valid() {
 		return errors.New("invalid commit or pack CID")
+	}
+	// Check the receiver before uploading, including legacy receivers that
+	// ignore request headers. A successful old response identifies format 1.
+	if _, err := n.Head(ctx, p); err != nil {
+		return err
 	}
 	reader, writer := io.Pipe()
 	defer reader.Close()

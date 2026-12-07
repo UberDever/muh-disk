@@ -169,3 +169,9 @@ Reset and rebase require a clean committed worktree and index. Commit any manual
 ## Prototype storage and network
 
 The prototype fetches full Git history. Outgoing media stages are stored by CID under `.git/muh-disk-native/staging/`. An upgrade starts the TTL clock for eligible older native stages when it migrates them. Stages survive restarts, and partially received blocks can be reused after interruption. Account for both the worktree bytes and the blockstore when choosing free space. Peers connect directly over the LAN using the configured port and mutual TLS. This version exchanges verified IPFS UnixFS blocks over that connection.
+
+## Shared metadata format
+
+Run `muh-disk repo status` or open **Settings** on Android to see the format version. Format **1** covers the Git-tracked blob pointers, deletion records and delivery receipts in `.muh-disk/`. Each newly written record starts with the S-expression comment `# muh-disk-format 1`. The unmarked native records written through app 0.1.5 are also format 1. Opening an existing repo preserves its commits, files and pairing.
+
+The metadata endpoints announce the format on fetch and publish. A missing announcement means legacy format 1. A peer or record declaring an unsupported format stops that exchange before the new Git revision is applied. Upgrade the older app and retry. Bump the format version for incompatible changes to record layout or meaning. Application releases and the local state file have separate version numbers.

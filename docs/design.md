@@ -163,6 +163,14 @@ Brief: System publishes metadata to other peers
 - Fetch metadata, commit new local files only, publish, and pull missing blobs. Preserve staged user changes, locally edited files, unconfirmed deletions and expired copies. Leave disputed paths for manual review while syncing unrelated additions.
 - The next metadata push shares delivery receipts. The user can inspect the last run or disable the schedule.
 
+## Registry format history
+
+| Format | Shared metadata | Compatibility |
+| --- | --- | --- |
+| 1 | S-expression blob pointers, deletion records and delivery receipts | Unmarked native records through app 0.1.5 and records declaring `# muh-disk-format 1` have identical semantics. |
+
+A change that an older reader cannot interpret safely gets a new format number. Before emitting it, define and test how to read or migrate the previous format. Check a peer’s format before publishing and check the records before moving Git refs. Opening or inspecting an existing repository must preserve its history.
+
 # System Requirements Specification
 
 ## Software stack

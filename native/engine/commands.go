@@ -378,6 +378,7 @@ func (e *Engine) describe(action string) (string, error) {
 			pending = "none"
 		}
 		out = append(out, fmt.Sprintf("%s\n%s\nPeers: %d   Blobs: %d   Transfers: %d\nPending: %s", v.Name, v.Root, len(v.Peers), len(v.Blobs), len(v.Jobs), pending))
+		out = append(out, "Metadata format: "+v.MetadataFormat)
 		if v.Schedule.At != "" {
 			out = append(out, v.Schedule.String())
 		}

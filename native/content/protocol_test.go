@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/UberDever/muh-disk/native/internal/metadataformat"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -152,5 +154,47 @@ func TestAnnouncePushesPackWithoutReturnConnection(t *testing.T) {
 	var out bytes.Buffer
 	if err := dst.Write(ctx, tip.CID, &out, nil); err != nil || !bytes.Equal(out.Bytes(), data) {
 		t.Fatalf("pack missing locally: %v", err)
+	}
+}
+
+func TestMetadataPeerFormatGate(t *testing.T) {
+	src, dst := testNode(t, t.TempDir()), testNode(t, t.TempDir())
+	peer := serveNode(t, dst, Hooks{Allow: func(id string) bool { return id == src.ID() }, Head: func(context.Context) (Tip, error) { return Tip{}, nil }, Announce: noopAnnounce})
+	client, err := src.client(t.Context(), peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		version string
+		want    int
+	}{{"", 200}, {"1", 200}, {"2", 409}} {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", "https://"+peer.Address+"/muh-disk/v1/head", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if test.version != "" {
+			req.Header.Set(metadataformat.HTTPHeader, test.version)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != test.want || resp.Header.Get(metadataformat.HTTPHeader) != "1" {
+			t.Fatalf("peer format %q: %s %v", test.version, resp.Status, resp.Header)
+		}
+	}
+	req, err := http.NewRequestWithContext(t.Context(), "POST", "https://"+peer.Address+"/muh-disk/v1/publish", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(metadataformat.HTTPHeader, "2")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 409 {
+		t.Fatalf("incompatible publish: %s", resp.Status)
 	}
 }

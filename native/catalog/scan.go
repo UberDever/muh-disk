@@ -288,11 +288,13 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 	if state != nil {
 		cs.origins = append(cs.origins, *state)
 	}
-	raw, err := encode('b', p, cid, strconv.FormatInt(st.Size(), 10))
-	if err != nil {
-		return err
+	if !wasBlob || prev != b {
+		raw, err := encode('b', p, cid, strconv.FormatInt(st.Size(), 10))
+		if err != nil {
+			return err
+		}
+		cs.write[ptr] = raw
 	}
-	cs.write[ptr] = raw
 	cs.stage = append(cs.stage, ptr)
 	cs.seen = append(cs.seen, b)
 	if s.small[p] {

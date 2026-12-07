@@ -19,9 +19,12 @@ import (
 	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/gitstore"
+	"github.com/UberDever/muh-disk/native/internal/metadataformat"
 )
 
 const DefaultPort = 4771
+
+const localStateVersion = 1
 
 var ErrDetached = errors.New("repository is detached; create it again at this path to re-enroll")
 
@@ -38,6 +41,7 @@ type Job struct {
 type LocalFile = catalog.LocalFile
 
 type Status struct {
+	MetadataFormat string
 	Schedule       ScheduleStatus
 	LocalFiles     []LocalFile
 	Rules          catalog.Rules
@@ -152,8 +156,8 @@ func readRecord(path string) (record, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &s)
 	}
-	if err == nil && s.Version != 1 {
-		err = errors.New("unknown repository state version")
+	if err == nil && s.Version != localStateVersion {
+		err = fmt.Errorf("unsupported local state version %d (this app reads %d)", s.Version, localStateVersion)
 	}
 	return s, err
 }
@@ -256,7 +260,7 @@ func CreateWithRegistry(root, name string, port int, ttl string, registered []st
 	n.Close()
 	rules := catalog.DefaultRules()
 	rules.OriginalTTL = duration
-	return atomicRecord(path, record{Version: 1, StagesMigrated: true, Name: name, Port: port, Rules: rules})
+	return atomicRecord(path, record{Version: localStateVersion, StagesMigrated: true, Name: name, Port: port, Rules: rules})
 }
 func Open(root string) (*Engine, error) {
 	root, path, err := location(root)
@@ -273,6 +277,9 @@ func Open(root string) (*Engine, error) {
 	}
 	if s.Detached {
 		return nil, ErrDetached
+	}
+	if err := gitstore.Open(root); err != nil {
+		return nil, err
 	}
 	n, err := content.Open(filepath.Dir(path))
 	if err != nil {
@@ -353,7 +360,7 @@ func (e *Engine) Snapshot() (Status, error) {
 		return Status{}, err
 	}
 	s := e.view()
-	v := Status{Schedule: e.ScheduleStatus(), Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: e.TransferJobs(), LastError: s.LastError}
+	v := Status{MetadataFormat: metadataformat.Current, Schedule: e.ScheduleStatus(), Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: e.TransferJobs(), LastError: s.LastError}
 	if s.Fetch {
 		v.Pending = append(v.Pending, "fetch")
 	}

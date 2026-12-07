@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 int muh_start(void);
+int muh_check_registry(git_repository *repo);
 int muh_editable(git_repository *repo);
 int muh_init(const char *root);
 int muh_head_index(git_index **out, git_repository *repo);

@@ -14,6 +14,7 @@ import (
 
 	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/gitstore"
+	"github.com/UberDever/muh-disk/native/internal/metadataformat"
 	sexpr "github.com/UberDever/muh-sexpr"
 )
 
@@ -41,6 +42,7 @@ func key(fields ...string) string {
 
 func encode(kind byte, fields ...string) ([]byte, error) {
 	var out bytes.Buffer
+	out.WriteString(metadataformat.Preamble)
 	enc := sexpr.NewEncoder(&out)
 	enc.BeginGroupWithSigil(kind)
 	for _, s := range fields {
@@ -55,6 +57,9 @@ func encode(kind byte, fields ...string) ([]byte, error) {
 }
 
 func decode(raw []byte, kind byte, count int) ([]string, error) {
+	if err := metadataformat.CheckRecord(raw); err != nil {
+		return nil, err
+	}
 	es, err := sexpr.Parse(raw)
 	if err != nil {
 		return nil, err
@@ -158,7 +163,23 @@ func ACK(root, device string, b Blob) (string, error) {
 		return "", errors.New("invalid device or blob in receipt")
 	}
 	p := path.Join(receipts, key(device, b.Path, b.CID))
-	raw, err := encode('a', device, b.Path, b.CID, strconv.FormatInt(b.Size, 10))
+	fields := []string{device, b.Path, b.CID, strconv.FormatInt(b.Size, 10)}
+	// Repeated deliveries retain the original receipt, including its legacy encoding.
+	previous, err := readRecord(root, p)
+	if err == nil {
+		stored, err := decode(previous, 'a', len(fields))
+		if err != nil {
+			return "", err
+		}
+		if !slices.Equal(stored, fields) {
+			return "", errors.New("existing receipt differs from verified delivery")
+		}
+		return p, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	raw, err := encode('a', fields...)
 	if err == nil {
 		err = putRecord(root, p, raw)
 	}

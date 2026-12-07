@@ -55,11 +55,14 @@ int muh_head_commit(git_commit **commit, git_repository *repo) {
     return ret < 0 ? ret : git_commit_lookup(commit, repo, &id);
 }
 
+static int validate_registry(git_repository *repo, git_tree *tree);
+
 static int new_commit(git_oid *id, git_repository *repo, const char *ref,
         git_tree *tree, const char *message, size_t parent_count,
         const git_commit **parents) {
     git_signature *sig = NULL;
-    int ret = git_signature_now(&sig, "muh-disk", "sync@muh-disk.local");
+    int ret = validate_registry(repo, tree);
+    if (ret == 0) ret = git_signature_now(&sig, "muh-disk", "sync@muh-disk.local");
     if (ret == 0)
         ret = git_commit_create(id, repo, ref, sig, sig, NULL, message, tree,
             parent_count, parents);
@@ -170,7 +173,9 @@ static int write_chunk(void *buf, size_t n, void *writer) {
 int muh_export(git_repository *repo, uintptr_t writer) {
     git_packbuilder *pack = NULL;
     git_revwalk *walk = NULL;
-    int ret = git_packbuilder_new(&pack, repo);
+    int ret = muh_check_registry(repo);
+    if (ret < 0) return ret;
+    ret = git_packbuilder_new(&pack, repo);
     if (ret < 0 || (ret = git_revwalk_new(&walk, repo)) < 0 ||
             (ret = git_revwalk_push_head(walk)) < 0 ||
             (ret = git_packbuilder_insert_walk(pack, walk)) < 0) goto done;
@@ -193,6 +198,7 @@ void muh_free_pack(git_odb_writepack *pack) {
 
 /* The peers exchange regular files and directory trees. Never materialize
    symlinks, gitlinks, special paths, or unknown private state on receipt. */
+extern int muhGoCheckRecord(void *, size_t);
 static int validate_entry(const char *root, const git_tree_entry *entry, void *payload) {
     const char *name = git_tree_entry_name(entry);
     git_filemode_t mode = git_tree_entry_filemode_raw(entry);
@@ -212,11 +218,42 @@ static int validate_entry(const char *root, const git_tree_entry *entry, void *p
         if (mode != GIT_FILEMODE_BLOB) goto invalid;
         if (git_odb_read_header(&size, &type, (git_odb *)payload, git_tree_entry_id(entry)) < 0) return -1;
         if (size > 32*1024 || type != GIT_OBJECT_BLOB) goto invalid;
+        git_odb_object *blob = NULL;
+        int ret = git_odb_read(&blob, (git_odb *)payload, git_tree_entry_id(entry));
+        if (ret == 0) ret = muhGoCheckRecord((void *)git_odb_object_data(blob), size);
+        git_odb_object_free(blob);
+        if (ret < 0) return ret;
     }
     return 0;
 invalid:
     git_error_set(GIT_ERROR_TREE, "unsupported entry in peer tree: %s%s", root, name);
     return -1;
+}
+
+/* Local format checks skip user file trees. Peer checkout also validates the
+   full tree layout, using the same metadata record check. */
+static int registry_entry(const char *root, const git_tree_entry *entry, void *db) {
+    if (!*root && strcasecmp(git_tree_entry_name(entry), ".muh-disk")) return 1;
+    return validate_entry(root, entry, db);
+}
+
+static int validate_registry(git_repository *repo, git_tree *tree) {
+    git_odb *db = NULL;
+    int ret = git_repository_odb(&db, repo);
+    if (ret == 0) ret = git_tree_walk(tree, GIT_TREEWALK_PRE, registry_entry, db);
+    git_odb_free(db);
+    return ret;
+}
+
+int muh_check_registry(git_repository *repo) {
+    git_commit *head = NULL;
+    git_tree *tree = NULL;
+    int ret = muh_head_commit(&head, repo);
+    if (ret == 0 && head && (ret = git_commit_tree(&tree, head)) == 0)
+        ret = validate_registry(repo, tree);
+    git_tree_free(tree);
+    git_commit_free(head);
+    return ret;
 }
 
 static int validate_commit(git_repository *repo, git_commit *commit) {
