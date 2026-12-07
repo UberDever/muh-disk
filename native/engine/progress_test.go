@@ -7,7 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,16 +27,16 @@ func TestTransferJobsWhilePeerIsSending(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	var requests atomic.Int32
+	var waiting sync.Once
 	blocked := make(chan struct{})
 	server := make(chan error, 1)
 	go func() {
 		server <- src.node.Serve(ctx, listener, content.Hooks{
 			Allow: func(id string) bool {
-				// Requests are for the DAG root, its first block and its second
-				// block. The peer holds the last one while we inspect and pause.
-				if requests.Add(1) == 3 {
-					close(blocked)
+				// Hold the peer once the receiver has assembled the first block.
+				jobs := dst.TransferJobs()
+				if len(jobs) == 1 && jobs[0].ReceivedBytes == 256<<10 {
+					waiting.Do(func() { close(blocked) })
 					<-ctx.Done()
 				}
 				return id == dst.node.ID()
