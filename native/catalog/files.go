@@ -61,6 +61,8 @@ func openDir(root, relative string, create bool) (*os.File, error) {
 	return os.NewFile(uintptr(fd), relative), nil
 }
 
+var errNotRegular = errors.New("is not a regular file")
+
 func openRegular(dir *os.File, name string) (*os.File, error) {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -71,7 +73,7 @@ func openRegular(dir *os.File, name string) (*os.File, error) {
 	if err != nil || !st.Mode().IsRegular() {
 		f.Close()
 		if err == nil {
-			err = fmt.Errorf("%q is not a regular file", name)
+			err = fmt.Errorf("%q %w", name, errNotRegular)
 		}
 		return nil, err
 	}
@@ -122,6 +124,13 @@ func putRecord(root, p string, data []byte) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	return writeRecord(root, p, data, true)
+}
+
+// A scheduled or reviewed intent must never replace a concurrent user's copy.
+func createRecord(root, p string, data []byte) error { return writeRecord(root, p, data, false) }
+
+func writeRecord(root, p string, data []byte, replace bool) error {
 	d, err := openDir(root, path.Dir(p), true)
 	if err != nil {
 		return err
@@ -142,7 +151,12 @@ func putRecord(root, p string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = unix.Renameat(int(d.Fd()), f.Name(), int(d.Fd()), path.Base(p)); err != nil {
+	if replace {
+		err = unix.Renameat(int(d.Fd()), f.Name(), int(d.Fd()), path.Base(p))
+	} else {
+		err = publish(d, f.Name(), path.Base(p))
+	}
+	if err != nil {
 		return err
 	}
 	return d.Sync()

@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"golang.org/x/sync/errgroup"
-	"os"
 	"path"
 	"slices"
 
@@ -44,16 +43,9 @@ func Changes(ctx context.Context, root string, rules Rules) ([]string, error) {
 			media = append(media, files.blobs[p])
 			continue
 		case files.small[p]:
-			status = tracked[p]
-			if rules.Reclassify && status == "" {
-				f, external, err := reviewFile(root, p, rules)
-				if err != nil {
-					return nil, err
-				}
-				f.Close()
-				if external {
-					status = "modified"
-				}
+			status, err = trackedChange(root, p, tracked[p], rules)
+			if err != nil {
+				return nil, err
 			}
 		default:
 			status = "added"
@@ -160,28 +152,27 @@ func reviewBlob(ctx context.Context, root string, working, committed Blob, rules
 	return "modified", nil
 }
 
-func reviewFile(root, p string, rules Rules) (*os.File, bool, error) {
+func trackedChange(root, p, status string, rules Rules) (string, error) {
+	if status != "" || !rules.Reclassify {
+		return status, nil
+	}
 	d, err := openDir(root, path.Dir(p), false)
 	if err != nil {
-		return nil, false, err
+		return "", err
 	}
 	defer d.Close()
 	f, err := openRegular(d, path.Base(p))
 	if err != nil {
-		return nil, false, err
+		return "", err
 	}
+	defer f.Close()
 	stat, err := f.Stat()
 	if err != nil {
-		f.Close()
-		return nil, false, err
-	}
-	if !rules.Reclassify {
-		return f, true, nil
+		return "", err
 	}
 	external, err := rules.external(p, f, stat.Size())
-	if err != nil {
-		f.Close()
-		return nil, false, err
+	if external && err == nil {
+		return "modified", nil
 	}
-	return f, external, nil
+	return "", err
 }

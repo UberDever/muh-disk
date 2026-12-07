@@ -159,7 +159,8 @@ func validPath(path string) error {
 
 func realFile(root, path string) (bool, error) {
 	parent := root
-	for _, name := range strings.Split(path, "/") {
+	parts := strings.Split(path, "/")
+	for i, name := range parts {
 		parent = filepath.Join(parent, name)
 		info, err := os.Lstat(parent)
 		if errors.Is(err, os.ErrNotExist) {
@@ -171,7 +172,7 @@ func realFile(root, path string) (bool, error) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return false, fmt.Errorf("symbolic link in worktree path %q", path)
 		}
-		if parent == filepath.Join(root, path) && !info.Mode().IsRegular() {
+		if i == len(parts)-1 && !info.Mode().IsRegular() {
 			return false, fmt.Errorf("expected a regular file at %q", path)
 		}
 	}
@@ -206,26 +207,290 @@ func indexOf(r *C.git_repository) (*C.git_index, error) {
 	return index, result("open index", code)
 }
 
-// StageChanges applies exact additions and removals to one atomic index write.
-// A path in untrack is removed from the index while retaining its worktree file.
-func StageChanges(root string, paths, untrack []string) error {
+// WithIndexLock serializes recovery against standard Git index writers.
+func WithIndexLock(root string, fn func() error) error {
 	return edit(root, func(r *C.git_repository) error {
+		unlock, err := lockAdditionIndex(filepath.Clean(C.GoString(C.git_repository_path(r))))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return fn()
+	})
+}
+
+// withLockedIndex copies the latest index under Git's writer lock. The callback
+// may publish the copy and advance a related ref before releasing the lock.
+func withLockedIndex(r *C.git_repository, fn func(*C.git_index, func() error) error) error {
+	gitdir := filepath.Clean(C.GoString(C.git_repository_path(r)))
+	unlock, err := lockAdditionIndex(gitdir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	dir, err := os.MkdirTemp(gitdir, ".muh-index-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	real, tmp := filepath.Join(gitdir, "index"), filepath.Join(dir, "index")
+	if err := copyIndex(real, tmp); err != nil {
+		return err
+	}
+	name := C.CString(tmp)
+	defer C.free(unsafe.Pointer(name))
+	var index *C.git_index
+	if err := result("open latest index", C.git_index_open(&index, name)); err != nil {
+		return err
+	}
+	defer C.git_index_free(index)
+	if C.git_index_has_conflicts(index) != 0 {
+		return fmt.Errorf("%w: resolve the current Git index conflicts", ErrNeedsReview)
+	}
+	return fn(index, func() error {
+		if err := result("write index", C.git_index_write(index)); err != nil {
+			return err
+		}
+		f, err := os.Open(tmp)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(f.Sync(), f.Close()); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, real); err != nil {
+			return err
+		}
+		d, err := os.Open(gitdir)
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		return d.Sync()
+	})
+}
+
+type indexVersion struct {
+	id   C.git_oid
+	mode C.uint32_t
+}
+
+func indexedVersion(index *C.git_index, name *C.char) indexVersion {
+	if entry := C.git_index_get_bypath(index, name, 0); entry != nil {
+		return indexVersion{entry.id, entry.mode}
+	}
+	return indexVersion{}
+}
+
+// ReviewIndex pins the exact entries present when a worktree review starts.
+type ReviewIndex struct {
+	entries  map[string]indexVersion
+	checksum C.git_oid
+	paths    []string
+	fold     bool
+}
+
+func (s *ReviewIndex) Paths() []string   { return s.paths }
+func (s *ReviewIndex) PathSet() *PathSet { paths := NewPathSet(); paths.fold = s.fold; return paths }
+
+func indexSnapshot(idx *C.git_index) *ReviewIndex {
+	n := C.git_index_entrycount(idx)
+	s := &ReviewIndex{entries: make(map[string]indexVersion, n), paths: make([]string, 0, n), checksum: *C.git_index_checksum(idx), fold: C.git_index_caps(idx)&C.GIT_INDEX_CAPABILITY_IGNORE_CASE != 0}
+	for i := C.size_t(0); i < n; i++ {
+		e := C.git_index_get_byindex(idx, i)
+		p := C.GoString(e.path)
+		s.paths = append(s.paths, p)
+		s.entries[p] = indexVersion{e.id, e.mode}
+	}
+	return s
+}
+
+func ReadReviewIndex(root string) (*ReviewIndex, error) {
+	var snapshot *ReviewIndex
+	err := open(root, false, func(r *C.git_repository) error {
 		idx, err := indexOf(r)
 		if err != nil {
 			return err
 		}
 		defer C.git_index_free(idx)
-		for _, path := range paths {
-			if err := addPath(idx, root, path, false); err != nil {
+		snapshot = indexSnapshot(idx)
+		return nil
+	})
+	return snapshot, err
+}
+
+// CheckChanges runs under the publication lock. An independent stage can
+// change either a Git path or the logical name encoded by a registry record.
+func (s *ReviewIndex) CheckChanges(root string, inspect func(string, []byte) error) error {
+	return open(root, false, func(r *C.git_repository) error {
+		idx, err := indexOf(r)
+		if err != nil {
+			return err
+		}
+		defer C.git_index_free(idx)
+		checksum := *C.git_index_checksum(idx)
+		if checksum != (C.git_oid{}) && checksum == s.checksum {
+			return nil
+		}
+		now := indexSnapshot(idx)
+		visit := func(first, second map[string]indexVersion) error {
+			for p, v := range first {
+				if second[p] == v {
+					continue
+				}
+				var raw []byte
+				if strings.HasPrefix(p, ".muh-disk/") {
+					if !strings.HasPrefix(p, ".muh-disk/blobs/") && !strings.HasPrefix(p, ".muh-disk/deleted/") {
+						continue
+					}
+					raw, err = readRegistryBlob(r, &v.id, p)
+					if err != nil {
+						return err
+					}
+				}
+				if err := inspect(p, raw); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if err := visit(now.entries, s.entries); err != nil {
+			return err
+		}
+		return visit(s.entries, now.entries)
+	})
+}
+
+// IndexRecords reads only the named small registry entries, including absences.
+func IndexRecords(root string, paths []string) (map[string][]byte, error) {
+	out := make(map[string][]byte, len(paths))
+	err := open(root, false, func(r *C.git_repository) error {
+		idx, err := indexOf(r)
+		if err != nil {
+			return err
+		}
+		defer C.git_index_free(idx)
+		for _, p := range paths {
+			if err := validPath(p); err != nil {
+				return err
+			}
+			if !strings.HasPrefix(p, ".muh-disk/") {
+				return fmt.Errorf("invalid registry path %q", p)
+			}
+			name := C.CString(p)
+			entry := C.git_index_get_bypath(idx, name, 0)
+			C.free(unsafe.Pointer(name))
+			if entry != nil {
+				if entry.mode != C.GIT_FILEMODE_BLOB {
+					return fmt.Errorf("invalid registry mode for %q", p)
+				}
+				out[p], err = readRegistryBlob(r, &entry.id, p)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// StageChanges applies exact additions and removals to one atomic index write.
+// A path in untrack is removed from the index while retaining its worktree file.
+func StageChanges(root string, paths, untrack []string) error {
+	return StageRecords(root, paths, untrack, nil, nil)
+}
+
+// StageRecords stages generated registry bytes directly. A nil record removes
+// its entry. Before publication the caller can persist its worktree recovery
+// intent under the same writer lock. File hashing happens outside the lock.
+func StageRecords(root string, paths, untrack []string, records map[string][]byte, transaction func(publish func() error) error) error {
+	return edit(root, func(r *C.git_repository) error {
+		probe, err := indexOf(r)
+		if err != nil {
+			return err
+		}
+		defer C.git_index_free(probe)
+		before := make(map[string]indexVersion, len(paths)+len(untrack))
+		for _, group := range [][]string{paths, untrack} {
+			for _, p := range group {
+				if err := validPath(p); err != nil {
+					return err
+				}
+				name := C.CString(p)
+				before[p] = indexedVersion(probe, name)
+				C.free(unsafe.Pointer(name))
+			}
+		}
+		prepare := func(p string, remove bool) error {
+			raw, generated := records[p]
+			if !generated {
+				return addPath(probe, root, p, remove)
+			}
+			if !strings.HasPrefix(p, ".muh-disk/") {
+				return errors.New("invalid registry path")
+			}
+			if raw == nil {
+				return addPath(probe, root, p, true)
+			}
+			name := C.CString(p)
+			defer C.free(unsafe.Pointer(name))
+			return stageRecord(probe, name, p, raw)
+		}
+		for _, p := range paths {
+			if err := prepare(p, false); err != nil {
 				return err
 			}
 		}
-		for _, path := range untrack {
-			if err := addPath(idx, root, path, true); err != nil {
+		for _, p := range untrack {
+			if err := prepare(p, true); err != nil {
 				return err
 			}
 		}
-		return result("write index", C.git_index_write(idx))
+		return withLockedIndex(r, func(latest *C.git_index, publish func() error) error {
+			// Keep disjoint stages and refuse a new path that would silently
+			// evict somebody else's staged parent or child.
+			additions := NewPathSet()
+			additions.fold = C.git_index_caps(probe)&C.GIT_INDEX_CAPABILITY_IGNORE_CASE != 0
+			var add []*C.git_index_entry
+			for p, old := range before {
+				name := C.CString(p)
+				entry := C.git_index_get_bypath(probe, name, 0)
+				current := indexedVersion(latest, name)
+				if current != old && current != indexedVersion(probe, name) {
+					C.free(unsafe.Pointer(name))
+					return fmt.Errorf("Git index changed at %q during staging; review and retry", p)
+				}
+				var rc C.int
+				if entry == nil {
+					rc = C.git_index_remove_bypath(latest, name)
+				} else {
+					add = append(add, entry)
+					additions.Add(p)
+				}
+				C.free(unsafe.Pointer(name))
+				if rc != C.GIT_ENOTFOUND {
+					if err := result("untrack "+p, rc); err != nil {
+						return err
+					}
+				}
+			}
+			for i, n := C.size_t(0), C.git_index_entrycount(latest); i < n; i++ {
+				p := C.GoString(C.git_index_get_byindex(latest, i).path)
+				if _, selected := before[p]; !selected && additions.Overlaps(p) {
+					return fmt.Errorf("reviewed paths overlap staged entry %q", p)
+				}
+			}
+			for _, entry := range add {
+				if err := result("apply reviewed entry", C.git_index_add(latest, entry)); err != nil {
+					return err
+				}
+			}
+			if transaction != nil {
+				return transaction(publish)
+			}
+			return publish()
+		})
 	})
 }
 func Stage(root string, paths []string) error   { return StageChanges(root, paths, nil) }
@@ -282,43 +547,46 @@ func Commit(root, message string) error {
 // CommitOnly snapshots selected files into HEAD, retaining all other staged
 // changes. Used for asynchronous delivery receipts while a commit is queued.
 func CommitOnly(root, message string, paths []string) error {
-	return edit(root, func(r *C.git_repository) error {
-		idx, err := indexOf(r)
-		if err != nil {
+	return StageRecords(root, paths, nil, nil, func(publish func() error) error {
+		if err := publish(); err != nil {
 			return err
 		}
-		defer C.git_index_free(idx)
-		var subset *C.git_index
-		if err := result("open receipt index", C.muh_head_index(&subset, r)); err != nil {
-			return err
-		}
-		defer C.git_index_free(subset)
-		for _, path := range paths {
-			if err := addPath(idx, root, path, false); err != nil {
+		return edit(root, func(r *C.git_repository) error {
+			expected, err := Head(root)
+			if err != nil {
 				return err
 			}
-			name := C.CString(path)
-			entry := C.git_index_get_bypath(idx, name, 0)
-			var code C.int
-			if entry != nil {
-				code = C.git_index_add(subset, entry)
-			} else {
-				code = C.git_index_remove_bypath(subset, name)
+			idx, err := indexOf(r)
+			if err != nil {
+				return err
 			}
-			C.free(unsafe.Pointer(name))
-			if code != C.GIT_ENOTFOUND {
-				if err := result("stage receipt", code); err != nil {
-					return err
+			defer C.git_index_free(idx)
+			var subset *C.git_index
+			if err := result("open receipt index", C.muh_head_index(&subset, r)); err != nil {
+				return err
+			}
+			defer C.git_index_free(subset)
+			for _, p := range paths {
+				name := C.CString(p)
+				entry := C.git_index_get_bypath(idx, name, 0)
+				var code C.int
+				if entry != nil {
+					code = C.git_index_add(subset, entry)
+				} else {
+					code = C.git_index_remove_bypath(subset, name)
+				}
+				C.free(unsafe.Pointer(name))
+				if code != C.GIT_ENOTFOUND {
+					if err := result("stage receipt", code); err != nil {
+						return err
+					}
 				}
 			}
-		}
-		// If interrupted here, a retry can safely publish the same receipt.
-		if err := result("write receipt to worktree index", C.git_index_write(idx)); err != nil {
-			return err
-		}
-		msg := C.CString(message)
-		defer C.free(unsafe.Pointer(msg))
-		return result("commit receipt", C.muh_commit_index(r, subset, msg))
+			msg, old := C.CString(message), C.CString(expected)
+			defer C.free(unsafe.Pointer(msg))
+			defer C.free(unsafe.Pointer(old))
+			return result("commit receipt", C.muh_commit_index_expected(r, subset, msg, old))
+		})
 	})
 }
 
@@ -449,6 +717,19 @@ func Resolve(root, peer, choice string) error {
 	})
 }
 
+func readRegistryBlob(repo *C.git_repository, id *C.git_oid, path string) ([]byte, error) {
+	var blob *C.git_blob
+	if err := result("read registry record", C.git_blob_lookup(&blob, repo, id)); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	defer C.git_blob_free(blob)
+	size := C.git_blob_rawsize(blob)
+	if size > 32<<10 {
+		return nil, fmt.Errorf("registry record %q exceeds 32 KiB", path)
+	}
+	return C.GoBytes(C.git_blob_rawcontent(blob), C.int(size)), nil
+}
+
 // FilesAtHead reads the committed, direct children of a registry directory.
 // Metadata is always obtained from the immutable Git object database.
 func FilesAtHead(root, dir string) (map[string][]byte, error) {
@@ -498,17 +779,11 @@ func FilesAtHead(root, dir string) (map[string][]byte, error) {
 			if !filepath.IsLocal(path) || strings.ContainsAny(path, "/\\") || path == "." || C.git_tree_entry_filemode_raw(entry) != C.GIT_FILEMODE_BLOB {
 				return fmt.Errorf("invalid registry entry %q", path)
 			}
-			var b *C.git_blob
-			if err := result("read registry record", C.git_blob_lookup(&b, r, C.git_tree_entry_id(entry))); err != nil {
+			raw, err := readRegistryBlob(r, C.git_tree_entry_id(entry), path)
+			if err != nil {
 				return err
 			}
-			size := C.git_blob_rawsize(b)
-			if size > 32*1024 {
-				C.git_blob_free(b)
-				return fmt.Errorf("registry record %q exceeds 32 KiB", path)
-			}
-			files[path] = C.GoBytes(C.git_blob_rawcontent(b), C.int(size))
-			C.git_blob_free(b)
+			files[path] = raw
 		}
 		return nil
 	})

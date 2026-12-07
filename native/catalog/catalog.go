@@ -83,6 +83,25 @@ func fieldsBlob(f []string) (Blob, error) {
 	return b, nil
 }
 
+func pointerRecord(name string, raw []byte) (Blob, error) {
+	fields, err := decode(raw, 'b', 3)
+	if err != nil {
+		return Blob{}, err
+	}
+	return checkedPointer(name, fields)
+}
+
+func checkedPointer(name string, fields []string) (Blob, error) {
+	b, err := fieldsBlob(fields)
+	if err != nil {
+		return Blob{}, err
+	}
+	if name != key(b.Path) {
+		return Blob{}, errors.New("pointer filename mismatch")
+	}
+	return b, nil
+}
+
 func eachRecord(root, dir string, visit func(string, []byte) error) error {
 	d, err := openDir(root, dir, false)
 	if errors.Is(err, os.ErrNotExist) {
@@ -134,22 +153,33 @@ func List(root string) ([]Blob, error) { return listFrom(root, committedRecords)
 func listFrom(root string, read func(string, string, func(string, []byte) error) error) ([]Blob, error) {
 	var out []Blob
 	err := read(root, pointers, func(name string, raw []byte) error {
-		f, err := decode(raw, 'b', 3)
+		b, err := pointerRecord(name, raw)
 		if err != nil {
 			return err
-		}
-		b, err := fieldsBlob(f)
-		if err != nil {
-			return err
-		}
-		if name != key(b.Path) {
-			return errors.New("pointer filename mismatch")
 		}
 		out = append(out, b)
 		return nil
 	})
 	slices.SortFunc(out, func(a, b Blob) int { return strings.Compare(a.Path, b.Path) })
 	return out, err
+}
+
+// AcceptedBlobs returns the exact versions in the live Git index. A pointer
+// staged for removal or replacement preserves its old materialized original.
+func AcceptedBlobs(root string) (map[Blob]bool, error) {
+	records, err := gitstore.FilesAtIndex(root, pointers)
+	if err != nil {
+		return nil, err
+	}
+	accepted := make(map[Blob]bool, len(records))
+	for name, raw := range records {
+		b, err := pointerRecord(name, raw)
+		if err != nil {
+			return nil, err
+		}
+		accepted[b] = true
+	}
+	return accepted, nil
 }
 
 func ACK(root, device string, b Blob) (string, error) {

@@ -208,7 +208,7 @@ func statRegularAt(d *os.File, name string) (fileID, error) {
 		return fileID{}, err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return fileID{}, fmt.Errorf("%q is not a regular file", name)
+		return fileID{}, fmt.Errorf("%q %w", name, errNotRegular)
 	}
 	return fileID{uint64(st.Dev), uint64(st.Ino), st.Mtim.Nano(), st.Ctim.Nano(), st.Size}, nil
 }
