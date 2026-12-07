@@ -65,16 +65,16 @@ Open **☰ → Manage transfers** to see and control jobs across all folders. **
 Set a time separately on each repo and device that should run the full cycle. On Linux, run these commands inside the repo.
 
 ```sh
-muh-disk schedule set 21:30
-muh-disk schedule show
-muh-disk schedule off   # when you want to disable it
+muh-disk repo update --schedule 21:30
+muh-disk repo update schedule show
+muh-disk repo update --schedule off   # when you want to disable it
 ```
 
-On Android, open **☰ → Schedule**, choose the repo, enter **Local time (24 hour)** and tap **Save schedule**. Use **Turn off schedule** to disable it. Both platforms use the device’s local 24-hour clock. The next occurrence is shown in `schedule show`. A missed run catches up when the daemon can reach a paired peer on the LAN.
+On Android, open **☰ → Schedule**, choose the repo, enter **Local time (24 hour)** and tap **Save schedule**. Use **Turn off schedule** to disable it. Both platforms use the device’s local 24-hour clock. The next occurrence is shown in `repo update schedule show`. A missed run catches up when the daemon can reach a paired peer on the LAN.
 
 Each run fetches from reachable paired peers, commits newly added local files, publishes metadata, and downloads missing blobs. Local edits, removals, restored names awaiting approval, staged changes and disputed files stay available for manual review. Unrelated new files continue syncing. When two 0.1.5 devices use the same scheduled time, each also receives a late publication from the other’s run. A matching local TTL removal stays removed. Paused and cancelled downloads stay under your control. Full-retention receivers record delivery receipts for the next metadata exchange.
 
-Use **Review and commit** or `muh-disk repo review` for changes the schedule left for you. Use **Sync metadata** or `muh-disk repo sync` any time for a manual exchange.
+Use **Review and commit** or `muh-disk repo status` for changes the schedule left for you. Use **Sync metadata** or `muh-disk repo sync` any time for a manual exchange.
 
 ## Pair and transfer
 
@@ -110,18 +110,18 @@ Use `repo job list` to see transfers. You can `repo job pause RELPATH`, `repo jo
 
 ## File routing
 
-New repos route `image/*`, `video/*`, `audio/*`, and `application/octet-stream` to blob storage. A file at or above the size threshold also goes to blob storage. The initial threshold is **8 MiB**. Set it with `muh-disk repo rules --min-bytes N`, or use `0` to select by MIME alone.
+New repos route `image/*`, `video/*`, `audio/*`, and `application/octet-stream` to blob storage. A file at or above the size threshold also goes to blob storage. The initial threshold is **8 MiB**. Set it with `muh-disk repo update --min-bytes N`, or use `0` to select by MIME alone.
 
-Existing repos keep their saved settings when you upgrade. If `mime list` shows `*/*`, switch to the media defaults on the **source device** holding the files. On Android choose **Settings → Manage blob MIME types → Replace rules with media defaults**, then **Review and commit**. On Linux run these commands.
+Existing repos keep their saved settings when you upgrade. If `repo update mime list` shows `*/*`, switch to the media defaults on the **source device** holding the files. On Android choose **Settings → Manage blob MIME types → Replace rules with media defaults**, then **Review and commit**. On Linux run these commands.
 
 ```sh
-muh-disk mime defaults
+muh-disk repo update mime set-defaults
 muh-disk repo commit
 ```
 
 This changes only MIME routing. The next commit reclassifies files present on that device, keeping the existing size threshold and retention policy. Run `repo sync` on your other devices to integrate that commit. To change how those devices classify their own future commits, set their local MIME rules too.
 
-To customize the list, use `mime list`, `mime create 'application/pdf'`, `mime update 'audio/*' 'audio/ogg'`, and `mime delete 'application/pdf'`. Quote patterns so your shell passes them to muh-disk literally. On Android, open **Settings → Manage blob MIME types**.
+To customize the list, use `repo update mime list`, `repo update mime create 'application/pdf'`, `repo update mime update 'audio/*' 'audio/ogg'`, and `repo update mime delete 'application/pdf'`. Quote patterns so your shell passes them to muh-disk literally. On Android, open **Settings → Manage blob MIME types**.
 
 ## Original files and delivery receipts
 
@@ -129,9 +129,9 @@ Set the original-file retention for each repo. A fresh repo uses **full** (also 
 
 | CLI setting | Worktree originals | After a verified download |
 | --- | --- | --- |
-| `muh-disk repo rules --original-ttl full` | Keep indefinitely | Issue a delivery receipt |
-| `muh-disk repo rules --original-ttl 7d` | Eligible for removal seven days after durable staging | Complete the download without a receipt |
-| `muh-disk repo rules --original-ttl none` | Eligible for removal immediately after durable staging | Complete the download without a receipt |
+| `muh-disk repo update --original-ttl full` | Keep indefinitely | Issue a delivery receipt |
+| `muh-disk repo update --original-ttl 7d` | Eligible for removal seven days after durable staging | Complete the download without a receipt |
+| `muh-disk repo update --original-ttl none` | Eligible for removal immediately after durable staging | Complete the download without a receipt |
 
 Expiry applies to unchanged local source files and temporary downloads, including while every peer is offline. The metadata pointer stays in Git. Run `repo status` for the removal reason. A source retains its staged bytes until it integrates another device’s matching receipt for that path, CID and size. That receipt can reach the source through any trusted peer carrying the Git history.
 
@@ -146,13 +146,22 @@ The Linux daemon checks for due work on its five-second tick. The Android servic
 ```sh
 muh-disk repo list
 muh-disk -C "$HOME/disk" repo status
-muh-disk -C "$HOME/disk" repo rules
+muh-disk -C "$HOME/disk" repo update
 muh-disk -C "$HOME/disk" repo commit --delete 'photos/removed.jpg'
 muh-disk -C "$HOME/disk" repo update laptop
 muh-disk -C "$HOME/disk" repo peer list
 muh-disk -C "$HOME/disk" daemon status
 muh-disk -C "$HOME/disk" daemon stop
 ```
+
+Run `muh-disk repo update` to see this repo’s settings on this device. To change several together, use e.g. `muh-disk repo update --device laptop --mime 'image/*,video/*' --original-ttl 7d --schedule 21:30`. Settings stay local. Commit on the device holding the files to apply MIME changes to existing content.
+
+`repo status` shows pending sync and the file changes a commit would consider. `repo status --summary` skips the file scan. `repo review` still gives a file-only preview. Neither preview is required to commit.
+
+- If you intentionally removed a file and status shows `missing`, use `muh-disk repo commit --delete 'photos/trip.jpg'`.
+- To re-add it, put the file back at that path. When status shows `restored`, use `muh-disk repo commit --restore 'photos/trip.jpg'`.
+
+These flags approve individual paths in a normal commit, which also includes other eligible local changes. Missing files stay undecided until you approve deletion.
 
 If the folder was already removed, use the exact path printed by `muh-disk repo list`, for example `muh-disk repo delete --force /home/uber/test2`. This stops its daemon and removes its local registration.
 
@@ -189,6 +198,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.9** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.10** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

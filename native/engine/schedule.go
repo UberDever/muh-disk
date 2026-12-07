@@ -101,36 +101,62 @@ func (e *Engine) scheduleCommand(action string, args []string) (string, error) {
 	switch {
 	case action == "set" && len(args) == 1:
 		at = args[0]
-		parsed, err := time.Parse("15:04", at)
-		if err != nil || parsed.Format("15:04") != at {
-			return "", errors.New("use a 24-hour local time such as 21:30")
+		if err := validateScheduleTime(at); err != nil {
+			return "", err
 		}
 	case action == "off" && len(args) == 0:
 	default:
 		return "", errors.New("use schedule show, schedule set HH:MM, or schedule off")
 	}
+	next, err := e.saveSettings(&at, nil)
+	return next.String(), err
+}
+
+func validateScheduleTime(at string) error {
+	parsed, err := time.Parse("15:04", at)
+	if err != nil || parsed.Format("15:04") != at {
+		return errors.New("use a 24-hour local time such as 21:30")
+	}
+	return nil
+}
+
+// Store related settings in one record. Cancel a superseded run only after
+// the new schedule is durable. Reapplying the same time preserves its history.
+func (e *Engine) saveSettings(at *string, apply func(*record)) (ScheduleStatus, error) {
 	e.scheduleMu.Lock()
 	defer e.scheduleMu.Unlock()
-	current := e.view().Schedule
-	if current.At == at {
-		return current.String(), nil
-	}
-	next := ScheduleStatus{LastRun: current.LastRun}
-	if at != "" {
-		now := time.Now()
-		if e.scheduleClock != nil {
-			now = e.scheduleClock()
+	next := e.view().Schedule
+	changed := at != nil && next.At != *at
+	if changed {
+		next = ScheduleStatus{LastRun: next.LastRun}
+		if *at != "" {
+			now := time.Now()
+			if e.scheduleClock != nil {
+				now = e.scheduleClock()
+			}
+			next.At, next.NextDay, next.State = *at, scheduleDay(now, *at, true), "Scheduled"
 		}
-		next.At, next.NextDay, next.State = at, scheduleDay(now, at, true), "Scheduled"
 	}
-	if err := e.update(func(s *record) { s.Schedule = next }); err != nil {
-		return "", err
+	if changed || apply != nil {
+		err := e.update(func(s *record) {
+			if changed {
+				s.Schedule = next
+			}
+			if apply != nil {
+				apply(s)
+			}
+		})
+		if err != nil {
+			return ScheduleStatus{}, err
+		}
 	}
-	if e.scheduleCancel != nil {
-		e.scheduleCancel()
+	if changed {
+		if e.scheduleCancel != nil {
+			e.scheduleCancel()
+		}
+		e.retrySchedule = time.Time{}
 	}
-	e.retrySchedule = time.Time{}
-	return next.String(), nil
+	return next, nil
 }
 
 func (s ScheduleStatus) due(now time.Time) bool {

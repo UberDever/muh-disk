@@ -40,8 +40,18 @@ func repoResource(name string) bool {
 
 // Accept older scripts while presenting a single command tree in help.
 func canonicalArgs(args []string) []string {
-	if len(args) > 0 && repoResource(args[0]) {
+	if len(args) == 0 {
+		return args
+	}
+	if args[0] == "mime" || args[0] == "schedule" {
+		args = append([]string{"repo", "update"}, args...)
+	}
+	if repoResource(args[0]) {
 		return append([]string{"repo"}, args...)
+	}
+	if len(args) >= 4 && slices.Equal(args[:3], []string{"repo", "update", "mime"}) && args[3] == "defaults" {
+		args = slices.Clone(args)
+		args[3] = "set-defaults"
 	}
 	return args
 }
@@ -74,6 +84,10 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	nested := len(args) >= 2 && args[0] == "repo" && repoResource(args[1])
 	if nested {
 		parts = 3
+	}
+	settingsGroup := len(args) >= 3 && args[0] == "repo" && args[1] == "update" && (args[2] == "mime" || args[2] == "schedule")
+	if settingsGroup {
+		parts = 4
 	}
 	helpArgs := args
 	if nested && len(args) >= parts && args[1] == "blob" && args[2] == "pull" {
@@ -167,6 +181,12 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	// The engine and the daemon wire protocol use resource + verb.
 	if nested {
 		args = args[1:]
+	}
+	if settingsGroup {
+		args = slices.Clone(args[2:])
+		if name == "repo update mime set-defaults" {
+			args[1] = "defaults"
+		}
 	}
 	if name == "repo peer pair" && !strings.Contains(params[0], "#") {
 		invite, err := confirmPeer(ctx, params[0], diag)
@@ -402,10 +422,14 @@ func checkArgs(cmd usage, params []string) error {
 	case "repo blob pull":
 		// Selection is resolved against the committed catalog by the engine.
 		return nil
+	case "repo status":
+		if len(params) > 0 && !slices.Equal(params, []string{"--summary"}) {
+			return errors.New("expected no arguments or --summary")
+		}
 	case "repo commit":
 		return pairs(params, "--delete", "--restore")
 	case "repo update":
-		if len(params) == 1 && params[0] != "--port" {
+		if len(params) == 1 && !strings.HasPrefix(params[0], "-") {
 			return nil
 		}
 		if len(params) == 2 && params[0] == "--port" {
@@ -418,10 +442,10 @@ func checkArgs(cmd usage, params []string) error {
 			}
 			return errors.New("port must be between 1 and 65535")
 		}
-		return errors.New("expected a device label or --port PORT")
+		return pairs(params, "--device", "--original-ttl", "--mime", "--min-bytes", "--schedule")
 	case "repo rules":
 		return pairs(params, "--mime", "--min-bytes", "--original-ttl")
-	case "mime update":
+	case "repo update mime update":
 		if len(params) != 2 {
 			return errors.New("expected the current rule and its replacement")
 		}

@@ -1,4 +1,4 @@
 // Package version identifies the installed application release.
 package version
 
-const Name = "0.1.9"
+const Name = "0.1.10"

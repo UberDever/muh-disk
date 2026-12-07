@@ -12,12 +12,12 @@ import (
 func (e *Engine) mime(action string, args []string) (string, error) {
 	if action == "defaults" {
 		if len(args) != 0 {
-			return "", fmt.Errorf("mime defaults accepts no arguments")
+			return "", fmt.Errorf("mime set-defaults accepts no arguments")
 		}
 		if err := e.update(func(s *record) { s.Rules.MIME = catalog.DefaultRules().MIME }); err != nil {
 			return "", err
 		}
-		return "Restored default blob MIME rules. Use repo review and repo commit to apply them on this device.", nil
+		return "Restored default blob MIME rules. Run repo commit to apply them to files on this device.", nil
 	}
 	rules, err := catalog.MIMERules(e.view().Rules.MIME)
 	if err != nil {

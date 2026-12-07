@@ -44,7 +44,10 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 	if action == "blob pull" {
 		return e.pull(ctx, params)
 	}
-	if action == "repo status" || action == "peer list" || action == "job list" || action == "blob list" {
+	if action == "repo status" && slices.Equal(params, []string{"--summary"}) {
+		return e.describe(action)
+	}
+	if action == "peer list" || action == "job list" || action == "blob list" {
 		if len(params) != 0 {
 			return "", errors.New("unexpected arguments")
 		}
@@ -68,15 +71,12 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		}
 		return "Detached " + e.root, err
 	case "repo update":
-		if len(params) != 1 || strings.TrimSpace(params[0]) == "" {
-			break
-		}
-		return "Updated device label", e.update(func(s *record) { s.Name = params[0] })
+		return e.repoSettings(params)
 	case "repo rules":
 		return e.rules(params)
 	case "mime list", "mime create", "mime update", "mime delete", "mime defaults":
 		return e.mime(args[1], params)
-	case "repo review":
+	case "repo review", "repo status":
 		if len(params) != 0 {
 			break
 		}
@@ -85,7 +85,22 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 			return "", err
 		}
 		if len(lines) == 0 {
-			return "No local file changes", nil
+			lines = []string{"No local file changes"}
+		}
+		if action == "repo status" {
+			summary, err := e.describe(action)
+			if err != nil {
+				return "", err
+			}
+			lines = append([]string{summary, "Local changes:"}, lines...)
+			for _, hint := range []struct{ prefix, cmd string }{
+				{"missing\t", "To record an intentional deletion: muh-disk repo commit --delete RELPATH"},
+				{"restored\t", "To accept a re-added file: muh-disk repo commit --restore RELPATH"},
+			} {
+				if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, hint.prefix) }) {
+					lines = append(lines, hint.cmd)
+				}
+			}
 		}
 		return strings.Join(lines, "\n"), nil
 	case "repo commit":
@@ -299,27 +314,8 @@ func (e *Engine) rules(args []string) (string, error) {
 		if i+1 == len(args) {
 			return "", errors.New("missing rule value")
 		}
-		switch args[i] {
-		case "--mime":
-			rules, err := catalog.MIMERules(args[i+1])
-			if err != nil {
-				return "", err
-			}
-			r.MIME = strings.Join(rules, ",")
-		case "--original-ttl":
-			ttl, err := parseTTL(args[i+1])
-			if err != nil {
-				return "", err
-			}
-			r.OriginalTTL = ttl
-		case "--min-bytes":
-			v, err := strconv.ParseInt(args[i+1], 10, 64)
-			if err != nil || v < 0 {
-				return "", errors.New("minimum size must be a nonnegative byte count")
-			}
-			r.MinBytes = v
-		default:
-			return "", errors.New("expected --mime, --min-bytes or --original-ttl")
+		if err := setRule(&r, args[i], args[i+1]); err != nil {
+			return "", err
 		}
 	}
 	if len(args) > 0 {
@@ -327,7 +323,75 @@ func (e *Engine) rules(args []string) (string, error) {
 			return "", err
 		}
 	}
-	return fmt.Sprintf("MIME rules: %s\nMinimum bytes: %d\nOriginal TTL: %s", r.MIME, r.MinBytes, formatTTL(r.OriginalTTL)), nil
+	return formatRules(r), nil
+}
+func setRule(r *catalog.Rules, option, value string) error {
+	switch option {
+	case "--mime":
+		rules, err := catalog.MIMERules(value)
+		if err != nil {
+			return err
+		}
+		r.MIME = strings.Join(rules, ",")
+	case "--original-ttl":
+		ttl, err := parseTTL(value)
+		if err != nil {
+			return err
+		}
+		r.OriginalTTL = ttl
+	case "--min-bytes":
+		v, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || v < 0 {
+			return errors.New("minimum size must be a nonnegative byte count")
+		}
+		r.MinBytes = v
+	default:
+		return errors.New("expected --mime, --min-bytes or --original-ttl")
+	}
+	return nil
+}
+func formatRules(r catalog.Rules) string {
+	return fmt.Sprintf("MIME rules: %s\nMinimum bytes: %d\nOriginal TTL: %s", r.MIME, r.MinBytes, formatTTL(r.OriginalTTL))
+}
+
+func (e *Engine) repoSettings(args []string) (string, error) {
+	if len(args) == 1 && !strings.HasPrefix(args[0], "-") {
+		args = []string{"--device", args[0]}
+	}
+	current := e.view()
+	name, rules := current.Name, current.Rules
+	var at *string
+	for i := 0; i < len(args); i += 2 {
+		if i+1 == len(args) {
+			return "", fmt.Errorf("%s requires a value", args[i])
+		}
+		value := args[i+1]
+		switch args[i] {
+		case "--device":
+			if strings.TrimSpace(value) == "" {
+				return "", errors.New("device label is empty")
+			}
+			name = value
+		case "--schedule":
+			if value == "off" {
+				value = ""
+			} else if err := validateScheduleTime(value); err != nil {
+				return "", err
+			}
+			at = &value
+		default:
+			if err := setRule(&rules, args[i], value); err != nil {
+				return "", err
+			}
+		}
+	}
+	if len(args) > 0 {
+		_, err := e.saveSettings(at, func(s *record) { s.Name = name; s.Rules = rules })
+		if err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("Device: %s\nListen port: %d\n%s\n%s", name, current.Port, formatRules(rules), e.ScheduleStatus().String()), nil
 }
 func (e *Engine) describe(action string) (string, error) {
 	s := e.view()
@@ -378,7 +442,7 @@ func (e *Engine) describe(action string) (string, error) {
 			pending = "none"
 		}
 		out = append(out, fmt.Sprintf("%s\n%s\nPeers: %d   Blobs: %d   Transfers: %d\nPending: %s", v.Name, v.Root, len(v.Peers), len(v.Blobs), len(v.Jobs), pending))
-		out = append(out, "Metadata format: "+v.MetadataFormat)
+		out = append(out, "Metadata format: "+v.MetadataFormat, "Original TTL: "+formatTTL(v.Rules.OriginalTTL))
 		if v.Schedule.At != "" {
 			out = append(out, v.Schedule.String())
 		}

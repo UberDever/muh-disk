@@ -305,3 +305,72 @@ func TestForgetMissingRegisteredRepo(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRepoSettingsAndStatusDecisions(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
+	a, b := filepath.Join(t.TempDir(), "one"), filepath.Join(t.TempDir(), "two")
+	call := func(root string, args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(t.Context(), append([]string{"-C", root}, args...), &out, io.Discard)
+		return out.String(), err
+	}
+	must := func(root string, args ...string) string {
+		t.Helper()
+		out, err := call(root, args...)
+		if err != nil {
+			t.Fatalf("%v: %s (%v)", args, out, err)
+		}
+		return out
+	}
+	for _, root := range []string{a, b} {
+		must(root, "repo", "create")
+	}
+	before := must(b, "repo", "update")
+	saved := must(a, "repo", "update", "--original-ttl", "7d", "--mime", "image/jpeg", "--device", "tablet", "--min-bytes", "12345", "--schedule", "21:30")
+	for _, v := range []string{"7d", "image/jpeg", "tablet", "12345", "21:30"} {
+		if !strings.Contains(saved, v) {
+			t.Fatal(saved)
+		}
+	}
+	if _, err := call(a, "repo", "update", "--device", "invalid", "--schedule", "25:30"); err == nil {
+		t.Fatal("invalid schedule accepted")
+	}
+	if must(a, "repo", "update") != saved || must(b, "repo", "update") != before {
+		t.Fatal("settings changed outside the successful repo update")
+	}
+	must(a, "repo", "update", "mime", "set-defaults")
+	if !strings.Contains(must(a, "mime", "list"), "video/*") || !strings.Contains(must(a, "repo", "update", "schedule", "show"), "21:30") {
+		t.Fatal("reset crossed setting boundaries")
+	}
+	must(a, "repo", "update", "--schedule", "off")
+	path := filepath.Join(a, "trip notes.txt")
+	write := func() {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("hello"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	must(a, "repo", "commit")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check := func(row, flag string) {
+		t.Helper()
+		status := must(a, "repo", "status")
+		if !strings.Contains(status, row+"\ttrip notes.txt") || !strings.Contains(status, flag) || !strings.Contains(status, "Original TTL: 7d") {
+			t.Fatal(status)
+		}
+		if strings.Contains(must(a, "repo", "status", "--summary"), "Local changes:") {
+			t.Fatal("summary contains preview")
+		}
+	}
+	check("missing", "--delete")
+	must(a, "repo", "commit", "--delete", "trip notes.txt")
+	write()
+	check("restored", "--restore")
+	must(a, "repo", "commit", "--restore", "trip notes.txt")
+	if status := must(a, "repo", "status"); !strings.Contains(status, "No local file changes") {
+		t.Fatal(status)
+	}
+}
