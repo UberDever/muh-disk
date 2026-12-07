@@ -44,10 +44,10 @@ android() (
   cp -R "$gio_src" "$tmp/gio"
   chmod u+w "$tmp/gio/app/"{os_android.go,GioActivity.java} "$tmp/gio/app"
   patch --batch --fuzz=0 -s -d "$tmp/gio" -p1 < build/gio-android-lifecycle.patch
-  cp go.mod "$tmp/android.mod"
-  cp go.sum "$tmp/android.sum"
-  go mod edit -modfile="$tmp/android.mod" -replace="gioui.org=$tmp/gio"
-  export GOFLAGS="$GOFLAGS -modfile=$tmp/android.mod"
+  local native_root="$PWD"
+  (cd "$tmp" && GOWORK=off go work init "$native_root")
+  export GOWORK="$tmp/go.work"
+  go work edit -replace="gioui.org=$tmp/gio"
   gogio -buildmode archive -target android -arch arm64 -minsdk 30 -targetsdk 36 \
     -appid "$local_id" -o "$tmp/app.aar" "./$app"
   unzip -q "$tmp/app.aar" -d "$tmp/aar"
