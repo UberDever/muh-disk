@@ -15,16 +15,6 @@ func (p *panel) home(g layout.Context) {
 		p.title("Create repository")
 	case "open":
 		p.title("Open existing folder")
-	default:
-		p.heading("Last output")
-		if p.lastOutput == "" {
-			p.note("No command output yet.")
-		} else {
-			p.showOutput(p.lastOutput, p.lastFailed)
-		}
-	}
-	if p.page != "home" {
-		p.showOutput(p.message, p.failed)
 	}
 	if p.busy != "" && p.viewGeneration == p.busyView {
 		p.note(p.busy)
@@ -49,12 +39,10 @@ func (p *panel) home(g layout.Context) {
 		p.device.SetText("phone")
 		p.port.SetText("")
 		p.setRetentionMode(0)
-		p.message, p.failed = "", false
 		p.goTo("create")
 	})
 	p.button(g, "open-folder", "Open existing folder", false, p.busy == "", func() {
 		p.folder.SetText(p.defaultFolder)
-		p.message, p.failed = "", false
 		p.goTo("open")
 	})
 }

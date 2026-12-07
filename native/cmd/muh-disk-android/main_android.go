@@ -66,8 +66,9 @@ type panel struct {
 	drawerScroll                                             widget.List
 	menuButton, dismissDrawer                                widget.Clickable
 	detailParents                                            map[string]string
-	lastOutput                                               string
-	lastFailed                                               bool
+	logScroll                                                widget.List
+	logScope                                                 string
+	logZone                                                  *time.Location
 	notificationsChecked, notificationsBlocked               bool
 	viewGeneration, busyView                                 uint64
 	viewSession                                              *session
@@ -78,7 +79,7 @@ type panel struct {
 	viewDone                                                 chan struct{}
 	startOnFrame                                             bool
 	defaultFolder                                            string
-	chooseFiles, moreSyncOptions                             bool
+	chooseFiles                                              bool
 	receivePattern                                           widget.Editor
 	retention                                                widget.Enum
 	editingMIME                                              string
@@ -100,8 +101,8 @@ type panel struct {
 	results                                                  chan outcome
 	current                                                  *session
 	state                                                    engine.Status
-	page, message, busy                                      string
-	failed, loaded, deleteArmed, hold                        bool
+	page, busy                                               string
+	loaded, deleteArmed, hold                                bool
 	view                                                     uintptr
 	interrupt                                                context.CancelFunc
 	nextPoll, nextJobPoll                                    time.Time
@@ -142,6 +143,7 @@ func (p *panel) display() {
 			}
 			if p.startOnFrame {
 				p.startOnFrame = false
+				p.logZone = androidLocalNow().Location()
 				if len(p.locations.Folders) > 0 {
 					if err := daemonOpen(); err != nil {
 						p.feedback(err.Error(), true)
@@ -167,7 +169,6 @@ func (p *panel) goTo(page string) {
 	if from != page || p.viewSession != p.current {
 		p.viewGeneration++
 		p.viewSession = p.current
-		p.message, p.failed = "", false
 	}
 	p.page = page
 	p.drawerOpen = false
@@ -179,13 +180,14 @@ func (p *panel) goTo(page string) {
 		p.mime.SetText("")
 		p.mimeList, _ = catalog.MIMERules(p.state.Rules.MIME)
 	}
-	p.chooseFiles, p.moreSyncOptions = false, false
+	p.chooseFiles = false
 	p.receivePattern.SetText("")
 	p.resetPeer, p.historyPeer = "", ""
 	if page == "settings" && from != "mime" {
 		p.threshold.SetText(strconv.FormatInt(p.state.Rules.MinBytes, 10))
 		p.setRetentionMode(p.state.Rules.OriginalTTL)
 		p.device.SetText(p.state.Name)
+		p.port.SetText(strconv.Itoa(p.state.Port))
 	}
 	p.scroll.Position = layout.Position{}
 	p.deleteArmed = false
@@ -193,14 +195,17 @@ func (p *panel) goTo(page string) {
 }
 
 // Capture the initiating view on the UI goroutine, before starting an operation.
-func (p *panel) foregroundResult() func(outcome) {
+func (p *panel) foregroundResult(root string) func(outcome) {
 	if p.viewGeneration == 0 {
 		p.viewGeneration = 1
 	}
 	generation := p.viewGeneration
 	p.busyView = generation
+	events := &p.repos().events
+	events.add(root, logInfo, p.busy)
 	return func(r outcome) {
 		r.view = generation
+		r.logResult(events, root)
 		p.deliver(r)
 	}
 }
@@ -272,7 +277,6 @@ func (p *panel) repoPage(g layout.Context) {
 			})
 		}
 	}
-	p.showOutput(p.message, p.failed)
 	if p.refreshError != "" && (p.page == "repo" || p.page == "settings") {
 		p.label("Could not refresh repository status. "+p.refreshError, 14, errorColor, font.Normal)
 	}
@@ -289,6 +293,8 @@ func (p *panel) repoPage(g layout.Context) {
 		p.peers(g)
 	case "blobs":
 		p.blobs(g)
+	case "jobs":
+		p.jobs(g)
 	case "review":
 		p.review(g)
 	case "mime":
@@ -346,24 +352,20 @@ func (p *panel) overview(g layout.Context) {
 	} else if p.hold && hasWork(p.state) {
 		p.button(g, "start-retries", "Resume queued work", false, p.busy == "", p.resumeWork)
 	}
-	if p.message == "" {
-		if issue := p.current.backgroundIssue(); issue != "" {
-			p.label("Background work · "+issue, 14, errorColor, font.Normal)
-		} else if p.state.LastError != "" && len(p.state.Pending) > 0 {
-			p.label(p.state.LastError, 14, errorColor, font.Normal)
-		}
+	if issue := p.current.backgroundIssue(); issue != "" {
+		p.label(issue, 14, errorColor, font.Normal)
+	} else if p.state.LastError != "" && len(p.state.Pending) > 0 {
+		p.label(p.state.LastError, 14, errorColor, font.Normal)
 	}
-	p.button(g, "review", "Review and commit", true, p.busy == "", func() { p.goTo("review"); p.run("Reviewing changes…", false, "repo", "review") })
-	p.note("Committing also syncs metadata with your peers.")
-	p.act(g, "sync", "Sync metadata", false, true, "repo", "sync")
-	p.nav(g, "blobs", "Files and transfers")
-	p.nav(g, "peers", "Peers")
-	p.nav(g, "settings", "Settings")
-	p.disclosure(g, "sync-options", "More sync options", "Hide sync options", &p.moreSyncOptions)
-	if p.moreSyncOptions {
-		p.act(g, "fetch", "Fetch only", false, true, "repo", "fetch")
-		p.act(g, "publish", "Publish only", false, true, "repo", "push")
-	}
+	p.button(g, "review", "Status and commit", true, p.busy == "", func() { p.enterPage("review", "repo"); p.run("Checking local changes…", false, "repo", "review") })
+	p.act(g, "sync", "Sync metadata with peers", false, true, "repo", "sync")
+	p.act(g, "fetch", "Fetch metadata from peers", false, true, "repo", "fetch")
+	p.act(g, "publish", "Push metadata to peers", false, true, "repo", "push")
+	p.nav(g, "blobs", "Receive files")
+	p.nav(g, "jobs", "Transfer jobs")
+	p.nav(g, "peers", "Manage peers")
+	p.nav(g, "whoami", "Whoami · identity and addresses")
+	p.nav(g, "settings", "Repository settings")
 	for _, task := range p.state.Pending {
 		if id, ok := strings.CutPrefix(task, "resolve "); ok {
 			p.heading("Integration conflict")
@@ -477,14 +479,15 @@ func (p *panel) findPeer(input string) {
 	}
 	s := p.current
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	p.busy, p.interrupt, p.message, p.failed = "Checking peer identity…", cancel, "", false
-	deliver := p.foregroundResult()
+	p.busy, p.interrupt = "Checking peer identity…", cancel
+	deliver := p.foregroundResult(s.root)
 	go func() {
 		defer cancel()
 		id, err := content.Probe(ctx, address)
 		r := outcome{session: s, err: err}
 		if err == nil {
 			r.foundPeer, r.probeText = address+"#"+id, input
+			r.text = "Peer found at " + address
 		}
 		deliver(r)
 	}()
@@ -528,14 +531,6 @@ func (p *panel) review(g layout.Context) {
 	p.act(g, "review-again", "Refresh review", false, false, "repo", "review")
 }
 func (p *panel) blobs(g layout.Context) {
-	if len(p.state.Jobs) > 0 || p.current.retrying() || p.busy != "" {
-		now := time.Now()
-		if !now.Before(p.nextJobPoll) {
-			p.state.Jobs = p.current.repo.TransferJobs()
-			p.nextJobPoll = now.Add(time.Second)
-		}
-		g.Execute(op.InvalidateCmd{At: p.nextJobPoll})
-	}
 	p.act(g, "receive-all", "Receive all", true, true, "blob", "pull")
 	if len(p.state.Blobs) == 0 {
 		p.note("Sync metadata to see files from your peers.")
@@ -558,19 +553,7 @@ func (p *panel) blobs(g layout.Context) {
 		}
 	}
 	p.note(p.receiptPolicy())
-	if len(p.state.Jobs) > 0 {
-		p.heading("Transfer queue")
-	}
-	for _, j := range p.state.Jobs {
-		if j.State != "received" {
-			p.transferRow(g, p.current, j)
-		}
-	}
-	for _, j := range p.state.Jobs {
-		if j.State == "received" {
-			p.transferRow(g, p.current, j)
-		}
-	}
+	p.nav(g, "jobs", "Transfer jobs")
 	if len(p.state.Receipts) > 0 {
 		p.heading("Receipts")
 		for _, r := range p.state.Receipts {
@@ -604,6 +587,27 @@ func (p *panel) blobs(g layout.Context) {
 			} else if !file.StagedAt.IsZero() {
 				p.note("Staged for delivery · " + formatLocalTime(file.StagedAt))
 			}
+		}
+	}
+}
+func (p *panel) jobs(g layout.Context) {
+	now := time.Now()
+	if !now.Before(p.nextJobPoll) {
+		p.state.Jobs = p.current.repo.TransferJobs()
+		p.nextJobPoll = now.Add(time.Second)
+	}
+	g.Execute(op.InvalidateCmd{At: p.nextJobPoll})
+	if len(p.state.Jobs) == 0 {
+		p.note("No transfers for this repository.")
+	}
+	for _, j := range p.state.Jobs {
+		if j.State != "received" {
+			p.transferRow(g, p.current, j)
+		}
+	}
+	for _, j := range p.state.Jobs {
+		if j.State == "received" {
+			p.transferRow(g, p.current, j)
 		}
 	}
 }
@@ -687,22 +691,48 @@ func formatSize(n int64) string {
 func (p *panel) settings(g layout.Context) {
 	p.note("Metadata format · " + p.state.MetadataFormat)
 	p.nav(g, "schedule", "Daily schedule")
+	p.mimeLink(g)
 	p.field("This device’s name", "phone", &p.device)
-	p.button(g, "rename", "Save name", false, p.busy == "", func() { p.run("Updating name…", false, "repo", "update", strings.TrimSpace(p.device.Text())) })
+
 	p.retentionForm(g)
 	p.field("Blob size threshold in bytes", "8388608", &p.threshold)
-	p.button(g, "save-rules", "Save rules", true, p.busy == "", func() {
+	p.button(g, "save-rules", "Save repository settings", true, p.busy == "", func() {
 		ttl, ok := p.ttlValue()
 		if !ok {
 			return
 		}
-		args := []string{"repo", "rules", "--original-ttl", ttl}
+		args := []string{"repo", "update", "--device", strings.TrimSpace(p.device.Text()), "--original-ttl", ttl}
 		if value := strings.TrimSpace(p.threshold.Text()); value != "" {
 			args = append(args, "--min-bytes", value)
 		}
-		p.run("Saving rules…", false, args...)
+		p.run("Saving repository settings…", false, args...)
 	})
-	p.mimeLink(g)
+	p.field("Listen port", "auto", &p.port)
+	portText := strings.TrimSpace(p.port.Text())
+	p.button(g, "save-port", "Change listen port", false, p.busy == "" && portText != strconv.Itoa(p.state.Port), func() {
+		port := 0
+		if portText != "auto" {
+			n, err := strconv.Atoi(portText)
+			if err != nil || n < 1 || n > 65535 {
+				p.feedback("Enter auto or a port between 1 and 65535.", true)
+				return
+			}
+			port = n
+		}
+		p.repairPort(p.state.Root, port)
+	})
+	p.heading("Repository")
+	p.button(g, "close", "Deselect repository", false, p.busy == "", func() { p.closeRepo() })
+	if p.deleteArmed {
+		p.note("Detach this folder from muh-disk? Files and Git history stay in the folder.")
+		p.act(g, "detach-confirm", "Confirm detach", false, false, "repo", "delete")
+		p.button(g, "detach-back", "Keep repository", false, true, func() { p.deleteArmed = false })
+	} else {
+		p.button(g, "detach", "Detach repository", false, p.busy == "", func() { p.deleteArmed = true })
+	}
+}
+
+func (p *panel) androidSettings(g layout.Context) {
 	p.heading("Android")
 	p.accessButton(g)
 	p.button(g, "notify", "Enable transfer notifications", false, true, func() {
@@ -712,14 +742,4 @@ func (p *panel) settings(g layout.Context) {
 			p.feedback("Notification access can also be changed in Android app settings.", false)
 		}
 	})
-	p.heading("Repository")
-	p.note(p.state.Root)
-	p.button(g, "close", "Deselect repository", false, p.busy == "", func() { p.closeRepo() })
-	if p.deleteArmed {
-		p.note("Detach this folder from muh-disk? Files and Git history stay in the folder.")
-		p.act(g, "detach-confirm", "Confirm detach", false, false, "repo", "delete")
-		p.button(g, "detach-back", "Keep repository", false, true, func() { p.deleteArmed = false })
-	} else {
-		p.button(g, "detach", "Detach repository", false, p.busy == "", func() { p.deleteArmed = true })
-	}
 }

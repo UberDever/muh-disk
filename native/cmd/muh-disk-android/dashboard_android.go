@@ -3,12 +3,10 @@ package main
 import (
 	"fmt"
 	"path/filepath"
-	"time"
 
 	"gioui.org/font"
 	"gioui.org/io/key"
 	"gioui.org/layout"
-	"gioui.org/op"
 	"gioui.org/op/paint"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -21,10 +19,6 @@ var gearIcon, _ = widget.NewIcon(icons.ActionSettings)
 
 var destinations = []struct{ page, label string }{
 	{"home", "Manage repos"},
-	{"transfers", "Manage transfers"},
-	{"identities", "Whoami"},
-	{"types", "MIME setup"},
-	{"schedules", "Schedule"},
 	{"daemon", "Daemon settings"},
 }
 
@@ -42,7 +36,9 @@ func pageTitle(page string) string {
 	case "schedule":
 		return "Schedule"
 	case "blobs":
-		return "Files and transfers"
+		return "Receive files"
+	case "jobs":
+		return "Transfer jobs"
 	case "peers":
 		return "Peers"
 	case "mime":
@@ -50,25 +46,9 @@ func pageTitle(page string) string {
 	case "settings":
 		return "Repository settings"
 	case "review":
-		return "Review changes"
+		return "Status and commit"
 	}
 	return ""
-}
-
-func (p *panel) showOutput(message string, failed bool) {
-	if message == "" {
-		return
-	}
-	c := accentColor
-	if failed {
-		c = errorColor
-	}
-	p.label(message, 15, c, font.Normal)
-}
-
-func (p *panel) feedback(message string, failed bool) {
-	p.message, p.failed = message, failed
-	p.lastOutput, p.lastFailed = message, failed
 }
 
 func (p *panel) enterPage(page, parent string) {
@@ -95,7 +75,7 @@ func (p *panel) backPage() string {
 		return parent
 	}
 	switch p.page {
-	case "blobs", "peers", "review", "settings":
+	case "blobs", "jobs", "whoami", "peers", "review", "settings":
 		return "repo"
 	case "mime", "schedule":
 		return "settings"
@@ -131,25 +111,20 @@ func (p *panel) render(g layout.Context) {
 			if p.drawerOpen {
 				return p.drawer(g)
 			}
-			if parent := p.backPage(); parent != "" {
-				p.button(g, "back", "‹  "+pageTitle(parent), false, true, func() { p.goTo(parent) })
-			}
 			switch p.page {
 			case "home", "open", "create":
 				p.home(g)
 			case "daemon":
 				p.title(pageTitle(p.page))
-				p.showOutput(p.message, p.failed)
 				p.daemonControls(g)
-			case "transfers", "identities", "schedules", "types":
-				p.globalPage(g)
+				p.androidSettings(g)
 			default:
 				if p.current != nil {
 					p.repoPage(g)
 				}
 			}
 			return p.layoutRows(g, &p.scroll)
-		}))
+		}), layout.Rigid(p.logPane))
 }
 
 func (p *panel) layoutRows(g layout.Context, list *widget.List) layout.Dimensions {
@@ -222,40 +197,5 @@ func (p *panel) repositoryRow(g layout.Context, root string) {
 		p.button(g, "port-"+root, "Assign a free port", false, enabled, func() { p.repairPort(root, 0) })
 	} else {
 		p.button(g, "forget-"+root, "Forget unavailable folder", false, enabled, func() { p.forget(root) })
-	}
-}
-
-func (p *panel) globalPage(g layout.Context) {
-	p.title(pageTitle(p.page))
-	p.showOutput(p.message, p.failed)
-	if len(p.locations.Folders) == 0 {
-		p.note("Create or open a repository to get started.")
-		p.button(g, "show-repos", "Manage repos", true, true, func() { p.goTo("home") })
-		return
-	}
-	target := map[string]string{"identities": "whoami", "types": "mime", "schedules": "schedule", "transfers": "blobs"}[p.page]
-	if p.page != "transfers" {
-		p.note("Choose a repository.")
-	}
-	for _, root := range p.locations.Folders {
-		p.button(g, "select-"+root, root, false, p.busy == "", func() { p.selectPage(root, target) })
-		if p.page != "transfers" {
-			continue
-		}
-		s := p.repos().get(root).session
-		if s == nil {
-			p.note("Repository unavailable")
-			continue
-		}
-		jobs := s.repo.TransferJobs()
-		if len(jobs) == 0 {
-			p.note("No transfers")
-		}
-		for _, job := range jobs {
-			p.transferRow(g, s, job)
-		}
-	}
-	if p.page == "transfers" {
-		g.Execute(op.InvalidateCmd{At: time.Now().Add(time.Second)})
 	}
 }

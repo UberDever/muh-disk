@@ -45,6 +45,7 @@ func (g *serviceGroup) release() error {
 }
 
 type session struct {
+	events      *eventHistory
 	repo        *engine.Engine
 	ctx         context.Context
 	stop        context.CancelFunc
@@ -74,6 +75,8 @@ func (s *session) withPass(ctx context.Context, fn func(context.Context)) {
 		return
 	}
 	if ctx.Err() == nil {
+		recordChanges := s.logPass()
+		defer recordChanges()
 		fn(ctx)
 	}
 }
@@ -136,6 +139,7 @@ type repositoryEntry struct {
 // ops serializes changes to enrollment, selected pointers, and engine
 // lifetimes. mu only protects short snapshots used by the UI and listeners.
 type repoRuntime struct {
+	events       eventHistory
 	ops          sync.Mutex
 	mu           sync.Mutex
 	entries      map[string]repositoryEntry
@@ -229,7 +233,7 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 			repo.SetScheduleWake(r.scheduleWake)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		s = &session{repo: repo, root: canonical, ctx: ctx, stop: cancel, group: &r.service}
+		s = &session{events: &r.events, repo: repo, root: canonical, ctx: ctx, stop: cancel, group: &r.service}
 	}
 	st, err := s.repo.Snapshot()
 	if err != nil {
@@ -339,9 +343,11 @@ func (r *repoRuntime) cycle(ctx context.Context, enrolled func() ([]string, erro
 				}
 				if ctx.Err() == nil {
 					s.serviceMu.Lock()
-					s.workIssue = ""
-					if issue != nil {
-						s.workIssue = issue.Error()
+					if issue == nil {
+						s.workIssue = ""
+					} else if message := issue.Error(); message != s.workIssue {
+						s.workIssue = message
+						r.events.add(s.root, logError, message)
 					}
 					s.serviceMu.Unlock()
 				}

@@ -114,6 +114,27 @@ type outcome struct {
 	err                      error
 }
 
+func (r outcome) logResult(history *eventHistory, root string) {
+	kind, msg := logOK, r.text
+	if r.err != nil {
+		kind = logError
+		if msg != "" {
+			msg += "\n"
+		}
+		msg += r.err.Error()
+	} else if msg == "" {
+		switch {
+		case r.review:
+			msg = counted(len(r.changes), "local change")
+		case r.closed:
+			msg = "Repository deselected"
+		default:
+			msg = "Completed"
+		}
+	}
+	history.add(root, kind, msg)
+}
+
 func (p *panel) deliver(r outcome) {
 	var stopped <-chan struct{}
 	if r.session != nil && !r.registry && !r.closed && !r.opened {
@@ -146,7 +167,7 @@ func (p *panel) open(root, name string, port int, create bool, destination, pare
 		}
 	}
 	p.busy = "Opening repository…"
-	deliver := p.foregroundResult()
+	deliver := p.foregroundResult(root)
 	go func() {
 		p.repos().ops.Lock()
 		defer p.repos().ops.Unlock()
@@ -175,7 +196,11 @@ func (p *panel) open(root, name string, port int, create bool, destination, pare
 		// First enrollment starts the daemon while the Activity is visible.
 		// Subsequent opens also wake it; a saved manual stop is respected.
 		startErr := daemonOpen()
-		deliver(outcome{session: s, opened: true, status: st, locations: v, registry: true, destination: destination, parent: parent, err: startErr})
+		msg := "Opened repository"
+		if create {
+			msg = "Created repository"
+		}
+		deliver(outcome{session: s, opened: true, status: st, locations: v, registry: true, destination: destination, parent: parent, text: msg, err: startErr})
 	}()
 }
 
@@ -186,7 +211,7 @@ func (p *panel) closeRepo() {
 		return
 	}
 	p.busy = "Deselecting repository…"
-	deliver := p.foregroundResult()
+	deliver := p.foregroundResult(s.root)
 	go func() {
 		p.repos().ops.Lock()
 		defer p.repos().ops.Unlock()
@@ -204,7 +229,7 @@ func (p *panel) forget(root string) {
 }
 
 func (p *panel) removeFolder(root string, detach bool) {
-	deliver := p.foregroundResult()
+	deliver := p.foregroundResult(root)
 	go func() {
 		p.repos().ops.Lock()
 		defer p.repos().ops.Unlock()
@@ -233,7 +258,11 @@ func (p *panel) removeFolder(root string, detach bool) {
 			selected = ""
 		}
 		v, err = remember(selected, root)
-		deliver(outcome{closed: entry.session != nil, session: entry.session, registry: err == nil, locations: v, err: errors.Join(closeErr, err)})
+		msg := ""
+		if err == nil {
+			msg = "Removed repository from dashboard"
+		}
+		deliver(outcome{closed: entry.session != nil, session: entry.session, registry: err == nil, locations: v, text: msg, err: errors.Join(closeErr, err)})
 	}()
 }
 
@@ -242,7 +271,7 @@ func (p *panel) repairPort(root string, port int) {
 		return
 	}
 	p.busy = "Updating listener port…"
-	deliver := p.foregroundResult()
+	deliver := p.foregroundResult(root)
 	go func() {
 		p.repos().ops.Lock()
 		defer p.repos().ops.Unlock()
@@ -259,6 +288,9 @@ func (p *panel) repairPort(root string, port int) {
 		setErr := engine.SetListenPort(root, port, v.Folders)
 		s, st, openErr := p.repos().open(root, notifyDeviceUI)
 		result := outcome{registry: true, locations: v, err: errors.Join(setErr, openErr), keepPage: true}
+		if result.err == nil {
+			result.text = "Listen port updated. Share the new invitation with this repo’s peers."
+		}
 		if v.Selected == root {
 			if s != nil {
 				result.opened, result.session, result.status = true, s, st
@@ -296,8 +328,8 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 	root := p.state.Root
 	rules := p.state.Rules
 	ctx, cancel := context.WithCancel(s.ctx)
-	p.interrupt, p.busy, p.failed, p.message = cancel, label, false, ""
-	deliver := p.foregroundResult()
+	p.interrupt, p.busy = cancel, label
+	deliver := p.foregroundResult(s.root)
 	go func() {
 		defer s.workersDone.Done()
 		defer cancel()
@@ -378,21 +410,6 @@ func (p *panel) accept(r outcome) {
 		}
 		return
 	}
-	// Only the view that started the operation owns its feedback. Repository and
-	// queue state still advance if the user has navigated elsewhere.
-	feedback := r.text
-	if r.err != nil {
-		if feedback != "" {
-			feedback += "\n"
-		}
-		feedback += r.err.Error()
-	}
-	if feedback != "" {
-		p.lastOutput, p.lastFailed = feedback, r.err != nil
-		if r.session != nil && r.session.root != "" {
-			p.lastOutput = r.session.root + "\n" + feedback
-		}
-	}
 	fresh := r.view == p.viewGeneration
 	if r.view == p.busyView {
 		p.busy, p.interrupt = "", nil
@@ -430,7 +447,7 @@ func (p *panel) accept(r outcome) {
 		p.state.Jobs = r.session.repo.TransferJobs()
 		p.nextJobPoll = time.Time{}
 	}
-	if !fresh || (r.session != nil && !selected && !r.opened && !r.registry && !(r.jobsUpdated && p.page == "transfers")) {
+	if !fresh || (r.session != nil && !selected && !r.opened && !r.registry) {
 		return
 	}
 	if r.foundPeer != "" && selected {
@@ -447,7 +464,6 @@ func (p *panel) accept(r outcome) {
 		p.chooseFiles = false
 		p.scroll.Position = layout.Position{}
 	}
-	p.message, p.failed = feedback, r.err != nil
 	if r.mimeAction != "" && r.err == nil && p.current == r.session {
 		p.mimeList = r.mimeRules
 		if r.mimeAction != "list" {

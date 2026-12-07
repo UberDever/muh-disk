@@ -58,6 +58,9 @@ var daemonIssue struct {
 
 func recordDaemonIssue(err error) {
 	daemonIssue.Lock()
+	if err != nil && (daemonIssue.err == nil || err.Error() != daemonIssue.err.Error()) {
+		deviceRepos.events.add("", logError, err.Error())
+	}
 	daemonIssue.err = err
 	daemonIssue.Unlock()
 	notifyDeviceUI()
@@ -123,6 +126,8 @@ func (p *panel) daemonControls(g layout.Context) {
 	p.button(g, "toggle-daemon", action, false, p.busy == "", func() {
 		if err := daemonSetEnabled(enable); err != nil {
 			p.feedback(err.Error(), true)
+		} else {
+			p.feedback(action+" requested", false)
 		}
 		p.daemonNext = time.Time{}
 	})

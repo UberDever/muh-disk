@@ -56,9 +56,11 @@ Install the native arm64 APK. Tap **Set up storage access**. On GrapheneOS grant
 
 Open the app with an enrolled repo to start its LAN peer service. Open **☰ → Daemon settings** to see **Daemon running** or **Daemon stopped**, with a **Stop daemon** or **Start daemon** button. Allow notifications to see the ongoing **muh-disk** notification. You can leave the app while the service listens and transfers. An explicit stop stays in effect until you start the service again. Android can delay scheduled work during deep sleep. After an Android force-stop, open the app again.
 
-The dashboard shows your last command output for this session, then your repositories. Tap a row to enter its repo, or the gear to configure that folder. Inside the repo, **Peers** manages trust and **Files and transfers → Receive all** downloads its blobs. Switching folders keeps the others serving.
+The dashboard lists your repos. Tap a row to enter its repo, or the gear to open its settings. Each repo has **Manage peers**, **Whoami · identity and addresses**, **Receive files**, and **Transfer jobs**. Open **Repository settings** for MIME rules, original-file retention, the size threshold, device name, listen port, or daily schedule. The drawer contains the dashboard and device-wide daemon settings.
 
-Open **☰ → Manage transfers** to see and control jobs across all folders. **Whoami**, **MIME setup** and **Schedule** each let you choose a repo. **Manage repos** returns to the dashboard. The header shows the installed app version. Use Android Back to close the menu or return one screen. Back on the dashboard backgrounds the app.
+**Recent events** stays at the bottom and scrolls independently. The dashboard shows events across repos with their paths. Inside a repo you see its own events. The log holds the latest 200 entries in memory while the app process runs. Blue marks information, green completion, amber waiting, and red errors. Each entry has a local timestamp. Scroll to the bottom to follow new events.
+
+System Back closes the drawer or goes up one screen. On the dashboard press Back twice within two seconds to background the app. A running daemon continues serving repos.
 
 ## Daily automatic update
 
@@ -70,23 +72,23 @@ muh-disk repo update schedule show
 muh-disk repo update --schedule off   # when you want to disable it
 ```
 
-On Android, open **☰ → Schedule**, choose the repo, enter **Local time (24 hour)** and tap **Save schedule**. Use **Turn off schedule** to disable it. Both platforms use the device’s local 24-hour clock. The next occurrence is shown in `repo update schedule show`. A missed run catches up when the daemon can reach a paired peer on the LAN.
+On Android, open the repo’s **Repository settings → Daily schedule**, enter **Local time (24 hour)** and tap **Save schedule**. Use **Turn off schedule** to disable it. Both platforms use the device’s local 24-hour clock. The next occurrence is shown in `repo update schedule show`. A missed run catches up when the daemon can reach a paired peer on the LAN.
 
 Each run fetches from reachable paired peers, commits newly added local files, publishes metadata, and downloads missing blobs. Local edits, removals, restored names awaiting approval, staged changes and disputed files stay available for manual review. Unrelated new files continue syncing. When two 0.1.5 devices use the same scheduled time, each also receives a late publication from the other’s run. A matching local TTL removal stays removed. Paused and cancelled downloads stay under your control. Full-retention receivers record delivery receipts for the next metadata exchange.
 
-Use **Review and commit** or `muh-disk repo status` for changes the schedule left for you. Use **Sync metadata** or `muh-disk repo sync` any time for a manual exchange.
+Use **Status and commit** or `muh-disk repo status` for changes the schedule left for you. Use **Sync metadata with peers** or `muh-disk repo sync` any time for a manual exchange.
 
 ## Pair and transfer
 
 1. On each device, open the repo. Open **Peers → This device** and tap **Copy invitation** beside the reachable LAN address, or run `muh-disk whoami` on Linux. The full invitation includes the IP, port, `#` and device fingerprint.
 2. On Linux, enter `muh-disk repo peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk repo peer pair 'HOST:PORT#ID'` with the other device’s address. On Android open **Peers → Add a peer**, enter the Linux IP, tap **Find peer**, compare the ID, then tap **Trust this peer**. If you paste a full invitation, tap **Trust this pairing address**. Pair both directions for this repo.
-3. Put a photo in the source repo. Run `muh-disk repo commit` or tap **Review and commit → Commit reviewed changes**. This fetches, commits your edits and publishes. Keep the source daemon or serving Android app available.
-4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Files and transfers → Receive all** to download the files.
-5. The next **Sync metadata** shares receipts from a full-retention receiver. A receiver with expiry enabled downloads without issuing a receipt.
+3. Put a photo in the source repo. Run `muh-disk repo commit` or tap **Status and commit → Commit reviewed changes**. This fetches, commits your edits and publishes. Keep the source daemon or serving Android app available.
+4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata with peers** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Receive files → Receive all** to download the files.
+5. The next **Sync metadata with peers** shares receipts from a full-retention receiver. A receiver with expiry enabled downloads without issuing a receipt.
 
 On both platforms, sync shows the old and new commit IDs when local history changes. A push reports how many peers received it. If local history stayed the same and there was nothing to publish, you see `No metadata changes`. A failed exchange shows the peer error and leaves the work pending.
 
-To select individual files or patterns on Android, tap **Files and transfers → Choose files**. Tap **Download** by a file, or enter a **Filename pattern** and tap **Receive matching files**. **Transfer queue** shows bytes received for each active file. You can switch apps during a transfer. If Android stops the process, reopen muh-disk to resume saved jobs.
+To select individual files or patterns on Android, tap **Receive files → Choose files**. Tap **Download** by a file, or enter a **Filename pattern** and tap **Receive matching files**. The repo’s **Transfer jobs** screen shows bytes received for each active file. You can switch apps during a transfer. If Android stops the process, reopen muh-disk to resume saved jobs.
 
 On Linux, pass paths or quoted patterns.
 
@@ -112,7 +114,7 @@ Use `repo job list` to see transfers. You can `repo job pause RELPATH`, `repo jo
 
 New repos route `image/*`, `video/*`, `audio/*`, and `application/octet-stream` to blob storage. A file at or above the size threshold also goes to blob storage. The initial threshold is **8 MiB**. Set it with `muh-disk repo update --min-bytes N`, or use `0` to select by MIME alone.
 
-Existing repos keep their saved settings when you upgrade. If `repo update mime list` shows `*/*`, switch to the media defaults on the **source device** holding the files. On Android choose **Settings → Manage blob MIME types → Replace rules with media defaults**, then **Review and commit**. On Linux run these commands.
+Existing repos keep their saved settings when you upgrade. If `repo update mime list` shows `*/*`, switch to the media defaults on the **source device** holding the files. On Android choose **Repository settings → Manage blob MIME types → Replace rules with media defaults**, then **Status and commit**. On Linux run these commands.
 
 ```sh
 muh-disk repo update mime set-defaults
@@ -121,11 +123,11 @@ muh-disk repo commit
 
 This changes only MIME routing. The next commit reclassifies files present on that device, keeping the existing size threshold and retention policy. Run `repo sync` on your other devices to integrate that commit. To change how those devices classify their own future commits, set their local MIME rules too.
 
-To customize the list, use `repo update mime list`, `repo update mime create 'application/pdf'`, `repo update mime update 'audio/*' 'audio/ogg'`, and `repo update mime delete 'application/pdf'`. Quote patterns so your shell passes them to muh-disk literally. On Android, open **Settings → Manage blob MIME types**.
+To customize the list, use `repo update mime list`, `repo update mime create 'application/pdf'`, `repo update mime update 'audio/*' 'audio/ogg'`, and `repo update mime delete 'application/pdf'`. Quote patterns so your shell passes them to muh-disk literally. On Android, open **Repository settings → Manage blob MIME types**.
 
 ## Original files and delivery receipts
 
-Set the original-file retention for each repo. A fresh repo uses **full** (also called **off**). On Android, choose **Full**, **Duration**, or **None** under **Local copy retention** when creating the repo or in **Settings → Save rules**. On Linux, set the policy at creation with `muh-disk repo create ~/disk --original-ttl 7d`, or change it later using one of these settings.
+Set the original-file retention for each repo. A fresh repo uses **full** (also called **off**). On Android, choose **Full**, **Duration**, or **None** under **Local copy retention** when creating the repo or in **Repository settings → Save repository settings**. On Linux, set the policy at creation with `muh-disk repo create ~/disk --original-ttl 7d`, or change it later using one of these settings.
 
 | CLI setting | Worktree originals | After a verified download |
 | --- | --- | --- |
@@ -167,7 +169,7 @@ If the folder was already removed, use the exact path printed by `muh-disk repo 
 
 For an existing folder, `muh-disk -C ~/work repo delete` detaches the selected worktree and leaves its files and Git history on disk. Use `repo create` at the same path to re-enroll it. `repo open PATH` adds an existing, enrolled worktree to this user's list. The local path list is under `${XDG_CONFIG_HOME:-$HOME/.config}/muh-disk/native/repos/`. Repo settings and transfer jobs live in `.git/muh-disk-native/state.json` inside the worktree. Repo identity, blocks and Git history also live with the worktree.
 
-Run `muh-disk repo` for everyday commands and `muh-disk repo --help` for the full list. `repo fetch` and `repo push` are one-way controls under **More sync options** on Android. Add `--help` to any command for details.
+Run `muh-disk repo` for everyday commands and `muh-disk repo --help` for the full list. `repo fetch` and `repo push` are available directly inside the repo as **Fetch metadata from peers** and **Push metadata to peers**. Add `--help` to any command for details.
 
 ## Diverged histories
 
@@ -198,6 +200,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.10** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.11** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

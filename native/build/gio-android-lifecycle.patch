@@ -73,7 +73,9 @@
  	})
 --- a/app/GioActivity.java
 +++ b/app/GioActivity.java
-@@ -31,6 +31,9 @@
+@@ -15,0 +16 @@
++	private long exitDeadline;
+@@ -31,6 +32,9 @@
              layer.addView(view);
              setContentView(layer);
              onNewIntent(this.getIntent());
@@ -83,7 +85,9 @@
  	}
  
  	@Override public void onDestroy() {
-@@ -68,8 +71,20 @@
+@@ -51,0 +56 @@
++        exitDeadline = 0;
+@@ -68,8 +73,32 @@
  		GioView.onLowMemory();
  	}
  
@@ -101,7 +105,19 @@
 +
  	@Override public void onBackPressed() {
 -		if (!view.backPressed())
-+		if (!view.backPressed() && !moveTaskToBack(true))
++		if (view.backPressed()) {
++            exitDeadline = 0;
++            return;
++        }
++        long now = android.os.SystemClock.elapsedRealtime();
++        if (exitDeadline == 0 || now >= exitDeadline) {
++            exitDeadline = now + 2000;
++            android.widget.Toast.makeText(this, "Press Back again to leave muh-disk",
++                android.widget.Toast.LENGTH_SHORT).show();
++            return;
++        }
++        exitDeadline = 0;
++        if (!moveTaskToBack(true))
  			super.onBackPressed();
  	}
  
