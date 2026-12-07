@@ -29,10 +29,10 @@ import (
 func main() {
 	go func() {
 		w := new(app.Window)
-		w.Option(app.Title("muh-disk"))
+		w.Option(app.Title("muh-disk"), app.StatusColor(backgroundColor), app.NavigationColor(backgroundColor))
 		p := &panel{window: w, theme: material.NewTheme(), results: make(chan outcome, 16), page: "home", buttons: make(map[string]*widget.Clickable)}
 		p.theme.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
-		p.theme.Palette = material.Palette{Fg: ink, Bg: paper, ContrastBg: teal, ContrastFg: white}
+		p.theme.Palette = material.Palette{Fg: textColor, Bg: backgroundColor, ContrastBg: accentColor, ContrastFg: onAccent}
 		p.scroll.Axis = layout.Vertical
 		for _, e := range []*widget.Editor{&p.folder, &p.device, &p.port, &p.peer, &p.mime, &p.threshold} {
 			e.SingleLine = true
@@ -45,13 +45,14 @@ func main() {
 }
 
 var (
-	paper = color.NRGBA{R: 246, G: 248, B: 247, A: 255}
-	white = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
-	ink   = color.NRGBA{R: 27, G: 45, B: 54, A: 255}
-	muted = color.NRGBA{R: 72, G: 92, B: 100, A: 255}
-	teal  = color.NRGBA{R: 15, G: 92, B: 84, A: 255}
-	pale  = color.NRGBA{R: 223, G: 237, B: 231, A: 255}
-	warn  = color.NRGBA{R: 140, G: 46, B: 37, A: 255}
+	backgroundColor = color.NRGBA{R: 16, G: 25, B: 29, A: 255}
+	textColor       = color.NRGBA{R: 235, G: 244, B: 242, A: 255}
+	secondaryText   = color.NRGBA{R: 180, G: 199, B: 196, A: 255}
+	accentColor     = color.NRGBA{R: 132, G: 223, B: 204, A: 255}
+	onAccent        = color.NRGBA{R: 11, G: 45, B: 41, A: 255}
+	buttonColor     = color.NRGBA{R: 38, G: 56, B: 56, A: 255}
+	outlineColor    = color.NRGBA{R: 100, G: 127, B: 124, A: 255}
+	errorColor      = color.NRGBA{R: 255, G: 181, B: 167, A: 255}
 )
 
 type decision struct {
@@ -148,9 +149,9 @@ func (p *panel) label(s string, size unit.Sp, c color.NRGBA, weight font.Weight)
 	l.Color, l.Font.Weight = c, weight
 	p.rows = append(p.rows, l.Layout)
 }
-func (p *panel) title(s string)   { p.label(s, 30, ink, font.Bold) }
-func (p *panel) heading(s string) { p.label(s, 20, ink, font.SemiBold) }
-func (p *panel) note(s string)    { p.label(s, 15, muted, font.Normal) }
+func (p *panel) title(s string)   { p.label(s, 30, textColor, font.Bold) }
+func (p *panel) heading(s string) { p.label(s, 20, textColor, font.SemiBold) }
+func (p *panel) note(s string)    { p.label(s, 15, secondaryText, font.Normal) }
 
 func (p *panel) button(g layout.Context, id, label string, primary, enabled bool, clicked func()) {
 	b := p.buttons[id]
@@ -166,7 +167,7 @@ func (p *panel) button(g layout.Context, id, label string, primary, enabled bool
 	style.CornerRadius, style.TextSize = 9, 15
 	style.Inset = layout.Inset{Top: 11, Bottom: 11, Left: 14, Right: 14}
 	if !primary {
-		style.Background, style.Color = pale, ink
+		style.Background, style.Color = buttonColor, textColor
 	}
 	p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
 		if !enabled {
@@ -176,10 +177,10 @@ func (p *panel) button(g layout.Context, id, label string, primary, enabled bool
 	})
 }
 func (p *panel) field(label, hint string, editor *widget.Editor) {
-	p.label(label, 14, ink, font.Medium)
+	p.label(label, 14, textColor, font.Medium)
 	p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
 		g.Constraints.Min.X = g.Constraints.Max.X
-		return widget.Border{Color: color.NRGBA{R: 164, G: 182, B: 179, A: 255}, Width: 1, CornerRadius: 8}.Layout(g, func(g layout.Context) layout.Dimensions {
+		return widget.Border{Color: outlineColor, Width: 1, CornerRadius: 8}.Layout(g, func(g layout.Context) layout.Dimensions {
 			return layout.UniformInset(11).Layout(g, material.Editor(p.theme, editor, hint).Layout)
 		})
 	})
@@ -192,7 +193,7 @@ func (p *panel) nav(g layout.Context, page, title string) {
 }
 
 func (p *panel) render(g layout.Context) {
-	paint.Fill(g.Ops, paper)
+	paint.Fill(g.Ops, backgroundColor)
 	p.rows = p.rows[:0]
 	if p.current == nil {
 		p.home(g)
@@ -214,7 +215,7 @@ func (p *panel) render(g layout.Context) {
 			}
 		}
 		if p.busy != "" {
-			p.label(p.busy, 15, teal, font.Medium)
+			p.label(p.busy, 15, accentColor, font.Medium)
 			if p.interrupt != nil {
 				p.button(g, "stop", "Stop this operation", false, true, func() {
 					p.interrupt()
@@ -223,9 +224,9 @@ func (p *panel) render(g layout.Context) {
 			}
 		}
 		if p.message != "" {
-			c := teal
+			c := accentColor
 			if p.failed {
-				c = warn
+				c = errorColor
 			}
 			p.label(p.message, 14, c, font.Normal)
 		}
@@ -262,9 +263,9 @@ func (p *panel) render(g layout.Context) {
 func (p *panel) home(g layout.Context) {
 	p.title("Repositories")
 	if p.message != "" {
-		c := teal
+		c := accentColor
 		if p.failed {
-			c = warn
+			c = errorColor
 		}
 		p.label(p.message, 15, c, font.Normal)
 	}
@@ -332,7 +333,7 @@ func (p *panel) overview(g layout.Context) {
 		p.button(g, "start-retries", "Resume queued work", false, p.busy == "", func() { p.hold = false; p.run("Resuming queued work…", true) })
 	}
 	if p.state.LastError != "" && p.message == "" {
-		p.label(p.state.LastError, 14, warn, font.Normal)
+		p.label(p.state.LastError, 14, errorColor, font.Normal)
 	}
 	p.act(g, "sync", "Sync metadata", true, true, "repo", "sync")
 	p.button(g, "review", "Review and commit", false, p.busy == "", func() { p.goTo("review"); p.run("Reviewing changes…", false, "repo", "review") })
@@ -400,7 +401,7 @@ func (p *panel) peers(g layout.Context) {
 		p.note("No peers paired with this repository yet.")
 	}
 	for _, peer := range p.state.Peers {
-		p.label(peer.Address, 16, ink, font.Medium)
+		p.label(peer.Address, 16, textColor, font.Medium)
 		p.note(peer.ID)
 		p.button(g, "history-"+peer.ID, "History options", false, p.busy == "", func() {
 			if p.historyPeer == peer.ID {
@@ -489,7 +490,7 @@ func (p *panel) blobs(g layout.Context) {
 		p.note("Sync metadata to see media from your peers.")
 	}
 	for _, b := range p.state.Blobs {
-		p.label(b.Path, 17, ink, font.Medium)
+		p.label(b.Path, 17, textColor, font.Medium)
 		p.note(formatSize(b.Size))
 		p.act(g, "pull-"+b.Path, "Download "+filepath.Base(b.Path), false, true, "blob", "pull", b.Path)
 	}
@@ -497,10 +498,10 @@ func (p *panel) blobs(g layout.Context) {
 		p.heading("Transfer queue")
 	}
 	for _, j := range p.state.Jobs {
-		p.label(j.Path, 16, ink, font.Medium)
+		p.label(j.Path, 16, textColor, font.Medium)
 		p.note(j.State)
 		if j.Error != "" {
-			p.label(j.Error, 14, warn, font.Normal)
+			p.label(j.Error, 14, errorColor, font.Normal)
 		}
 		switch j.State {
 		case "paused", "cancelled":
