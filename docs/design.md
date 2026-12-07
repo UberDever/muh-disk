@@ -3,7 +3,9 @@
 Repository -- a git repository, with associated directory, rules for
 syncing and history preservation; lives wherever
 
-Tasks should be executed in this order: Fetch, Commit, Push
+Tasks should be executed in this order: Fetch, Commit, Push.
+These are per repo. If one succeeds, and other is pending, other
+launches.
 
 # Usecases
 
