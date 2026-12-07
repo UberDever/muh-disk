@@ -83,7 +83,7 @@
  	}
  
  	@Override public void onDestroy() {
-@@ -68,8 +71,16 @@
+@@ -68,8 +71,20 @@
  		GioView.onLowMemory();
  	}
  
@@ -91,7 +91,11 @@
 +    private static final class SystemBack {
 +        static void register(GioActivity activity) {
 +            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, activity::onBackPressed);
++                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, new android.window.OnBackInvokedCallback() {
++                    @Override public void onBackInvoked() {
++                        activity.onBackPressed();
++                    }
++                });
 +        }
 +    }
 +
