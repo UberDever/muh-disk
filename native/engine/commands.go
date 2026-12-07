@@ -104,9 +104,6 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		}
 		return strings.Join(lines, "\n"), nil
 	case "repo commit":
-		if e.view().Conflict != "" {
-			return "", errors.New("resolve the pending merge conflict before committing")
-		}
 		var deletes, restores []string
 		for i := 0; i < len(params); i++ {
 			switch params[i] {
@@ -125,19 +122,12 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 				deletes = append(deletes, params[i])
 			}
 		}
-		paths, err := catalog.ScanDecisions(ctx, e.root, e.node, deletes, restores, e.view().Rules)
-		if err != nil {
-			return "", err
-		}
-		if err = gitstore.Stage(e.root, paths); err != nil {
-			return "", err
-		}
-		return e.schedule(ctx, true, true, true)
+		return e.commitReviewed(ctx, deletes, restores, nil, nil)
 	case "repo sync", "repo fetch", "repo push":
 		if len(params) != 0 {
 			break
 		}
-		return e.schedule(ctx, action != "repo push", false, action != "repo fetch")
+		return e.schedule(ctx, action != "repo push", false, action != "repo fetch", nil)
 	case "repo reset", "repo rebase":
 		if len(params) != 1 {
 			break
@@ -178,7 +168,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if err := e.update(func(s *record) { s.Conflict = ""; s.LastError = "" }); err != nil {
 			return "", err
 		}
-		exchange, err := e.schedule(ctx, true, false, true)
+		exchange, err := e.schedule(ctx, true, false, true, nil)
 		return strings.TrimSpace("Resolved the local merge conflict. " + exchange), err
 	case "peer pair":
 		if len(params) != 1 {
@@ -221,6 +211,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 			s.Peers = slices.DeleteFunc(s.Peers, func(p content.Peer) bool { return p.ID == id })
 			delete(s.Sent, id)
 			delete(s.Incoming, id)
+			delete(s.ReviewIncoming, id)
 			delete(s.Applied, id)
 		})
 	}
@@ -255,13 +246,38 @@ func (e *Engine) transferResult(ctx context.Context, path, expectedCID string) (
 	return "Received " + path + ". " + result.ACKDetail() + ".", nil
 }
 
-func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool) (string, error) {
+// CommitReviewed runs the same ordered operation as repo commit on a caller-owned worker.
+func (e *Engine) CommitReviewed(ctx context.Context, deletes, restores []string, file func(int, int, string), phase func(string)) (string, error) {
+	if err := e.lock(ctx); err != nil {
+		return "", err
+	}
+	defer e.unlock()
+	if e.view().Detached {
+		return "", ErrDetached
+	}
+	return e.commitReviewed(ctx, deletes, restores, file, phase)
+}
+
+func (e *Engine) commitReviewed(ctx context.Context, deletes, restores []string, file func(int, int, string), phase func(string)) (string, error) {
+	if e.view().Conflict != "" {
+		return "", errors.New("resolve the pending merge conflict before committing")
+	}
+	if phase != nil {
+		phase("Scanning and staging local files")
+	}
+	if err := catalog.StageReviewed(ctx, e.root, e.node, deletes, restores, e.view().Rules, file, phase); err != nil {
+		return "", err
+	}
+	return e.schedule(ctx, true, true, true, phase)
+}
+
+func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool, phase func(string)) (string, error) {
 	if err := e.update(func(s *record) { s.Fetch = s.Fetch || fetch; s.Commit = s.Commit || commit; s.Push = s.Push || push }); err != nil {
 		return "", err
 	}
 	before := e.view()
 	oldHead, readBefore := gitstore.Head(e.root)
-	runErr := e.runMetadata(ctx)
+	runErr := e.runMetadata(ctx, phase)
 	newHead, readAfter := gitstore.Head(e.root)
 	after := e.view()
 	if readBefore != nil || readAfter != nil {

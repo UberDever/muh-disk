@@ -64,13 +64,10 @@ func (e *Engine) SetScheduleWake(wake func()) {
 }
 
 func (e *Engine) notifyScheduledArrival(tip content.Tip) {
-	if tip.Slot == 0 {
-		return
-	}
 	e.scheduleMu.Lock()
 	s := e.view().Schedule
 	wake := e.scheduleWake
-	matches := s.At != "" && (s.LastSlot == tip.Slot || e.scheduleCancel != nil)
+	matches := tip.Slot == 0 || s.At == "" || s.LastSlot == tip.Slot || e.scheduleCancel != nil
 	e.scheduleMu.Unlock()
 	if matches && wake != nil {
 		wake()

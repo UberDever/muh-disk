@@ -21,3 +21,20 @@ func TestEventHistoryRemainsBoundedAndScoped(t *testing.T) {
 		t.Fatal(other)
 	}
 }
+
+func TestFullLogRetainsFileDetailSeparately(t *testing.T) {
+	var h eventHistory
+	h.add("/one", logInfo, "staging")
+	for i := 0; i < 2001; i++ {
+		h.add("/one", logDetail, fmt.Sprint(i))
+	}
+	h.add("/two", logOK, "published")
+	full := h.details("/one")
+	if len(full) != 1999 || full[0].text != "2" || full[len(full)-1].text != "2000" {
+		t.Fatal("detailed history lost order or scope")
+	}
+	brief := h.list("/one")
+	if len(brief) != 1 || brief[0].text != "staging" {
+		t.Fatal(brief)
+	}
+}

@@ -46,6 +46,7 @@ func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, provid
 			s.Applied = map[string]string{}
 		}
 		s.Applied[id] = t.Commit
+		delete(s.ReviewIncoming, id)
 	})
 }
 func (e *Engine) fetch(ctx context.Context) error {
@@ -137,12 +138,15 @@ func (e *Engine) publishTo(ctx context.Context, peers []content.Peer, slot int64
 
 // metadata is called with the repository command lock held. Each completed step is
 // checkpointed; duplicate retries of imports, commits and announcements are harmless.
-func (e *Engine) metadata(ctx context.Context) error {
+func (e *Engine) metadata(ctx context.Context, phase func(string)) error {
 	s := e.view()
 	if s.Conflict != "" {
 		return fmt.Errorf("resolve conflict for peer %s", s.Conflict)
 	}
 	if s.Fetch {
+		if phase != nil {
+			phase("Fetching peer metadata")
+		}
 		if err := e.fetch(ctx); err != nil {
 			return err
 		}
@@ -151,6 +155,9 @@ func (e *Engine) metadata(ctx context.Context) error {
 		}
 	}
 	if e.view().Commit {
+		if phase != nil {
+			phase("Creating local Git commit")
+		}
 		if err := gitstore.Commit(e.root, "Update files and blob metadata"); err != nil {
 			return err
 		}
@@ -159,6 +166,9 @@ func (e *Engine) metadata(ctx context.Context) error {
 		}
 	}
 	if e.view().Push {
+		if phase != nil {
+			phase("Publishing metadata")
+		}
 		if err := e.publish(ctx); err != nil {
 			return err
 		}
@@ -168,8 +178,8 @@ func (e *Engine) metadata(ctx context.Context) error {
 	}
 	return nil
 }
-func (e *Engine) runMetadata(ctx context.Context) error {
-	err := e.metadata(ctx)
+func (e *Engine) runMetadata(ctx context.Context, phase func(string)) error {
+	err := e.metadata(ctx, phase)
 	if err != nil {
 		if save := e.update(func(s *record) { s.LastError = err.Error() }); save != nil {
 			return errors.Join(err, save)
@@ -177,6 +187,47 @@ func (e *Engine) runMetadata(ctx context.Context) error {
 	}
 	return err
 }
+
+// A push already deposited its pack here. Integrate it without contacting the
+// sender or capturing unrelated local edits. Leave disputed tips for repo fetch.
+func (e *Engine) receivePublished(ctx context.Context, s record) error {
+	var failures []error
+	for _, peer := range s.Peers {
+		tip := s.Incoming[peer.ID]
+		sameSchedule := tip.Slot != 0 && s.Schedule.At != "" && tip.Slot == s.Schedule.LastSlot
+		if sameSchedule && tip.Commit != s.Applied[peer.ID] {
+			continue // The scheduled pass also handles blob downloads for this slot.
+		}
+		if tip.Commit == "" || s.ReviewIncoming[peer.ID] == tip.Commit {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := e.integrate(ctx, peer.ID, tip, nil, true)
+		if err != nil && !errors.Is(err, gitstore.ErrNeedsReview) {
+			failures = append(failures, fmt.Errorf("receive metadata from %s: %w", peer.Address, err))
+			continue
+		}
+		save := e.update(func(next *record) {
+			if next.Incoming[peer.ID] != tip {
+				return
+			}
+			if err != nil {
+				if next.ReviewIncoming == nil {
+					next.ReviewIncoming = map[string]string{}
+				}
+				next.ReviewIncoming[peer.ID] = tip.Commit
+			} else {
+				delete(next.Incoming, peer.ID)
+				delete(next.ReviewIncoming, peer.ID)
+			}
+		})
+		failures = append(failures, err, save)
+	}
+	return errors.Join(failures...)
+}
+
 func (e *Engine) Tick(ctx context.Context) error {
 	if err := e.lock(ctx); err != nil {
 		return err
@@ -187,7 +238,9 @@ func (e *Engine) Tick(ctx context.Context) error {
 	}
 	var metaErr error
 	if s := e.view(); s.Conflict == "" && (s.Fetch || s.Commit || s.Push) {
-		metaErr = e.runMetadata(ctx)
+		metaErr = e.runMetadata(ctx, nil)
+	} else if s.Conflict == "" && len(s.Incoming) > 0 {
+		metaErr = e.receivePublished(ctx, s)
 	}
 	maintenanceErr := e.maintenance(ctx, time.Now().UTC())
 	e.unlock()

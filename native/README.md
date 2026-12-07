@@ -54,11 +54,11 @@ If two older repos use the same port, stop the daemons serving one of them (incl
 
 Install the native arm64 APK. Tap **Set up storage access**. On GrapheneOS grant Storage Scopes for your chosen folder. Choose **Create repository** or **Open existing folder** in shared storage. Each repo keeps its files and Git state in that folder. Leave **Listen port** on **Auto** unless you need a specific port.
 
-Open the app with an enrolled repo to start its LAN peer service. Open **☰ → Daemon settings** to see **Daemon running** or **Daemon stopped**, with a **Stop daemon** or **Start daemon** button. Allow notifications to see the ongoing **muh-disk** notification. You can leave the app while the service listens and transfers. An explicit stop stays in effect until you start the service again. Android can delay scheduled work during deep sleep. After an Android force-stop, open the app again.
+Open the app with an enrolled repo to start its LAN peer service. Open **☰ → Daemon settings** to see **Daemon running** or **Daemon stopped**, with a **Stop daemon** or **Start daemon** button. The app offers notification permission when you open it with an enrolled repo. Under **Daemon settings**, tap **Enable daemon notifications** or **Daemon notification settings** to check the Android channel. If the notification is in the shade but its icon is hidden, check Android’s setting for hiding silent notification icons. Allow notifications to see the ongoing **muh-disk** notification. You can leave the app while the service listens and transfers. An explicit stop stays in effect until you start the service again. Android can delay scheduled work during deep sleep. After an Android force-stop, open the app again.
 
 The dashboard lists your repos. Tap a row to enter its repo, or the gear to open its settings. Each repo has **Manage peers**, **Whoami · identity and addresses**, **Receive files**, and **Transfer jobs**. Open **Repository settings** for MIME rules, original-file retention, the size threshold, device name, listen port, or daily schedule. The drawer contains the dashboard and device-wide daemon settings.
 
-**Recent events** stays at the bottom and scrolls independently. The dashboard shows events across repos with their paths. Inside a repo you see its own events. The log holds the latest 200 entries in memory while the app process runs. Blue marks information, green completion, amber waiting, and red errors. Each entry has a local timestamp. Scroll to the bottom to follow new events.
+**Recent events** stays at the bottom and scrolls independently. The dashboard shows events across repos with their paths. Inside a repo you see its own events. The log holds the latest 200 entries in memory while the app process runs. Blue marks information, green completion, amber waiting, and red errors. Each entry has a local timestamp. Scroll to the bottom to follow new events. Tap **Full log** for up to 2,000 recent events, including individual file paths during commit. Android Back or **Collapse** returns to the compact log.
 
 System Back closes the drawer or goes up one screen. On the dashboard press Back twice within two seconds to background the app. A running daemon continues serving repos.
 
@@ -106,7 +106,11 @@ Pair each device that should exchange files directly. For a phone, laptop and ta
 
 ## Working offline
 
+On Android, **Commit reviewed changes** starts a repo worker and returns to the repo immediately. You can navigate or background the app. **Recent events** shows staging counts, then fetch, local commit and publish. New blobs still need time to read and stage on the device. After staging and saving the pending metadata work, the daemon can retry after a restart. If Android kills the process earlier, review and submit again.
+
 `repo commit` stages local changes immediately. If a peer is unavailable, you can leave the pending work to the daemon. Repeated commit requests use the latest staged changes. Each repo runs its pending metadata work in fetch, commit, push order.
+
+With the daemon running, a paired peer’s publication is integrated on a background pass. Linux checks about every five seconds when idle. Android wakes its running daemon on arrival. The pack is already on the receiver, so the sender can disconnect. Clean changes and small files appear in the worktree. Blob contents still need **Receive files** or a scheduled download. If changes overlap, check `repo status` and use `repo fetch` to review the incoming history.
 
 Use `repo job list` to see transfers. You can `repo job pause RELPATH`, `repo job resume RELPATH` or `repo job cancel RELPATH`. Resume reuses verified blocks after interruption and checks an already matching destination file. If a different file occupies the path, move it aside and resume.
 
@@ -200,6 +204,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.11** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.12** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

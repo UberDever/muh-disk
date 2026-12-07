@@ -85,19 +85,31 @@ func (p *panel) backPage() string {
 
 func (p *panel) render(g layout.Context) {
 	paint.Fill(g.Ops, backgroundColor)
+	if p.logToggle.Clicked(g) {
+		p.fullLog = !p.fullLog
+		p.logScroll.Position = layout.Position{}
+	}
 	if p.menuButton.Clicked(g) {
+		p.fullLog = false
 		p.drawerOpen = !p.drawerOpen
 		p.drawerScroll.Position = layout.Position{}
 	}
 	parent := p.backPage()
-	if p.drawerOpen || parent != "" {
+	if p.fullLog || p.drawerOpen || parent != "" {
 		if _, back := g.Event(key.Filter{Name: key.NameBack}); back {
-			if p.drawerOpen {
+			if p.fullLog {
+				p.fullLog = false
+				p.logScroll.Position = layout.Position{}
+			} else if p.drawerOpen {
 				p.drawerOpen = false
 			} else {
 				p.goTo(parent)
 			}
 		}
+	}
+	if p.fullLog {
+		p.logPane(g)
+		return
 	}
 	layout.Flex{Axis: layout.Vertical}.Layout(g,
 		layout.Rigid(func(g layout.Context) layout.Dimensions {

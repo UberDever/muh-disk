@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -302,6 +303,65 @@ func (p *panel) repairPort(root string, port int) {
 	}()
 }
 
+// A reviewed commit belongs to the repository session, independent of the current view.
+func (p *panel) startReviewedCommit(deletes, restores []string) bool {
+	s := p.current
+	if s == nil || !s.committing.CompareAndSwap(false, true) {
+		return false
+	}
+	if !s.addWorker() {
+		s.committing.Store(false)
+		return false
+	}
+	events := &p.repos().events
+	events.add(s.root, logInfo, "Commit requested · waiting to stage local files")
+	go func() {
+		defer s.workersDone.Done()
+		defer notifyDeviceUI()
+		defer s.committing.Store(false)
+		if err := s.acquireService("Committing repository changes"); err != nil {
+			events.add(s.root, logError, err.Error())
+			return
+		}
+		defer func() {
+			if err := s.releaseService(); err != nil {
+				events.add(s.root, logError, err.Error())
+			}
+		}()
+		ctx, cancel := context.WithCancel(s.ctx)
+		defer cancel()
+		go watchService(ctx, cancel)
+		started := time.Now()
+		phase := func(name string) {
+			events.add(s.root, logInfo, name)
+			notifyDeviceUI()
+		}
+		var last time.Time
+		file := func(i, total int, path string) {
+			events.add(s.root, logDetail, fmt.Sprintf("Inspecting %d/%d · %s", i, total, path))
+			if time.Since(last) >= 3*time.Second || i == total {
+				phase(fmt.Sprintf("Staging local files · %d/%d", i, total))
+				last = time.Now()
+			}
+		}
+		msg, err := s.repo.CommitReviewed(ctx, deletes, restores, file, phase)
+		if err != nil {
+			if msg != "" {
+				msg += "\n"
+			}
+			events.add(s.root, logError, fmt.Sprintf("After %s · %s%s", time.Since(started).Round(time.Millisecond), msg, err))
+		} else {
+			events.add(s.root, logOK, fmt.Sprintf("Finished in %s · %s", time.Since(started).Round(time.Millisecond), msg))
+		}
+		if err != nil && ctx.Err() == nil {
+			if st, snapErr := s.repo.Snapshot(); snapErr == nil && hasWork(st) {
+				continueWork(s, false)
+			}
+		}
+	}()
+	return true
+}
+
 func (p *panel) run(label string, background bool, args ...string) {
 	p.runFor(p.current, label, background, args...)
 }
@@ -497,7 +557,7 @@ func (p *panel) accept(r outcome) {
 
 func hasWork(status engine.Status) bool {
 	conflict := slices.ContainsFunc(status.Pending, func(p string) bool { return strings.HasPrefix(p, "resolve ") })
-	if len(status.Pending) > 0 && !conflict {
+	if !conflict && slices.ContainsFunc(status.Pending, func(p string) bool { return !strings.HasPrefix(p, "review incoming metadata") }) {
 		return true
 	}
 	for _, job := range status.Jobs {

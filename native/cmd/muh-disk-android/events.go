@@ -11,6 +11,7 @@ import (
 type eventKind string
 
 const (
+	logDetail  eventKind = "Detail"
 	logInfo    eventKind = "Info"
 	logOK      eventKind = "Done"
 	logWait    eventKind = "Waiting"
@@ -25,8 +26,10 @@ type activityEvent struct {
 }
 
 type eventHistory struct {
-	mu      sync.Mutex
-	entries []activityEvent
+	mu        sync.Mutex
+	entries   []activityEvent
+	full      []activityEvent
+	fullStart int
 }
 
 func (h *eventHistory) add(root string, kind eventKind, text string) {
@@ -35,10 +38,21 @@ func (h *eventHistory) add(root string, kind eventKind, text string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	e := activityEvent{time.Now(), kind, root, text}
+	const fullLimit = 2000
+	if len(h.full) < fullLimit {
+		h.full = append(h.full, e)
+	} else {
+		h.full[h.fullStart] = e
+		h.fullStart = (h.fullStart + 1) % fullLimit
+	}
+	if kind == logDetail {
+		return
+	}
 	if len(h.entries) == eventLimit {
 		h.entries = slices.Delete(h.entries, 0, 1)
 	}
-	h.entries = append(h.entries, activityEvent{time.Now(), kind, root, text})
+	h.entries = append(h.entries, e)
 }
 
 func (h *eventHistory) list(root string) []activityEvent {
@@ -46,6 +60,19 @@ func (h *eventHistory) list(root string) []activityEvent {
 	defer h.mu.Unlock()
 	var entries []activityEvent
 	for _, e := range h.entries {
+		if root == "" || root == e.root {
+			entries = append(entries, e)
+		}
+	}
+	return entries
+}
+
+func (h *eventHistory) details(root string) []activityEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var entries []activityEvent
+	for i := range h.full {
+		e := h.full[(h.fullStart+i)%len(h.full)]
 		if root == "" || root == e.root {
 			entries = append(entries, e)
 		}

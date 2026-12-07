@@ -83,7 +83,7 @@ public final class TransferService extends Service {
         if (!(c instanceof Activity)) return;
         Activity activity = (Activity)c;
         activity.runOnUiThread(() -> {
-            if (activity.isFinishing() || activity.isDestroyed() || notificationsEnabled(activity)) return;
+            if (activity.isFinishing() || activity.isDestroyed() || (firstOffer && notificationsEnabled(activity))) return;
             SharedPreferences prefs = preferences(activity);
             boolean asked = prefs.getBoolean("notificationsOffered", false);
             boolean needsPermission = Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(
@@ -198,15 +198,16 @@ public final class TransferService extends Service {
         PendingIntent open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Intent stopIntent = new Intent(this, TransferService.class).setAction(STOP);
         PendingIntent stop = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(this, CHANNEL)
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_upload_done)
                 .setContentTitle("muh-disk")
                 .setContentText(label)
                 .setContentIntent(open)
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
                 .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .build();
+                .setOnlyAlertOnce(true);
+        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        Notification notification = builder.build();
         startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
     }
 

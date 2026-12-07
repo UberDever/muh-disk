@@ -67,6 +67,8 @@ type panel struct {
 	menuButton, dismissDrawer                                widget.Clickable
 	detailParents                                            map[string]string
 	logScroll                                                widget.List
+	fullLog                                                  bool
+	logToggle                                                widget.Clickable
 	logScope                                                 string
 	logZone                                                  *time.Location
 	notificationsChecked, notificationsBlocked               bool
@@ -158,6 +160,12 @@ func (p *panel) display() {
 					draining = false
 				}
 			}
+			if p.view != 0 && !p.notificationsChecked && len(p.locations.Folders) > 0 {
+				p.notificationsChecked = true
+				if err := offerDaemonNotifications(p.view); err != nil {
+					p.feedback(err.Error(), true)
+				}
+			}
 			p.render(g)
 			ev.Frame(g.Ops)
 		}
@@ -170,6 +178,7 @@ func (p *panel) goTo(page string) {
 		p.viewGeneration++
 		p.viewSession = p.current
 	}
+	p.fullLog = false
 	p.page = page
 	p.drawerOpen = false
 	if page == "schedule" {
@@ -340,6 +349,9 @@ func counted(n int, noun string) string {
 }
 func (p *panel) overview(g layout.Context) {
 	p.note(strings.Join([]string{p.state.Name, counted(len(p.state.Peers), "peer"), counted(len(p.state.Blobs), "media file")}, "  ·  "))
+	if p.current.committing.Load() {
+		p.note("Commit running in the background · see Recent events")
+	}
 	if len(p.state.Pending) > 0 {
 		p.note("Pending: " + strings.Join(p.state.Pending, ", "))
 	}
@@ -357,7 +369,7 @@ func (p *panel) overview(g layout.Context) {
 	} else if p.state.LastError != "" && len(p.state.Pending) > 0 {
 		p.label(p.state.LastError, 14, errorColor, font.Normal)
 	}
-	p.button(g, "review", "Status and commit", true, p.busy == "", func() { p.enterPage("review", "repo"); p.run("Checking local changes…", false, "repo", "review") })
+	p.button(g, "review", "Status and commit", true, p.busy == "" && !p.current.committing.Load(), func() { p.enterPage("review", "repo"); p.run("Checking local changes…", false, "repo", "review") })
 	p.act(g, "sync", "Sync metadata with peers", false, true, "repo", "sync")
 	p.act(g, "fetch", "Fetch metadata from peers", false, true, "repo", "fetch")
 	p.act(g, "publish", "Push metadata to peers", false, true, "repo", "push")
@@ -518,15 +530,20 @@ func (p *panel) review(g layout.Context) {
 		})
 	}
 	p.button(g, "commit", "Commit reviewed changes", true, p.busy == "" && p.reviewed, func() {
-		args := []string{"repo", "commit"}
+		var deletes, restores []string
 		for _, d := range p.choices {
 			if d.selected.Value {
-				args = append(args, d.flag, d.path)
+				if d.flag == "--delete" {
+					deletes = append(deletes, d.path)
+				} else {
+					restores = append(restores, d.path)
+				}
 			}
 		}
-		p.clearDecisions()
-		p.goTo("repo")
-		p.run("Committing changes…", true, args...)
+		if p.startReviewedCommit(deletes, restores) {
+			p.clearDecisions()
+			p.goTo("repo")
+		}
 	})
 	p.act(g, "review-again", "Refresh review", false, false, "repo", "review")
 }

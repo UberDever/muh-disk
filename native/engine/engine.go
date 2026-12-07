@@ -69,6 +69,7 @@ type record struct {
 	Published           content.Tip
 	Sent                map[string]string
 	Incoming            map[string]content.Tip
+	ReviewIncoming      map[string]string `json:",omitempty"`
 	Applied             map[string]string
 	Jobs                []Job
 }
@@ -361,6 +362,15 @@ func (e *Engine) Snapshot() (Status, error) {
 	}
 	s := e.view()
 	v := Status{MetadataFormat: metadataformat.Current, Schedule: e.ScheduleStatus(), Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: e.TransferJobs(), LastError: s.LastError}
+	for _, peer := range s.Peers {
+		if tip := s.Incoming[peer.ID]; tip.Commit != "" && tip.Commit != s.Applied[peer.ID] {
+			if s.ReviewIncoming[peer.ID] == tip.Commit {
+				v.Pending = append(v.Pending, "review incoming metadata from "+peer.Address+" with repo fetch")
+			} else {
+				v.Pending = append(v.Pending, "incoming metadata from "+peer.Address)
+			}
+		}
+	}
 	if s.Fetch {
 		v.Pending = append(v.Pending, "fetch")
 	}

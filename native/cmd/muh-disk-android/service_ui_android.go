@@ -84,12 +84,6 @@ func (p *panel) daemonControls(g layout.Context) {
 			p.daemonDetail = err.Error()
 		}
 		if state == "running" || state == "starting" {
-			if p.view != 0 && !p.notificationsChecked {
-				p.notificationsChecked = true
-				if offerErr := offerDaemonNotifications(p.view); offerErr != nil {
-					p.daemonDetail = offerErr.Error()
-				}
-			}
 			allowed, checkErr := daemonNotificationsEnabled()
 			p.notificationsBlocked = checkErr == nil && !allowed
 		} else {
@@ -116,7 +110,13 @@ func (p *panel) daemonControls(g layout.Context) {
 	}
 	if p.notificationsBlocked {
 		p.note("Android is hiding the daemon notification.")
-		p.button(g, "notify-daemon", "Enable daemon notifications", false, p.view != 0, func() {
+	}
+	if p.daemonStatus == "running" || p.daemonStatus == "starting" {
+		label := "Daemon notification settings"
+		if p.notificationsBlocked {
+			label = "Enable daemon notifications"
+		}
+		p.button(g, "notify-daemon", label, false, p.view != 0, func() {
 			if err := notificationSettings(p.view); err != nil {
 				p.feedback(err.Error(), true)
 			}

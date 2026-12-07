@@ -304,6 +304,16 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 }
 
 func ScanDecisions(ctx context.Context, root string, n *content.Node, deletes, restores []string, rules Rules) ([]string, error) {
+	return scanDecisions(ctx, root, n, deletes, restores, rules, false, nil, nil)
+}
+
+// StageReviewed saves the reviewed files and representation changes in one Git index write.
+func StageReviewed(ctx context.Context, root string, n *content.Node, deletes, restores []string, rules Rules, progress func(int, int, string), phase func(string)) error {
+	_, err := scanDecisions(ctx, root, n, deletes, restores, rules, true, progress, phase)
+	return err
+}
+
+func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, restores []string, rules Rules, stageAll bool, progress func(int, int, string), phase func(string)) ([]string, error) {
 	if rules.MinBytes < 0 {
 		return nil, errors.New("minimum blob size must be nonnegative")
 	}
@@ -343,7 +353,12 @@ func ScanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 			cs.stage = append(cs.stage, p)
 		}
 	}
+	index := 0
 	for p := range s.local {
+		index++
+		if progress != nil {
+			progress(index, len(s.local), p)
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -353,6 +368,9 @@ func ScanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 		if err := cs.record(ctx, root, p, s, n, rules); err != nil {
 			return nil, err
 		}
+	}
+	if phase != nil {
+		phase("Saving file metadata and Git index")
 	}
 	for p, raw := range cs.write {
 		if err := putRecord(root, p, raw); err != nil {
@@ -366,7 +384,7 @@ func ScanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 		cs.stage = append(cs.stage, p)
 	}
 	slices.Sort(cs.stage)
-	if len(cs.untrack) > 0 || len(cs.origins) > 0 {
+	if stageAll || len(cs.untrack) > 0 || len(cs.origins) > 0 {
 		// Commit representation changes to the index together. The worktree
 		// continues to contain the original media file.
 		if err := gitstore.StageChanges(root, cs.stage, cs.untrack); err != nil {

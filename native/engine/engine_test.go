@@ -97,7 +97,14 @@ func TestOfflineCommitManualPullAndReceipt(t *testing.T) {
 	if err := a.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	cmd(b, "repo", "sync")
+	// The receiver must discover the deposited pack on its next ordinary
+	// daemon pass, even with no schedule and without an explicit fetch.
+	if err := b.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.view().Incoming) != 0 {
+		t.Fatal("daemon left received publication pending")
+	}
 	data, err := os.ReadFile(filepath.Join(b.root, "note.txt"))
 	if err != nil || string(data) != "second" {
 		t.Fatalf("staging boundary: %q, %v", data, err)
