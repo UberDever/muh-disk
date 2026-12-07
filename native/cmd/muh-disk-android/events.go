@@ -89,6 +89,13 @@ func (s *session) traced(ctx context.Context) context.Context {
 	if s.events == nil {
 		return ctx
 	}
+	ctx = engine.WithWorkReport(ctx, func(msg string, err error) {
+		if err != nil {
+			s.events.add(s.root, logWait, msg+" · "+err.Error())
+			return
+		}
+		s.events.add(s.root, logOK, msg)
+	})
 	return engine.WithTrace(ctx, func(msg string) { s.events.add(s.root, logDetail, msg) })
 }
 

@@ -340,7 +340,7 @@ func (e *Engine) runAutomatic(ctx context.Context, available []content.Peer, slo
 	} else {
 		failures = append(failures, headErr)
 	}
-	plan, planErr := e.planAutomaticPulls(ctx, &result)
+	plan, planErr := e.planMissingPulls(ctx, &result, true)
 	e.unlock()
 	if planErr != nil {
 		failures = append(failures, planErr)
@@ -409,7 +409,7 @@ func (e *Engine) fetchScheduled(ctx context.Context, peer content.Peer, slot int
 // Queue only missing paths. Preserve local custody records (including TTL
 // removals), existing files and explicit manual pause/cancel decisions. Jobs
 // survive process death and can only restart automatically on an eligible LAN.
-func (e *Engine) planAutomaticPulls(ctx context.Context, result *updateResult) ([]catalog.Blob, error) {
+func (e *Engine) planMissingPulls(ctx context.Context, result *updateResult, scheduled bool) ([]catalog.Blob, error) {
 	blobs, err := catalog.List(e.root)
 	if err != nil {
 		return nil, err
@@ -444,6 +444,10 @@ func (e *Engine) planAutomaticPulls(ctx context.Context, result *updateResult) (
 			}
 			if j.CID == b.CID {
 				if j.Scheduled && j.State != "received" {
+					if !scheduled {
+						j.Scheduled = false
+						queue = append(queue, j)
+					}
 					plan = append(plan, b)
 				}
 				continue
@@ -461,7 +465,7 @@ func (e *Engine) planAutomaticPulls(ctx context.Context, result *updateResult) (
 			continue
 		}
 		plan = append(plan, b)
-		queue = append(queue, Job{Path: b.Path, CID: b.CID, Size: b.Size, Scheduled: true, State: "queued"})
+		queue = append(queue, Job{Path: b.Path, CID: b.CID, Size: b.Size, Scheduled: scheduled, State: "queued"})
 	}
 	if len(queue) == 0 {
 		return plan, nil

@@ -58,9 +58,13 @@ func canonicalArgs(args []string) []string {
 
 func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	root := "."
+	async := false
 	verbose := false
 	for len(args) > 0 {
 		switch args[0] {
+		case "--async":
+			async = true
+			args = args[1:]
 		case "-v", "--verbose":
 			verbose = true
 			args = args[1:]
@@ -135,6 +139,30 @@ parsed:
 		return fmt.Errorf("unknown command %q; run muh-disk --help", name)
 	}
 	params := args[parts:]
+	if async {
+		if nested {
+			args = args[1:]
+		}
+		if _, err := parseBackground(args); err != nil {
+			return err
+		}
+		root, err := filepath.Abs(root)
+		if err != nil {
+			return err
+		}
+		addr, err := controlAddress(root)
+		if err != nil {
+			return err
+		}
+		reply, served, err := localRequest(ctx, addr, append([]string{"background"}, args...))
+		if err != nil {
+			return err
+		}
+		if !served {
+			return errors.New("start the repository daemon with muh-disk daemon run before using --async")
+		}
+		return consume(out, reply)
+	}
 	bootStatus := name == "daemon status" && len(params) > 0 && params[0] == "--boot"
 	if name == "daemon install" || name == "daemon uninstall" || bootStatus {
 		if bootStatus {
@@ -528,6 +556,7 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	diag = &daemonLog{w: diag}
+	wakeWork := make(chan struct{}, 1)
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- e.ServeListener(ctx, peerListener) }()
 	var workers sync.WaitGroup
@@ -537,6 +566,19 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 		defer workers.Done()
 		serveLocal(ctx, ln, func(ctx context.Context, args []string) result {
 			switch {
+			case len(args) > 0 && args[0] == "background":
+				req, err := parseBackground(args[1:])
+				if err == nil {
+					err = e.QueueWork(req)
+				}
+				if err != nil {
+					return result{Error: err.Error()}
+				}
+				select {
+				case wakeWork <- struct{}{}:
+				default:
+				}
+				return result{Output: "Queued " + req.Action + ". See repo status --summary and repo job list."}
 			case len(args) == 2 && args[0] == "daemon" && args[1] == "status":
 				return result{Output: daemonPID()}
 			case len(args) == 2 && args[0] == "daemon" && args[1] == "stop":
@@ -594,6 +636,7 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 			select {
 			case <-ctx.Done():
 				return
+			case <-wakeWork:
 			case <-timer.C:
 			}
 		}
@@ -606,4 +649,43 @@ func daemon(ctx context.Context, root string, addr *net.UnixAddr, diag io.Writer
 		return nil
 	}
 	return err
+}
+
+func parseBackground(args []string) (engine.WorkRequest, error) {
+	var req engine.WorkRequest
+	if len(args) >= 2 {
+		switch strings.Join(args[:2], " ") {
+		case "repo fetch", "repo push", "repo sync":
+			if len(args) == 2 {
+				req.Action = args[1]
+				return req, nil
+			}
+		case "blob pull":
+			req.Action = "pull"
+			req.Selectors = args[2:]
+			return req, nil
+		case "repo commit":
+			req.Action = "commit"
+			for i := 2; i < len(args); i++ {
+				switch args[i] {
+				case "--receive":
+					req.Action = "commit and receive"
+				case "--delete", "--restore":
+					if i+1 == len(args) {
+						return req, fmt.Errorf("%s needs a relative path", args[i])
+					}
+					if args[i] == "--delete" {
+						req.Deletes = append(req.Deletes, args[i+1])
+					} else {
+						req.Restores = append(req.Restores, args[i+1])
+					}
+					i++
+				default:
+					return req, fmt.Errorf("unknown background commit option %q", args[i])
+				}
+			}
+			return req, nil
+		}
+	}
+	return req, errors.New("use --async with repo fetch, repo push, repo sync, repo commit [--receive], or repo blob pull")
 }

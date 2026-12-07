@@ -64,6 +64,9 @@ type record struct {
 	Detached            bool
 	Rules               catalog.Rules
 	Peers               []content.Peer
+	BackgroundCommit    bool          `json:",omitempty"`
+	Requests            []WorkRequest `json:",omitempty"`
+	RetryConflict       string        `json:",omitempty"`
 	Fetch, Commit, Push bool
 	Conflict, LastError string
 	Published           content.Tip
@@ -82,6 +85,7 @@ type Engine struct {
 	root, statePath string
 	identity        repoIdentity
 	node            *content.Node
+	stateWrite      sync.Mutex
 	mu              sync.Mutex
 	state           record
 	serial          chan struct{}
@@ -302,9 +306,10 @@ func (e *Engine) Close() error { e.stop(); e.node.Close(); return nil }
 
 // update replaces the in-memory view only after the new state has reached disk.
 func (e *Engine) update(fn func(*record)) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	b, err := json.Marshal(e.state)
+	e.stateWrite.Lock()
+	defer e.stateWrite.Unlock()
+	before := e.view()
+	b, err := json.Marshal(before)
 	if err != nil {
 		return err
 	}
@@ -313,7 +318,7 @@ func (e *Engine) update(fn func(*record)) error {
 		return err
 	}
 	fn(&s)
-	if reflect.DeepEqual(s, e.state) {
+	if reflect.DeepEqual(s, before) {
 		return nil
 	}
 	if err = e.CheckIdentity(); err != nil {
@@ -322,7 +327,9 @@ func (e *Engine) update(fn func(*record)) error {
 	if err = atomicRecord(e.statePath, s); err != nil {
 		return err
 	}
+	e.mu.Lock()
 	e.state = s
+	e.mu.Unlock()
 	return nil
 }
 
@@ -372,6 +379,9 @@ func (e *Engine) snapshot(includeReceipts bool) (Status, error) {
 				v.Pending = append(v.Pending, "incoming metadata from "+peer.Address)
 			}
 		}
+	}
+	for _, request := range s.Requests {
+		v.Pending = append(v.Pending, "queued "+request.Action)
 	}
 	if s.Fetch {
 		v.Pending = append(v.Pending, "fetch")

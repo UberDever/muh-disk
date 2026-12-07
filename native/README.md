@@ -116,6 +116,12 @@ With the daemon running, a paired peer’s publication is integrated on a backgr
 
 Use `repo job list` to see transfers. You can `repo job pause RELPATH`, `repo job resume RELPATH` or `repo job cancel RELPATH`. Resume reuses verified blocks after interruption and checks an already matching destination file. If a different file occupies the path, move it aside and resume.
 
+### Background sync
+
+On Android, tap **Status and commit → Commit and receive missing files**. The app saves the request in the repo, stages your reviewed changes, fetches, commits, pushes and queues missing blobs. You can switch screens or lock the phone. **Fetch**, **Push**, **Sync metadata** and **Receive all** also run in the background. Recent events shows results, Full log shows individual phases and Transfer jobs shows download progress.
+
+With a running Linux daemon, `muh-disk --async repo commit --receive` requests the same workflow. Use `--async repo fetch`, `--async repo push` or `--async repo blob pull '*.jpg'` for individual steps. The command returns after the daemon saves the request. Use `repo status --summary` for pending work and `repo job list --tag unfinished` for transfers. Saved requests resume when the daemon runs again. A real integration conflict needs a decision before dependent work continues.
+
 ### Observing transfers
 
 ```sh
@@ -223,6 +229,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.15** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.16** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

@@ -74,6 +74,11 @@ func (e *Engine) queuePull(ctx context.Context, selectors []string) (pullPlan, e
 		return plan, err
 	}
 	defer e.unlock()
+	return e.queuePullLocked(ctx, selectors)
+}
+
+func (e *Engine) queuePullLocked(ctx context.Context, selectors []string) (pullPlan, error) {
+	var plan pullPlan
 	if e.view().Detached {
 		return plan, ErrDetached
 	}

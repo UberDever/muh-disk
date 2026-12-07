@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"gioui.org/app"
-	"gioui.org/layout"
 	"gioui.org/widget"
 	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/engine"
@@ -96,23 +94,23 @@ type outcome struct {
 	view                uint64
 	registry            bool
 
-	mimeAction               string
-	mimeRules                []string
-	foundPeer, probeText     string
-	savedInvite              string
-	jobsUpdated, queuedFiles bool
-	locations                places
-	review                   bool
-	changes                  []string
-	session                  *session
-	opened                   bool
-	closed                   bool
-	keepPage                 bool
-	passive                  bool
-	refreshed                bool
-	status                   engine.Status
-	text                     string
-	err                      error
+	mimeAction           string
+	mimeRules            []string
+	foundPeer, probeText string
+	savedInvite          string
+	jobsUpdated          bool
+	locations            places
+	review               bool
+	changes              []string
+	session              *session
+	opened               bool
+	closed               bool
+	keepPage             bool
+	passive              bool
+	refreshed            bool
+	status               engine.Status
+	text                 string
+	err                  error
 }
 
 func (r outcome) logResult(history *eventHistory, root string) {
@@ -306,63 +304,42 @@ func (p *panel) repairPort(root string, port int) {
 	}()
 }
 
-// A reviewed commit belongs to the repository session, independent of the current view.
-func (p *panel) startReviewedCommit(deletes, restores []string) bool {
-	s := p.current
-	if s == nil || !s.committing.CompareAndSwap(false, true) {
-		return false
-	}
+// Keep the service alive from the tap until the retry worker takes ownership.
+func (p *panel) queueButton(s *session, label string, request engine.WorkRequest) bool {
 	if !s.addWorker() {
-		s.committing.Store(false)
 		return false
 	}
-	events := &p.repos().events
-	events.add(s.root, logDetail, "Commit requested · waiting to stage local files")
+	if err := s.acquireService(label); err != nil {
+		s.workersDone.Done()
+		p.feedback("Could not start background work: "+err.Error(), true)
+		return false
+	}
+	// Only submissions are ordered here. The engine executes the saved requests
+	// separately, so a slow peer never holds a later tap in the window.
+	s.serviceMu.Lock()
+	previous := s.submitted
+	saved := make(chan struct{})
+	s.submitted = saved
+	s.serviceMu.Unlock()
+	s.events.add(s.root, logInfo, label+" requested")
 	go func() {
 		defer s.workersDone.Done()
 		defer notifyDeviceUI()
-		defer s.committing.Store(false)
-		if err := s.acquireService("Committing repository changes"); err != nil {
-			events.add(s.root, logError, err.Error())
+		defer s.releaseService()
+		defer close(saved)
+		if previous != nil {
+			<-previous
+		}
+		if err := s.repo.QueueWork(request); err != nil {
+			s.events.add(s.root, logError, "Could not queue "+label+": "+err.Error())
 			return
 		}
-		defer func() {
-			if err := s.releaseService(); err != nil {
-				events.add(s.root, logError, err.Error())
-			}
-		}()
-		ctx, cancel := context.WithCancel(s.ctx)
-		defer cancel()
-		go watchService(ctx, cancel)
-		started := time.Now()
-		phase := func(name string) {
-			events.add(s.root, logDetail, name)
-			notifyDeviceUI()
-		}
-		var last time.Time
-		file := func(i, total int, path string) {
-			events.add(s.root, logDetail, fmt.Sprintf("Inspecting %d/%d · %s", i, total, path))
-			if time.Since(last) >= 3*time.Second || i == total {
-				phase(fmt.Sprintf("Staging local files · %d/%d", i, total))
-				last = time.Now()
-			}
-		}
-		ctx = s.traced(ctx)
-		msg, err := s.repo.CommitReviewed(ctx, deletes, restores, file, phase)
-		if err != nil {
-			if msg != "" {
-				msg += "\n"
-			}
-			events.add(s.root, logError, fmt.Sprintf("After %s · %s%s", time.Since(started).Round(time.Millisecond), msg, err))
-		} else {
-			events.add(s.root, logOK, fmt.Sprintf("Finished in %s · %s", time.Since(started).Round(time.Millisecond), msg))
-		}
-		if err != nil && ctx.Err() == nil {
-			if st, snapErr := s.repo.Snapshot(); snapErr == nil && hasWork(st) {
-				continueWork(s, false)
-			}
-		}
+		s.serviceMu.Lock()
+		s.held = false
+		s.serviceMu.Unlock()
+		continueWork(s, true)
 	}()
+	p.hold = false
 	return true
 }
 
@@ -373,6 +350,16 @@ func (p *panel) run(label string, background bool, args ...string) {
 func (p *panel) runFor(s *session, label string, background bool, args ...string) {
 	if s == nil || p.busy != "" {
 		return
+	}
+	if background && len(args) >= 2 {
+		switch {
+		case args[0] == "repo" && (args[1] == "sync" || args[1] == "fetch" || args[1] == "push"):
+			p.queueButton(s, label, engine.WorkRequest{Action: args[1]})
+			return
+		case args[0] == "blob" && args[1] == "pull":
+			p.queueButton(s, label, engine.WorkRequest{Action: "pull", Selectors: slices.Clone(args[2:])})
+			return
+		}
 	}
 	if len(args) == 2 && args[0] == "repo" && args[1] == "delete" {
 		p.busy = label
@@ -402,21 +389,16 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 		}
 		var msg string
 		var err error
-		isPull := len(args) >= 2 && args[0] == "blob" && args[1] == "pull"
 		isJob := len(args) == 3 && args[0] == "job"
-		if isPull || isJob {
-			if isPull {
-				msg, err = s.repo.QueuePull(ctx, args[2:]...)
-			} else {
-				msg, err = s.repo.QueueJob(ctx, args[1], args[2])
-			}
+		if isJob {
+			msg, err = s.repo.QueueJob(ctx, args[1], args[2])
 			if background {
 				if err == nil && ctx.Err() == nil && hasWork(engine.Status{Jobs: s.repo.TransferJobs()}) {
 					continueWork(s, true)
 				}
 				err = errors.Join(err, s.releaseService())
 			}
-			deliver(outcome{session: s, jobsUpdated: true, queuedFiles: isPull && err == nil, text: msg, err: err})
+			deliver(outcome{session: s, jobsUpdated: true, text: msg, err: err})
 			return
 		}
 		if len(args) == 2 && args[0] == "repo" && args[1] == "review" {
@@ -530,10 +512,7 @@ func (p *panel) accept(r outcome) {
 		}
 		p.foundPeer, p.probeText = "", ""
 	}
-	if r.queuedFiles && selected && p.page == "blobs" {
-		p.chooseFiles = false
-		p.scroll.Position = layout.Position{}
-	}
+
 	if r.mimeAction != "" && r.err == nil && p.current == r.session {
 		p.mimeList = r.mimeRules
 		if r.mimeAction != "list" {
@@ -680,12 +659,22 @@ func continueWork(s *session, immediate bool) {
 			}
 			remaining := false
 			if ctx.Err() == nil {
-				s.withPass(ctx, func(ctx context.Context) { _ = s.repo.Tick(ctx) })
-				st, err := s.repo.Snapshot()
-				if err == nil {
-					remaining = hasWork(st)
-					notifyDeviceUI()
-				}
+				s.withPass(ctx, func(ctx context.Context) {
+					if err := s.repo.Tick(ctx); err != nil && ctx.Err() == nil {
+						s.serviceMu.Lock()
+						if err.Error() != s.workIssue {
+							s.events.add(s.root, logError, err.Error())
+						}
+						s.workIssue = err.Error()
+						s.serviceMu.Unlock()
+					} else if err == nil {
+						s.serviceMu.Lock()
+						s.workIssue = ""
+						s.serviceMu.Unlock()
+					}
+				})
+				remaining = s.repo.HasBackgroundWork()
+				notifyDeviceUI()
 			}
 			// A new enqueue can wake this worker while its last snapshot is finishing.
 			// Check the buffered wake and clear ownership under the same lock as enqueue.

@@ -347,9 +347,7 @@ func counted(n int, noun string) string {
 }
 func (p *panel) overview(g layout.Context) {
 	p.note(strings.Join([]string{p.state.Name, counted(len(p.state.Peers), "peer"), counted(len(p.state.Blobs), "media file")}, "  ·  "))
-	if p.current.committing.Load() {
-		p.note("Commit running in the background · see Recent events")
-	}
+
 	if len(p.state.Pending) > 0 {
 		p.note("Pending: " + strings.Join(p.state.Pending, ", "))
 	}
@@ -367,7 +365,7 @@ func (p *panel) overview(g layout.Context) {
 	} else if p.state.LastError != "" && len(p.state.Pending) > 0 {
 		p.label(p.state.LastError, 14, errorColor, font.Normal)
 	}
-	p.button(g, "review", "Status and commit", true, p.busy == "" && !p.current.committing.Load(), func() { p.enterPage("review", "repo"); p.run("Checking local changes…", false, "repo", "review") })
+	p.button(g, "review", "Status and commit", true, p.busy == "", func() { p.enterPage("review", "repo"); p.run("Checking local changes…", false, "repo", "review") })
 	p.act(g, "sync", "Sync metadata with peers", false, true, "repo", "sync")
 	p.act(g, "fetch", "Fetch metadata from peers", false, true, "repo", "fetch")
 	p.act(g, "publish", "Push metadata to peers", false, true, "repo", "push")
@@ -527,7 +525,7 @@ func (p *panel) review(g layout.Context) {
 			return check.Layout(g)
 		})
 	}
-	p.button(g, "commit", "Commit reviewed changes", true, p.busy == "" && p.reviewed, func() {
+	submit := func(action, label string) {
 		var deletes, restores []string
 		for _, d := range p.choices {
 			if d.selected.Value {
@@ -538,11 +536,13 @@ func (p *panel) review(g layout.Context) {
 				}
 			}
 		}
-		if p.startReviewedCommit(deletes, restores) {
+		if p.queueButton(p.current, label, engine.WorkRequest{Action: action, Deletes: deletes, Restores: restores}) {
 			p.clearDecisions()
 			p.goTo("repo")
 		}
-	})
+	}
+	p.button(g, "commit-and-receive", "Commit and receive missing files", true, p.busy == "" && p.reviewed, func() { submit("commit and receive", "Commit and receive") })
+	p.button(g, "commit", "Commit reviewed changes", false, p.busy == "" && p.reviewed, func() { submit("commit", "Commit") })
 	p.act(g, "review-again", "Refresh review", false, false, "repo", "review")
 }
 func (p *panel) blobs(g layout.Context) {

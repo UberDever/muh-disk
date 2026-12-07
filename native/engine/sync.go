@@ -35,7 +35,12 @@ func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, provid
 	}
 	if err != nil {
 		if !automatic && errors.Is(err, gitstore.ErrConflict) {
-			if save := e.update(func(s *record) { s.Conflict = id; s.Commit = false; s.Push = false; s.LastError = err.Error() }); save != nil {
+			if save := e.update(func(s *record) {
+				s.Conflict = id
+				s.Commit = s.BackgroundCommit
+				s.Push = false
+				s.LastError = err.Error()
+			}); save != nil {
 				return errors.Join(err, save)
 			}
 		}
@@ -167,7 +172,7 @@ func (e *Engine) metadata(ctx context.Context, phase func(string)) error {
 		if err := gitstore.Commit(e.root, "Update files and blob metadata"); err != nil {
 			return err
 		}
-		if err := e.update(func(s *record) { s.Commit = false; s.Push = true }); err != nil {
+		if err := e.update(func(s *record) { s.Commit = false; s.BackgroundCommit = false; s.Push = true }); err != nil {
 			return err
 		}
 	}
@@ -269,10 +274,8 @@ func (e *Engine) Tick(ctx context.Context) error {
 		e.unlock()
 		return ErrDetached
 	}
-	var metaErr error
-	if s := e.view(); s.Conflict == "" && (s.Fetch || s.Commit || s.Push) {
-		metaErr = e.runMetadata(ctx, TraceSink(ctx))
-	} else if s.Conflict == "" && len(s.Incoming) > 0 {
+	metaErr := e.runQueuedWork(ctx)
+	if s := e.view(); metaErr == nil && s.Conflict == "" && len(s.Incoming) > 0 {
 		metaErr = e.receivePublished(ctx, s)
 	}
 	maintenanceErr := e.maintenance(ctx, time.Now().UTC())

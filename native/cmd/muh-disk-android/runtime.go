@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
+
 	"time"
 
 	"github.com/UberDever/muh-disk/native/engine"
@@ -46,7 +46,7 @@ func (g *serviceGroup) release() error {
 }
 
 type session struct {
-	committing  atomic.Bool
+	submitted   chan struct{} // Last save requested by an Activity.
 	events      *eventHistory
 	repo        *engine.Engine
 	ctx         context.Context

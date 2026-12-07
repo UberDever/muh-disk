@@ -21,7 +21,7 @@ var commands = []usage{
 	{"repo list", "", "List the paths registered by this Linux user."},
 	{"repo status", "[--summary]", "Show pending sync, local TTL, and prospective changes. Missing paths need an explicit repo commit --delete RELPATH. If you put a deleted file back, use repo commit --restore RELPATH. Use --summary to skip scanning local files."},
 	{"repo review", "", "Print only the local file changes included in repo status. This read-only preview is optional."},
-	{"repo commit", "[--delete RELPATH | --restore RELPATH]...", "Stage local changes, fetch peer metadata, commit and publish. Offline work stays queued. Use --delete for each intentionally removed path, or --restore to add a previously deleted file back. Repeat a flag for multiple paths, e.g. repo commit --delete a.jpg --delete b.jpg. Repeated commit requests replace pending commit work."},
+	{"repo commit", "[--delete RELPATH | --restore RELPATH]...", "Stage local changes, fetch peer metadata, commit and publish. Offline work stays queued. Use --delete for each intentionally removed path, or --restore to add a previously deleted file back. Repeat a flag for multiple paths, e.g. repo commit --delete a.jpg --delete b.jpg. With a running daemon, muh-disk --async repo commit --receive queues fetch, commit, push and receipt of missing files."},
 	{"repo sync", "", "Fetch and publish committed metadata, including delivery receipts. The result shows whether your local commit changed and how many peers received an update. Use repo commit to record new local edits. Use repo blob pull to receive file contents stored as blobs."},
 	{"repo open", "[PATH]", "Register an existing native worktree in the local repository list. Use -C PATH or cd PATH to target it in future commands."},
 	{"repo update", "[--device NAME] [--mime CSV] [--min-bytes N] [--original-ttl full|Nd|none] [--schedule HH:MM|off]", "With no arguments, show this repo’s local settings. Combine options to save them together. Example: muh-disk repo update --original-ttl 7d --schedule 21:30. Full keeps originals and allows delivery receipts. A duration starts after durable staging. None makes staged originals eligible immediately. To change only the listen port, stop the repo’s daemon and run repo update --port auto|PORT. For individual MIME rules use repo update mime --help. For schedule details use repo update schedule show. A positional NAME also sets the device label."},
@@ -108,6 +108,7 @@ Pair both devices with repo peer pair. Run repo commit on the source, then repo 
 and repo blob pull on the receiver. Use repo blob pull '*.jpg' to download just JPEGs.
 
 Run muh-disk COMMAND --help for commands, options and examples.
+Use --async before repo fetch, push, sync, commit or blob pull to queue it in the running daemon.
 Use -v or --verbose before the command to stream diagnostic details to stderr.
 -C DIR selects the worktree root and defaults to the current directory.
 `, nil
