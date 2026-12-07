@@ -97,8 +97,15 @@ func Install(ctx context.Context, root string, b Blob, n *content.Node, peers []
 // InstallWithProgress reports bytes assembled in the destination, including
 // blocks reused on retry. Completed bytes are still verified before publication.
 func InstallWithProgress(ctx context.Context, root string, b Blob, n *content.Node, peers []content.Peer, progress func(string, int64)) error {
+	_, err := InstallCounted(ctx, root, b, n, peers, progress)
+	return err
+}
+
+// InstallCounted reports whether this call published verified bytes to a new
+// destination. An already matching file needs no content store or network.
+func InstallCounted(ctx context.Context, root string, b Blob, n *content.Node, peers []content.Peer, progress func(string, int64)) (bool, error) {
 	if !b.valid() {
-		return errors.New("invalid blob")
+		return false, errors.New("invalid blob")
 	}
 	if progress == nil {
 		progress = func(string, int64) {}
@@ -106,73 +113,71 @@ func InstallWithProgress(ctx context.Context, root string, b Blob, n *content.No
 	progress("checking", 0)
 	d, err := openDir(root, path.Dir(b.Path), true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer d.Close()
 	name := path.Base(b.Path)
 	originMu.Lock()
 	if err = restoreForPull(root, d, b); err != nil {
 		originMu.Unlock()
-		return err
+		return false, err
 	}
 	err = checkExisting(ctx, d, name, b)
 	originMu.Unlock()
 	if err == nil {
-		return nil
+		return false, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
 	tmp, err := tempFile(d)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tmp.Close()
 	defer unix.Unlinkat(int(d.Fd()), tmp.Name(), 0)
 	dst := boundedWriter{w: tmp, total: b.Size, remaining: b.Size, progress: progress}
 	if n == nil {
-		return errors.New("missing content store")
+		return false, errors.New("missing content store")
 	}
 	progress("receiving", 0)
 	if err := n.WriteTransfer(ctx, b.Path, b.CID, &dst, peers); err != nil {
-		return err
+		return false, err
 	}
 	if dst.remaining != 0 {
-		return errors.New("received blob has wrong size")
+		return false, errors.New("received blob has wrong size")
 	}
 	progress("verifying", b.Size)
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		return err
+		return false, err
 	}
 	cid, err := content.Hash(ctx, tmp)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if cid != b.CID {
-		return errors.New("received blob has wrong CID")
+		return false, errors.New("received blob has wrong CID")
 	}
 	if err := tmp.Sync(); err != nil {
-		return err
+		return false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	originMu.Lock()
 	defer originMu.Unlock()
 	if err = restoreForPull(root, d, b); err != nil {
-		return err
+		return false, err
 	}
 	err = publish(d, tmp.Name(), name)
+	created := err == nil
 	if errors.Is(err, os.ErrExist) {
 		err = checkExisting(ctx, d, name, b)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err = d.Sync(); err != nil {
-		return err
-	}
-	return nil
+	return created, d.Sync()
 }
 
 // VerifyAndInstall is the durable, TTL-disabled convenience operation.

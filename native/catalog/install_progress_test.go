@@ -74,3 +74,41 @@ func TestInstallProgressAcrossBlocks(t *testing.T) {
 		}
 	}
 }
+
+func TestCountReportsOnlyThisPublication(t *testing.T) {
+	root, node := setup(t)
+	ctx := t.Context()
+	data := []byte("identical bytes")
+	b := makeBlob(t, node, "photo.jpg", data)
+	dst := filepath.Join(root, b.Path)
+	wonRace := false
+	created, err := InstallCounted(ctx, root, b, node, nil, func(phase string, n int64) {
+		if phase == "verifying" {
+			if err := os.WriteFile(dst, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			wonRace = true
+		}
+	})
+	if !wonRace || err != nil || created {
+		t.Fatalf("concurrent publisher: created %t, %v", created, err)
+	}
+	created, err = InstallCounted(ctx, root, b, nil, nil, nil)
+	if err != nil || created {
+		t.Fatalf("matching offline copy: created %t, %v", created, err)
+	}
+	if err = os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	created, err = InstallCounted(ctx, root, b, node, nil, nil)
+	if err != nil || !created {
+		t.Fatalf("fresh destination: created %t, %v", created, err)
+	}
+	if err = os.WriteFile(dst, []byte("different file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	created, err = InstallCounted(ctx, root, b, node, nil, nil)
+	if !errors.Is(err, ErrDestinationOccupied) || created {
+		t.Fatalf("occupied: created %t, %v", created, err)
+	}
+}

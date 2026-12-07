@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"gioui.org/app"
+	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/engine"
 )
 
@@ -42,5 +43,63 @@ func TestDashboardAndScopedLinks(t *testing.T) {
 	p.accept(outcome{view: p.viewGeneration, opened: true, session: b, status: engine.Status{Root: b.root}, destination: "settings", parent: "home"})
 	if p.state.Root != b.root || p.page != "settings" || p.backPage() != "home" {
 		t.Fatal("gear opened wrong repository")
+	}
+}
+
+func TestReceiveFilesKeepsOnlySelectedRepoAndFilter(t *testing.T) {
+	a := &session{ctx: context.Background(), root: "/a"}
+	b := &session{ctx: context.Background(), root: "/b"}
+	p := &panel{page: "repo", current: a, window: new(app.Window), hold: true}
+	p.goTo("blobs")
+	if p.blobTag != "pending" || p.blobsLoaded {
+		t.Fatal("wanted a fresh pending view")
+	}
+	result := outcome{session: a, view: p.viewGeneration, passive: true, blobTag: "pending", blobs: []catalog.Blob{{Path: "missing.jpg"}}}
+	p.accept(result)
+	if !p.blobsLoaded || len(p.listedBlobs) != 1 {
+		t.Fatal("did not show pending result")
+	}
+	p.selectBlobTag("all")
+	result.err = errors.New("old filter")
+	p.accept(result)
+	if p.blobsLoaded || p.refreshError != "" {
+		t.Fatal("old result replaced the all filter")
+	}
+	result.blobTag = "all"
+	result.err = nil
+	p.accept(result)
+	if !p.blobsLoaded {
+		t.Fatal("all filter was not loaded")
+	}
+	p.current = b
+	p.goTo("blobs")
+	p.accept(result)
+	if p.blobTag != "pending" || p.blobsLoaded || len(p.listedBlobs) > 0 {
+		t.Fatal("carried repo A into repo B")
+	}
+}
+
+func TestLocalRemovalReviewPreservesOtherChoices(t *testing.T) {
+	p := &panel{current: &session{}, page: "review", window: new(app.Window)}
+	p.applyReview(outcome{changes: []string{"missing\ta", "restored\tb", "added\tc", "restored\td"}})
+	for _, d := range p.choices {
+		d.selected.Value = true
+	}
+	p.removeArmed = "c"
+	p.preparedRemoval = &catalog.LocalRemoval{}
+	p.applyReview(outcome{changes: []string{"missing\ta", "restored\tb", "missing\td"}})
+	if p.removeArmed != "" || p.preparedRemoval != nil || !p.reviewed {
+		t.Fatal("reused old removal confirmation")
+	}
+	for _, d := range p.choices {
+		if d.selected.Value != (d.path == "a" || d.path == "b") {
+			t.Fatalf("unexpected selection %s %s", d.flag, d.path)
+		}
+	}
+	p.removeArmed = "c"
+	p.preparedRemoval = &catalog.LocalRemoval{}
+	p.goTo("repo")
+	if p.preparedRemoval != nil || p.removeArmed != "" || p.reviewed {
+		t.Fatal("removal survived leaving review")
 	}
 }

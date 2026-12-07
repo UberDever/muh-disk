@@ -55,18 +55,18 @@ func TestSourceCommitReclassifiesMaterializedTextAfterDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("repo", "commit")
-	if got := run("blob", "list"); !strings.Contains(got, name) {
+	if got := run("blob", "list", "--tag", "all"); !strings.Contains(got, name) {
 		t.Fatalf("wildcard repo missing managed file: %s", got)
 	}
 	run("mime", "defaults")
-	if got := run("blob", "list"); !strings.Contains(got, name) {
+	if got := run("blob", "list", "--tag", "all"); !strings.Contains(got, name) {
 		t.Fatalf("rule edit rewrote the committed file: %s", got)
 	}
 	if got := run("repo", "review"); !strings.Contains(got, name) {
 		t.Fatalf("missing source conversion in review: %s", got)
 	}
 	run("repo", "commit")
-	if got := run("blob", "list"); strings.Contains(got, name) {
+	if got := run("blob", "list", "--tag", "all"); strings.Contains(got, name) {
 		t.Fatalf("file still has a blob pointer: %s", got)
 	}
 	tracked, err := gitstore.Tracked(e.root)

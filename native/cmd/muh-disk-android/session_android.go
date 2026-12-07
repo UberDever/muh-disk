@@ -90,6 +90,10 @@ func remember(selected, remove string) (places, error) {
 }
 
 type outcome struct {
+	removePath          string
+	preparedRemoval     *catalog.LocalRemoval
+	blobTag             string
+	blobs               []catalog.Blob
 	destination, parent string
 	view                uint64
 	registry            bool
@@ -101,6 +105,8 @@ type outcome struct {
 	jobsUpdated          bool
 	locations            places
 	review               bool
+	removals             map[string]catalog.LocalRemoval
+	reviewFailed         bool
 	changes              []string
 	session              *session
 	opened               bool
@@ -123,6 +129,8 @@ func (r outcome) logResult(history *eventHistory, root string) {
 		msg += r.err.Error()
 	} else if msg == "" {
 		switch {
+		case r.preparedRemoval != nil:
+			kind, msg = logDetail, "Ready to confirm local removal · "+r.removePath
 		case r.review:
 			msg = counted(len(r.changes), "local change")
 		case r.closed:
@@ -376,8 +384,6 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 			return
 		}
 	}
-	root := p.state.Root
-	rules := p.state.Rules
 	ctx, cancel := context.WithCancel(s.ctx)
 	p.interrupt, p.busy = cancel, label
 	deliver := p.foregroundResult(s.root)
@@ -402,11 +408,7 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 			return
 		}
 		if len(args) == 2 && args[0] == "repo" && args[1] == "review" {
-			changes, reviewErr := catalog.Changes(ctx, root, rules)
-			for _, change := range changes {
-				p.repos().events.add(s.root, logDetail, change)
-			}
-			deliver(outcome{session: s, review: true, changes: changes, err: reviewErr})
+			deliver(reviewResult(ctx, s))
 			return
 		} else {
 			msg, err = s.repo.Do(s.traced(ctx), args...)
@@ -442,23 +444,90 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 	}()
 }
 
+func reviewResult(ctx context.Context, s *session) outcome {
+	changes, removals, err := s.repo.ReviewFiles(ctx)
+	for _, change := range changes {
+		s.events.add(s.root, logDetail, change)
+	}
+	return outcome{session: s, review: true, changes: changes, removals: removals, err: err, reviewFailed: err != nil}
+}
+
+func (p *panel) prepareRemoval(path string) {
+	candidate, ok := p.removals[path]
+	s := p.current
+	if !ok || p.busy != "" || s == nil || !s.addWorker() {
+		return
+	}
+	p.removeArmed = ""
+	p.preparedRemoval = nil
+	ctx, cancel := context.WithCancel(s.ctx)
+	p.interrupt, p.busy = cancel, "Checking local file · "+path
+	deliver := p.foregroundResult(s.root)
+	go func() {
+		defer cancel()
+		defer s.workersDone.Done()
+		prepared, err := s.repo.PrepareLocalRemoval(ctx, candidate)
+		if err != nil {
+			r := reviewResult(ctx, s)
+			r.err = errors.Join(err, r.err)
+			deliver(r)
+			return
+		}
+		deliver(outcome{session: s, removePath: path, preparedRemoval: &prepared})
+	}()
+}
+
+func (p *panel) removeReviewed(path string) {
+	s := p.current
+	if p.preparedRemoval == nil || p.removeArmed != path || p.busy != "" || s == nil || !s.addWorker() {
+		return
+	}
+	candidate := *p.preparedRemoval
+	p.removeArmed = ""
+	p.preparedRemoval = nil
+	ctx, cancel := context.WithCancel(s.ctx)
+	p.interrupt, p.busy = cancel, "Deleting local file · "+path
+	deliver := p.foregroundResult(s.root)
+	go func() {
+		defer cancel()
+		defer s.workersDone.Done()
+		deleteErr := s.repo.RemoveFromDevice(ctx, candidate)
+		r := reviewResult(ctx, s)
+		if deleteErr == nil {
+			r.text = "Deleted from this device · " + path
+		}
+		r.err = errors.Join(deleteErr, r.err)
+		deliver(r)
+	}()
+}
+
 func (p *panel) accept(r outcome) {
 	if r.passive {
 		if p.refreshing == r.session {
 			p.refreshing = nil
-			if p.current == r.session {
-				p.refreshError = ""
-				if r.err != nil && !errors.Is(r.err, context.Canceled) {
-					p.refreshError = r.err.Error()
-				}
-			}
 		}
-		if r.refreshed && p.current == r.session {
+		if p.current != r.session {
+			return
+		}
+		if (p.page == "blobs" || r.blobTag != "") && (p.page != "blobs" || r.view != p.viewGeneration || r.blobTag != p.blobTag) {
+			// An earlier page or filter finished first. Read the current view next.
+			p.nextPoll = time.Time{}
+			return
+		}
+		p.refreshError = ""
+		if r.err != nil && !errors.Is(r.err, context.Canceled) {
+			p.refreshError = r.err.Error()
+		}
+		if r.blobTag != "" {
+			p.listedBlobs = r.blobs
+			p.blobsLoaded = r.err == nil
+		}
+		if r.refreshed {
 			p.state = r.status
 			p.state.Jobs = r.session.repo.TransferJobs()
-			if p.busy == "" && !p.hold && !r.session.onHold() && !p.repos().listenersPaused() && !r.session.retrying() && hasWork(p.state) {
-				p.resumeWork()
-			}
+		}
+		if (r.blobTag != "" || r.refreshed) && p.busy == "" && !p.hold && !r.session.onHold() && !p.repos().listenersPaused() && !r.session.retrying() && r.session.repo.HasBackgroundWork() {
+			p.resumeWork()
 		}
 		return
 	}
@@ -520,27 +589,49 @@ func (p *panel) accept(r outcome) {
 			p.mime.SetText("")
 		}
 	}
+	if r.preparedRemoval != nil && p.page == "review" && selected {
+		p.removeArmed = r.removePath
+		p.preparedRemoval = r.preparedRemoval
+	}
 	if r.review {
-		p.clearDecisions()
-		p.reviewed = r.err == nil
-		for _, change := range r.changes {
-			group, path, ok := strings.Cut(change, "	")
-			if !ok {
-				continue
-			}
-			switch group {
-			case "missing":
-				p.choices = append(p.choices, &decision{path: path, flag: "--delete"})
-			case "restored":
-				p.choices = append(p.choices, &decision{path: path, flag: "--restore"})
-			default:
-				p.reviewLines = append(p.reviewLines, group+" · "+path)
-			}
-		}
+		p.applyReview(r)
 	}
 	p.nextPoll = time.Now().Add(12 * time.Second)
 	if r.opened {
 		p.nextPoll = time.Now()
+	}
+}
+
+func (p *panel) applyReview(r outcome) {
+	type key struct{ flag, path string }
+	selected := map[key]bool{}
+	for _, d := range p.choices {
+		if prior, ok := p.removals[d.path]; ok && r.removals[d.path] != prior {
+			continue
+		}
+		selected[key{d.flag, d.path}] = d.selected.Value
+	}
+	p.clearDecisions()
+	p.reviewed = !r.reviewFailed
+	p.removals = r.removals
+	for _, line := range r.changes {
+		kind, path, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		var flag string
+		switch kind {
+		case "missing":
+			flag = "--delete"
+		case "restored":
+			flag = "--restore"
+		default:
+			p.reviewLines = append(p.reviewLines, line)
+			continue
+		}
+		d := &decision{path: path, flag: flag}
+		d.selected.Value = selected[key{flag, path}]
+		p.choices = append(p.choices, d)
 	}
 }
 
@@ -572,8 +663,18 @@ func (p *panel) refresh() {
 		p.refreshing = nil
 		return
 	}
+	tag := ""
+	if p.page == "blobs" {
+		tag = p.blobTag
+	}
+	view := p.viewGeneration
 	go func() {
 		defer s.workersDone.Done()
+		if tag != "" {
+			blobs, err := s.repo.ListBlobs(s.ctx, tag)
+			p.deliver(outcome{session: s, view: view, passive: true, blobTag: tag, blobs: blobs, err: err})
+			return
+		}
 		st, err := s.repo.Snapshot()
 		p.deliver(outcome{session: s, passive: true, status: st, refreshed: err == nil, err: err})
 	}()

@@ -42,9 +42,14 @@ func TestBulkPullPreservesConflictsAndTransfersOtherFiles(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("my own copy"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// A named pull can verify an occupied destination; bulk receive skips it
+	// without replacing the file or changing an existing transfer job.
+	if _, err := b.Do(t.Context(), "blob", "pull", "a.jpg"); err == nil || !strings.Contains(err.Error(), "a.jpg") {
+		t.Fatalf("expected occupied path: %v", err)
+	}
 	result, err := b.Do(t.Context(), "blob", "pull", "*.jpg", "album/track.ogg", "album/b.jpg")
-	if err == nil || !strings.Contains(result, "Received 3 of 4 blobs") || !strings.Contains(err.Error(), "a.jpg") {
-		t.Fatalf("partial result %q %v", result, err)
+	if err != nil || result != "Created 3 locally. Skipped 1 existing." {
+		t.Fatalf("mixed result %q %v", result, err)
 	}
 	state, err := readRecord(b.statePath)
 	if err != nil {
@@ -79,7 +84,7 @@ func TestBulkPullPreservesConflictsAndTransfersOtherFiles(t *testing.T) {
 		t.Fatal(out)
 	}
 	out := retentionCommand(t, b, "blob", "pull")
-	if !strings.Contains(out, "Received 4 of 4 blobs") {
+	if out != "Created 0 locally. Skipped 4 existing." {
 		t.Fatal(out)
 	}
 }
@@ -142,6 +147,11 @@ func TestBulkQueueRespectsActiveVersionsAndExplicitResume(t *testing.T) {
 	e := testRepo(t, "versions")
 	names := []string{"a.jpg", "b.jpg", "c.jpg"}
 	bulkFiles(t, e, names...)
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(e.root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	first, err := e.queuePull(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +184,9 @@ func TestBulkQueueRespectsActiveVersionsAndExplicitResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	retentionCommand(t, e, "repo", "commit")
+	if err := os.Remove(filepath.Join(e.root, old.Path)); err != nil {
+		t.Fatal(err)
+	}
 	batch, err := e.queuePull(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -202,5 +215,32 @@ func TestBulkQueueRespectsActiveVersionsAndExplicitResume(t *testing.T) {
 	jobs := e.view().Jobs
 	if slices.ContainsFunc(jobs, func(j Job) bool { return j.State != "received" }) || jobs[0].CID != now.CID {
 		t.Fatalf("new selection did not finish: %+v", jobs)
+	}
+}
+
+func TestBulkCountsAFileCreatedBeforeACKFailure(t *testing.T) {
+	source, receiver := retentionPair(t)
+	startServer(t, source, t.Context())
+	startServer(t, receiver, t.Context())
+	bulkFiles(t, source, "new.jpg")
+	retentionCommand(t, receiver, "repo", "sync")
+	dir := filepath.Join(receiver.root, ".muh-disk", "receipts")
+	if err := os.WriteFile(dir, []byte("blocked"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := receiver.Do(t.Context(), "blob", "pull")
+	if err == nil || !strings.Contains(out, "Created 1 locally. Skipped 0 existing. 1 unfinished.") {
+		t.Fatalf("%q %v", out, err)
+	}
+	data, err := os.ReadFile(filepath.Join(receiver.root, "new.jpg"))
+	if err != nil || string(data) != "new.jpg" {
+		t.Fatal(string(data), err)
+	}
+	repeat, err := receiver.Do(t.Context(), "blob", "pull")
+	if err != nil || repeat != "Created 0 locally. Skipped 1 existing." {
+		t.Fatal(repeat, err)
+	}
+	if got := receiver.TransferJobs(); len(got) != 1 || got[0].State != "waiting" {
+		t.Fatal(got)
 	}
 }

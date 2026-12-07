@@ -66,6 +66,7 @@ type pullPlan struct {
 	blobs         []catalog.Blob
 	exact         bool
 	alreadyActive bool
+	skipped       int
 }
 
 func (e *Engine) queuePull(ctx context.Context, selectors []string) (pullPlan, error) {
@@ -74,10 +75,10 @@ func (e *Engine) queuePull(ctx context.Context, selectors []string) (pullPlan, e
 		return plan, err
 	}
 	defer e.unlock()
-	return e.queuePullLocked(ctx, selectors)
+	return e.queuePullLocked(ctx, selectors, false)
 }
 
-func (e *Engine) queuePullLocked(ctx context.Context, selectors []string) (pullPlan, error) {
+func (e *Engine) queuePullLocked(ctx context.Context, selectors []string, pendingOnly bool) (pullPlan, error) {
 	var plan pullPlan
 	if e.view().Detached {
 		return plan, ErrDetached
@@ -91,6 +92,17 @@ func (e *Engine) queuePullLocked(ctx context.Context, selectors []string) (pullP
 		return plan, err
 	}
 	plan.exact = len(selectors) == 1 && len(plan.blobs) == 1 && strings.TrimPrefix(selectors[0], "./") == plan.blobs[0].Path
+	if pendingOnly || !plan.exact {
+		matched := len(plan.blobs)
+		plan.blobs, err = pendingBlobs(ctx, e.root, plan.blobs)
+		if err != nil {
+			return plan, err
+		}
+		plan.skipped = matched - len(plan.blobs)
+		if len(plan.blobs) == 0 {
+			return plan, nil
+		}
+	}
 	if err = ctx.Err(); err != nil {
 		return plan, err
 	}
@@ -150,16 +162,20 @@ func (e *Engine) QueuePull(ctx context.Context, selectors ...string) (string, er
 	if err != nil {
 		return "", err
 	}
-	if len(plan.blobs) == 0 {
-		return "No committed blobs to pull.", nil
+	return plan.queuedMessage(), nil
+}
+
+func (plan pullPlan) queuedMessage() string {
+	if len(plan.blobs) == 0 && plan.skipped == 0 {
+		return "No committed blobs to pull."
 	}
-	if plan.exact {
+	if plan.exact && len(plan.blobs) > 0 {
 		if plan.alreadyActive {
-			return "Transfer already in progress for " + plan.blobs[0].Path + ".", nil
+			return "Transfer already in progress for " + plan.blobs[0].Path + "."
 		}
-		return "Queued transfer for " + plan.blobs[0].Path + ".", nil
+		return "Queued transfer for " + plan.blobs[0].Path + "."
 	}
-	return "Selected " + blobCount(len(plan.blobs)) + " for the transfer queue.", nil
+	return fmt.Sprintf("Queued %s. Skipped %d existing.", blobCount(len(plan.blobs)), plan.skipped)
 }
 
 func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
@@ -167,7 +183,7 @@ func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(plan.blobs) == 0 {
+	if len(plan.blobs) == 0 && plan.skipped == 0 {
 		return "No committed blobs to pull.", nil
 	}
 	if plan.exact {
@@ -177,7 +193,7 @@ func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
 		b := plan.blobs[0]
 		return e.transferResult(ctx, b.Path, b.CID)
 	}
-	received, acks := 0, 0
+	created, finished, skipped := 0, 0, plan.skipped
 	var firstErr error
 	for _, b := range plan.blobs {
 		if err := ctx.Err(); err != nil {
@@ -186,7 +202,10 @@ func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
 			}
 			break
 		}
-		ack, err := e.deliverVersion(ctx, b.Path, b.CID)
+		wrote, ack, err := e.deliverCounted(ctx, b.Path, b.CID)
+		if wrote {
+			created++
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s: %w", b.Path, err)
@@ -194,23 +213,15 @@ func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
 			continue
 		}
 		if ack != nil {
-			received++
-			if *ack {
-				acks++
+			finished++
+			if !wrote {
+				skipped++
 			}
 		}
 	}
-	summary := fmt.Sprintf("Received %d of %s.", received, blobCount(len(plan.blobs)))
-	switch acks {
-	case 0:
-		summary += " No delivery ACKs recorded."
-	case 1:
-		summary += " Recorded 1 delivery ACK."
-	default:
-		summary += fmt.Sprintf(" Recorded %d delivery ACKs.", acks)
-	}
-	if received != len(plan.blobs) {
-		summary += fmt.Sprintf(" %d remaining. Use repo job list --tag unfinished to see which paths remain.", len(plan.blobs)-received)
+	summary := fmt.Sprintf("Created %d locally. Skipped %d existing.", created, skipped)
+	if remaining := len(plan.blobs) - finished; remaining > 0 {
+		summary += fmt.Sprintf(" %d unfinished. See repo job list --tag unfinished.", remaining)
 	}
 	return summary, firstErr
 }

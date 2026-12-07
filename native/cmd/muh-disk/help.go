@@ -25,6 +25,7 @@ var commands = []usage{
 	{"repo sync", "", "Fetch and publish committed metadata, including delivery receipts. The result shows whether your local commit changed and how many peers received an update. Use repo commit to record new local edits. Use repo blob pull to receive file contents stored as blobs."},
 	{"repo open", "[PATH]", "Register an existing native worktree in the local repository list. Use -C PATH or cd PATH to target it in future commands."},
 	{"repo update", "[--device NAME] [--mime CSV] [--min-bytes N] [--original-ttl full|Nd|none] [--schedule HH:MM|off]", "With no arguments, show this repo’s local settings. Combine options to save them together. Example: muh-disk repo update --original-ttl 7d --schedule 21:30. Full keeps originals and allows delivery receipts. A duration starts after durable staging. None makes staged originals eligible immediately. To change only the listen port, stop the repo’s daemon and run repo update --port auto|PORT. For individual MIME rules use repo update mime --help. For schedule details use repo update schedule show. A positional NAME also sets the device label."},
+	{"repo remove-local", "RELPATH [--yes]", "Remove one pending added, modified, or restored file from this device. The prompt names the file. Use --yes to confirm that path in scripts. An explicit repo commit --delete is a separate decision for sharing a deletion."},
 	{"repo delete", "[PATH] [--force]", "Detach the selected repo and stop its daemon. Files and Git history stay on disk. For a missing or inaccessible folder, run muh-disk repo delete --force PATH using the exact path from repo list. This forgets the registration without opening the folder. PATH defaults to -C DIR or the current directory."},
 	{"repo rules", "[--mime CSV] [--min-bytes N] [--original-ttl full|Nd|none]", "Set the original-file retention period. Full (alias off, the default) keeps originals and lets a receiver issue delivery receipts. Use 7d for seven days or none for immediate expiry after durable staging. A TTL-enabled receiver can download a file. Only a receiver with retention set to full/off issues an ACK. Use repo update mime --help for content routing."},
 	{"repo fetch", "", "Fetch and integrate metadata from paired peers. File downloads are started separately with repo blob pull."},
@@ -41,8 +42,8 @@ var commands = []usage{
 	{"repo update mime create", "RULE", "Add a MIME type or wildcard, for example 'image/jpeg' or 'image/*'. Quote wildcard rules in your shell."},
 	{"repo update mime update", "OLD NEW", "Replace a MIME rule, for example muh-disk repo update mime update 'audio/*' 'audio/ogg'."},
 	{"repo update mime delete", "RULE", "Remove a MIME rule from this repo. Files can still qualify through other rules or the size threshold."},
-	{"repo blob list", "", "List media paths and content identifiers in this repository's metadata."},
-	{"repo blob pull", "[PATH-OR-PATTERN ...]", "With no arguments, receive every committed blob, including nested files. Your shell expands an unquoted * to local names. Pass exact paths or quote patterns. '*.jpg' matches filenames at any depth. 'photos/*.jpg' matches files directly under photos/. Use -- before a filename such as --help. Use repo job list for results and repo sync to share receipts from a full-retention receiver."},
+	{"repo blob list", "[--tag pending|all]", "Show committed blobs with missing paths on this device. Use --tag all for the full catalog, including paths already occupied locally. If a previously received file disappears, it shows up as pending again."},
+	{"repo blob pull", "[PATH-OR-PATTERN ...]", "With no arguments, receive missing committed blobs, including nested files. Bulk pulls report files created locally and occupied paths skipped. A single exact path verifies an existing copy. Your shell expands an unquoted * to local names. Pass exact paths or quote patterns. '*.jpg' matches filenames at any depth. 'photos/*.jpg' matches files directly under photos/. Use -- before a filename such as --help. Use repo job list for results and repo sync to share receipts from a full-retention receiver."},
 	{"repo job list", "[--tag TAG]... [--sort path|tag] [--all]", "Show counts. Use --tag failed for errors, --tag completed for received paths, or --tag acked for receipts from the latest attempt. Use --tag unfinished for everything still outstanding. Tags include queued, transferring, waiting, paused, cancelled, no-ack and ack-unknown. Repeated tags must all match. --all lists every row. --sort tag groups rows by tags. Use muh-disk -v repo job list for CIDs and progress."},
 	{"repo job pause", "RELPATH", "Pause the saved transfer for this repository-relative path."},
 	{"repo job resume", "RELPATH", "Continue a saved transfer and reuse verified blocks. Alias: repo job retry."},
@@ -64,6 +65,7 @@ const repoOverview = `muh-disk repo
   repo list           List enrolled worktrees
   repo delete [PATH]  Detach a repo; use --force to forget a missing folder
   repo update         Show or change this repo’s device, MIME, size, TTL and schedule
+  repo remove-local PATH  Remove one pending file from this device
   repo status         Show sync state and local changes
   repo commit         Fetch, commit local edits and publish
   repo sync           Exchange committed metadata and receipts

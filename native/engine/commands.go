@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/UberDever/muh-disk/native/catalog"
@@ -28,6 +29,29 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		return "", errors.New("expected a resource and command")
 	}
 	action, params := strings.Join(args[:2], " "), args[2:]
+	// The CLI keeps confirmation on the client; the repository owner verifies
+	// eligibility and the reviewed version in both standalone and daemon modes.
+	switch action {
+	case "repo review-local-removal":
+		if len(params) != 1 {
+			return "", errors.New("expected one relative file path")
+		}
+		token, err := e.ReviewLocalRemoval(ctx, params[0])
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(token)
+		return string(data), err
+	case "repo apply-local-removal":
+		var token catalog.LocalRemoval
+		if len(params) != 1 || json.Unmarshal([]byte(params[0]), &token) != nil {
+			return "", errors.New("expected a reviewed local file")
+		}
+		if err := e.RemoveFromDevice(ctx, token); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Removed %q from this device.", token.Path), nil
+	}
 	if action == "job pause" || action == "job cancel" || action == "job resume" || action == "job retry" {
 		if len(params) != 1 {
 			return "", errors.New("expected a transfer path")
@@ -50,7 +74,10 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 	if action == "job list" {
 		return formatJobs(e.TransferJobs(), params, TraceSink(ctx) != nil)
 	}
-	if action == "peer list" || action == "blob list" {
+	if action == "blob list" {
+		return e.blobList(ctx, params)
+	}
+	if action == "peer list" {
 		if len(params) != 0 {
 			return "", errors.New("unexpected arguments")
 		}
@@ -83,7 +110,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if len(params) != 0 {
 			break
 		}
-		lines, err := catalog.Changes(ctx, e.root, e.view().Rules)
+		lines, err := e.reviewChanges(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -254,7 +281,7 @@ func (j Job) ACKDetail() string {
 }
 
 func (e *Engine) transferResult(ctx context.Context, path, expectedCID string) (string, error) {
-	ack, err := e.deliverVersion(ctx, path, expectedCID)
+	created, ack, err := e.deliverCounted(ctx, path, expectedCID)
 	if err != nil {
 		return "Transfer saved for retry", err
 	}
@@ -262,7 +289,14 @@ func (e *Engine) transferResult(ctx context.Context, path, expectedCID string) (
 		return "Transfer " + path + " (see repo job list)", nil
 	}
 	result := Job{State: "received", ACKKnown: true, Acknowledged: *ack}
+	if !created {
+		return "Already present: " + path + ". " + result.ACKDetail() + ".", nil
+	}
 	return "Received " + path + ". " + result.ACKDetail() + ".", nil
+}
+
+func (e *Engine) reviewChanges(ctx context.Context) ([]string, error) {
+	return catalog.Changes(catalog.WithScanCache(ctx, &e.scanCache), e.root, e.view().Rules)
 }
 
 // CommitReviewed runs the same ordered operation as repo commit on a caller-owned worker.
@@ -284,7 +318,7 @@ func (e *Engine) commitReviewed(ctx context.Context, deletes, restores []string,
 	if phase != nil {
 		phase("Scanning and staging local files")
 	}
-	if err := catalog.StageReviewed(ctx, e.root, e.node, deletes, restores, e.view().Rules, file, phase); err != nil {
+	if err := catalog.StageReviewed(catalog.WithScanCache(ctx, &e.scanCache), e.root, e.node, deletes, restores, e.view().Rules, file, phase); err != nil {
 		return "", err
 	}
 	return e.schedule(ctx, true, true, true, phase)
@@ -456,17 +490,6 @@ func (e *Engine) describe(ctx context.Context, action string) (string, error) {
 		}
 		if len(out) == 0 {
 			return "No peers paired", nil
-		}
-	case "blob list":
-		bs, err := catalog.List(e.root)
-		if err != nil {
-			return "", err
-		}
-		for _, b := range bs {
-			out = append(out, fmt.Sprintf("%s\t%d\t%s", b.Path, b.Size, b.CID))
-		}
-		if len(out) == 0 {
-			return "No committed blobs", nil
 		}
 	case "repo status":
 		v, err := e.snapshot(false)

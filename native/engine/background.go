@@ -21,7 +21,7 @@ type WorkRequest struct {
 
 func (e *Engine) QueueWork(req WorkRequest) error {
 	switch req.Action {
-	case "fetch", "push", "sync", "commit", "commit and receive", "pull":
+	case "fetch", "push", "sync", "commit", "commit and receive", "pull", "pull pending":
 	default:
 		return fmt.Errorf("unknown background action %q", req.Action)
 	}
@@ -149,17 +149,17 @@ func (e *Engine) prepareRequest(ctx context.Context, req WorkRequest, trace func
 		if trace != nil {
 			progress = func(i, total int, path string) { trace(fmt.Sprintf("Inspecting %d/%d · %s", i, total, path)) }
 		}
-		err := catalog.StageReviewed(ctx, e.root, e.node, req.Deletes, req.Restores, e.view().Rules, progress, trace)
+		err := catalog.StageReviewed(catalog.WithScanCache(ctx, &e.scanCache), e.root, e.node, req.Deletes, req.Restores, e.view().Rules, progress, trace)
 		if err != nil {
 			return "Staging failed", err
 		}
 		return "Staged reviewed changes", nil
-	case "pull":
-		plan, err := e.queuePullLocked(ctx, req.Selectors)
+	case "pull", "pull pending":
+		plan, err := e.queuePullLocked(ctx, req.Selectors, req.Action == "pull pending")
 		if err != nil {
 			return "Could not queue transfers", err
 		}
-		return "Selected " + blobCount(len(plan.blobs)) + " for transfer", nil
+		return plan.queuedMessage(), nil
 	case "receive missing":
 		var result updateResult
 		plan, err := e.planMissingPulls(ctx, &result, false)

@@ -83,7 +83,10 @@ type panel struct {
 	viewDone                                                 chan struct{}
 	startOnFrame                                             bool
 	defaultFolder                                            string
-	chooseFiles                                              bool
+	showPattern, showStorage                                 bool
+	blobTag                                                  string
+	listedBlobs                                              []catalog.Blob
+	blobsLoaded                                              bool
 	receivePattern                                           widget.Editor
 	retention                                                widget.Enum
 	editingMIME                                              string
@@ -91,6 +94,9 @@ type panel struct {
 	refreshing                                               *session
 	refreshError                                             string
 	reviewLines                                              []string
+	removals                                                 map[string]catalog.LocalRemoval
+	removeArmed                                              string
+	preparedRemoval                                          *catalog.LocalRemoval
 	foundPeer, probeText, historyPeer, resetPeer             string
 	localAddresses                                           []string
 	localRefresh                                             time.Time
@@ -181,6 +187,9 @@ func (p *panel) goTo(page string) {
 		p.viewSession = p.current
 	}
 	p.fullLog = false
+	if page == "review" || from == "review" {
+		p.clearDecisions()
+	}
 	if page == "jobs" {
 		p.jobFilter = ""
 		p.jobFilterOpen = false
@@ -195,7 +204,10 @@ func (p *panel) goTo(page string) {
 		p.mime.SetText("")
 		p.mimeList, _ = catalog.MIMERules(p.state.Rules.MIME)
 	}
-	p.chooseFiles = false
+	p.showPattern, p.showStorage = false, false
+	if page == "blobs" || from == "blobs" {
+		p.selectBlobTag("pending")
+	}
 	p.receivePattern.SetText("")
 	p.resetPeer, p.historyPeer = "", ""
 	if page == "settings" && from != "mime" {
@@ -501,10 +513,57 @@ func (p *panel) findPeer(input string) {
 	}()
 }
 
-func (p *panel) clearDecisions() { p.choices = nil; p.reviewLines = nil; p.reviewed = false }
+func (p *panel) clearDecisions() {
+	p.choices = nil
+	p.reviewLines = nil
+	p.reviewed = false
+	p.removals = nil
+	p.removeArmed = ""
+	p.preparedRemoval = nil
+}
+
+// A file list can contain thousands of paths. Only visible rows need widgets.
+func (p *panel) fileButton(id, label string, clicked func()) {
+	p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
+		click := p.buttons[id]
+		if click == nil {
+			click = new(widget.Clickable)
+			p.buttons[id] = click
+		}
+		if p.busy != "" {
+			g = g.Disabled()
+		}
+		if click.Clicked(g) {
+			clicked()
+			p.window.Invalidate()
+		}
+		style := material.Button(p.theme, click, label)
+		style.Background, style.Color = buttonColor, textColor
+		style.TextSize = 15
+		return style.Layout(g)
+	})
+}
+
+func (p *panel) removableFile(g layout.Context, label, path string) {
+	p.fileButton("review-file-"+path, label, func() { p.prepareRemoval(path) })
+	if p.removeArmed == path {
+		p.note("Permanently delete " + path + " from this device? Changes stored only here will be lost. Other devices keep their copies.")
+		p.button(g, "confirm-local-"+path, "Delete from this device", true, p.busy == "", func() { p.removeReviewed(path) })
+		p.button(g, "cancel-local-"+path, "Keep file", false, p.busy == "", func() { p.removeArmed = ""; p.preparedRemoval = nil })
+	}
+}
 func (p *panel) review(g layout.Context) {
+	if len(p.removals) > 0 {
+		p.note("Tap a file to delete its local copy.")
+	}
 	for _, line := range p.reviewLines {
-		p.note(line)
+		kind, path, _ := strings.Cut(line, "\t")
+		label := kind + " · " + path
+		if _, ok := p.removals[path]; ok {
+			p.removableFile(g, label, path)
+		} else {
+			p.note(label)
+		}
 	}
 	if p.reviewed && len(p.choices) == 0 && len(p.reviewLines) == 0 {
 		p.note("No local file changes.")
@@ -513,9 +572,9 @@ func (p *panel) review(g layout.Context) {
 		p.note("Select any missing files to mark deleted and any restored files to add back.")
 	}
 	for _, d := range p.choices {
-		action := "Delete"
+		action := "Record deletion in repository ·"
 		if d.flag == "--restore" {
-			action = "Restore"
+			action = "Restore in repository ·"
 		}
 		check := material.CheckBox(p.theme, &d.selected, action+" "+d.path)
 		p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
@@ -524,6 +583,9 @@ func (p *panel) review(g layout.Context) {
 			}
 			return check.Layout(g)
 		})
+		if _, ok := p.removals[d.path]; ok {
+			p.removableFile(g, "Delete local copy…", d.path)
+		}
 	}
 	submit := func(action, label string) {
 		var deletes, restores []string
@@ -545,44 +607,60 @@ func (p *panel) review(g layout.Context) {
 	p.button(g, "commit", "Commit reviewed changes", false, p.busy == "" && p.reviewed, func() { submit("commit", "Commit") })
 	p.act(g, "review-again", "Refresh review", false, false, "repo", "review")
 }
+func (p *panel) selectBlobTag(tag string) {
+	p.blobTag = tag
+	p.listedBlobs = nil
+	p.blobsLoaded = false
+	p.refreshError = ""
+	p.nextPoll = time.Time{}
+}
+
 func (p *panel) blobs(g layout.Context) {
-	p.act(g, "receive-all", "Receive all", true, true, "blob", "pull")
-	if len(p.state.Blobs) == 0 {
-		p.note("Sync metadata to see files from your peers.")
-	} else {
-		p.note(counted(len(p.state.Blobs), "listed file"))
+	pending := p.blobTag == "pending"
+	label, action, toggle, next := "Receive pending", "pull pending", "Show all files", "all"
+	if !pending {
+		label, action, toggle, next = "Receive all", "pull", "Show pending files", "pending"
 	}
-	p.disclosure(g, "choose-files", "Choose files", "Hide file choices", &p.chooseFiles)
-	if p.chooseFiles {
-		p.field("Filename pattern", "*.jpg", &p.receivePattern)
-		p.note("*.jpg matches names in any folder. Use photos/*.jpg for files directly in photos. Patterns are case-sensitive.")
-		pattern := p.receivePattern.Text()
-		p.button(g, "receive-matches", "Receive matching files", false, p.busy == "" && pattern != "", func() {
-			p.hold = false
-			p.run("Receiving matching files…", true, "blob", "pull", pattern)
-		})
-		for _, b := range p.state.Blobs {
-			p.label(b.Path, 17, textColor, font.Medium)
-			p.note(formatSize(b.Size))
-			p.act(g, "pull-"+b.Path, "Download "+filepath.Base(b.Path), false, true, "blob", "pull", b.Path)
-		}
+	queue := func(label string, selectors ...string) {
+		p.queueButton(p.current, label, engine.WorkRequest{Action: action, Selectors: selectors})
 	}
-	p.note(p.receiptPolicy())
+	p.button(g, "receive-bulk", label, true, p.busy == "" && len(p.listedBlobs) > 0, func() { queue(label) })
+	p.button(g, "blob-filter", toggle, false, true, func() { p.selectBlobTag(next) })
 	p.nav(g, "jobs", "Transfer jobs")
-	if len(p.state.Receipts) > 0 {
-		p.heading("Receipts")
-		for _, r := range p.state.Receipts {
-			name := r.Device
-			if name == p.state.ID {
-				name = p.state.Name
-			} else if len(name) > 18 {
-				name = name[:15] + "…"
-			}
-			p.note(r.Path + " · " + name)
+	p.disclosure(g, "pattern", "Receive by filename pattern", "Hide filename pattern", &p.showPattern)
+	if p.showPattern {
+		p.field("Filename pattern", "*.jpg", &p.receivePattern)
+		p.note("*.jpg matches names in any folder. Use photos/*.jpg for files directly in photos.")
+		pattern := p.receivePattern.Text()
+		p.button(g, "receive-matches", "Receive matching files", false, p.busy == "" && pattern != "" && len(p.listedBlobs) > 0, func() { queue("Receive matching files", pattern) })
+	}
+	heading := "Pending files"
+	if !pending {
+		heading = "All files"
+	}
+	p.heading(heading)
+	switch {
+	case p.refreshError != "":
+		p.label(p.refreshError, 14, errorColor, font.Normal)
+	case !p.blobsLoaded:
+		p.note("Checking files…")
+	case len(p.listedBlobs) == 0 && pending:
+		p.note("No files pending on this device.")
+	case len(p.listedBlobs) == 0:
+		p.note("No committed blobs. Sync metadata to check your peers.")
+	default:
+		for _, b := range p.listedBlobs {
+			p.fileButton("receive-"+b.Path, b.Path+" · "+formatSize(b.Size), func() { queue("Receive "+b.Path, b.Path) })
 		}
 	}
+}
+
+func (p *panel) localStorage(g layout.Context) {
 	if len(p.state.LocalFiles) > 0 {
-		p.heading("Local storage")
+		p.disclosure(g, "local-storage", "Show local storage", "Hide local storage", &p.showStorage)
+		if !p.showStorage {
+			return
+		}
 		for _, file := range p.state.LocalFiles {
 			p.label(file.Path, 16, textColor, font.Medium)
 			p.note(file.CID)
@@ -750,6 +828,7 @@ func (p *panel) settings(g layout.Context) {
 		}
 		p.repairPort(p.state.Root, port)
 	})
+	p.localStorage(g)
 	p.heading("Repository")
 	p.button(g, "close", "Deselect repository", false, p.busy == "", func() { p.closeRepo() })
 	if p.deleteArmed {

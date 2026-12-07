@@ -190,13 +190,13 @@ func TestScheduledRoutingRoundTripKeepsExistingPayload(t *testing.T) {
 	run(source, "repo", "commit")
 	sync()
 	run(receiver, "repo", "commit")
-	if !strings.Contains(run(receiver, "blob", "list"), p) {
+	if !strings.Contains(run(receiver, "blob", "list", "--tag", "all"), p) {
 		t.Fatal("receiver converted a blob during ordinary commit")
 	}
 	run(source, "mime", "defaults")
 	run(source, "repo", "commit")
 	sync()
-	if strings.Contains(run(receiver, "blob", "list"), p) {
+	if strings.Contains(run(receiver, "blob", "list", "--tag", "all"), p) {
 		t.Fatal("old pointer survived")
 	}
 	now, err := os.Stat(filepath.Join(receiver.root, p))
@@ -207,7 +207,7 @@ func TestScheduledRoutingRoundTripKeepsExistingPayload(t *testing.T) {
 	run(source, "repo", "commit")
 	sync()
 	original(t, receiver, p, []byte("unchanged"))
-	if !strings.Contains(run(receiver, "blob", "list"), p) {
+	if !strings.Contains(run(receiver, "blob", "list", "--tag", "all"), p) {
 		t.Fatal("missing pointer")
 	}
 	now, err = os.Stat(filepath.Join(receiver.root, p))

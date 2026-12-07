@@ -83,7 +83,7 @@ Use **Status and commit** or `muh-disk repo status` for changes the schedule lef
 1. On each device, open the repo. Open **Peers → This device** and tap **Copy invitation** beside the reachable LAN address, or run `muh-disk whoami` on Linux. The full invitation includes the IP, port, `#` and device fingerprint.
 2. On Linux, enter `muh-disk repo peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk repo peer pair 'HOST:PORT#ID'` with the other device’s address. On Android open **Peers → Add a peer**, enter the Linux IP, tap **Find peer**, compare the ID, then tap **Trust this peer**. If you paste a full invitation, tap **Trust this pairing address**. Pair both directions for this repo.
 3. Put a photo in the source repo. Run `muh-disk repo commit` or tap **Status and commit → Commit reviewed changes**. This fetches, commits your edits and publishes. Keep the source daemon or serving Android app available.
-4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata with peers** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Receive files → Receive all** to download the files.
+4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata with peers** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Receive files → Receive pending** to download the files.
 5. The next **Sync metadata with peers** shares receipts from a full-retention receiver. A receiver with expiry enabled downloads without issuing a receipt.
 
 On both platforms, sync shows the old and new commit IDs when local history changes. A push reports how many peers received it. If local history stayed the same and there was nothing to publish, you see `No metadata changes`. A failed exchange shows the peer error and leaves the work pending.
@@ -98,7 +98,9 @@ muh-disk repo blob pull 'photos/*.jpg'          # JPEGs directly under photos/
 muh-disk repo blob pull 'clips/*.mp4' cover.png # Combine patterns and exact paths
 ```
 
-For all files, use `muh-disk repo blob pull` with no arguments. Your shell expands an unquoted `*` to names already on this device. Use `muh-disk repo blob list` to see which paths the committed registry offers.
+`muh-disk repo blob list` shows committed blob paths missing from this device. An old receipt does not hide a missing file. Use `repo blob list --tag all` for the whole catalog. Android opens **Receive files** on the pending list; tap **Show all files** for the whole catalog.
+
+Run `muh-disk repo blob pull` to receive missing blobs. Bulk pulls skip occupied paths and report how many files they created locally. A repeat can report `Created 0 locally. Skipped 87 existing.` Quote wildcards to select registry paths rather than letting the shell expand them. A single exact path explicitly verifies an existing copy and applies this repo’s receipt policy.
 
 Quote patterns so muh-disk can match files that are still missing locally. Exact paths are relative to the worktree root.
 
@@ -118,7 +120,7 @@ Use `repo job list` to see transfers. You can `repo job pause RELPATH`, `repo jo
 
 ### Background sync
 
-On Android, tap **Status and commit → Commit and receive missing files**. The app saves the request in the repo, stages your reviewed changes, fetches, commits, pushes and queues missing blobs. You can switch screens or lock the phone. **Fetch**, **Push**, **Sync metadata** and **Receive all** also run in the background. Recent events shows results, Full log shows individual phases and Transfer jobs shows download progress.
+On Android, tap **Status and commit → Commit and receive missing files**. The app saves the request in the repo, stages your reviewed changes, fetches, commits, pushes and queues missing blobs. You can switch screens or lock the phone. **Fetch**, **Push**, **Sync metadata** and **Receive pending** also run in the background. Recent events shows results, Full log shows individual phases and Transfer jobs shows download progress.
 
 With a running Linux daemon, `muh-disk --async repo commit --receive` requests the same workflow. Use `--async repo fetch`, `--async repo push` or `--async repo blob pull '*.jpg'` for individual steps. The command returns after the daemon saves the request. Use `repo status --summary` for pending work and `repo job list --tag unfinished` for transfers. Saved requests resume when the daemon runs again. A real integration conflict needs a decision before dependent work continues.
 
@@ -189,8 +191,12 @@ Run `muh-disk repo update` to see this repo’s settings on this device. To chan
 
 `repo status` shows pending sync and the file changes a commit would consider. `repo status --summary` skips the file scan. `repo review` still gives a file-only preview. Neither preview is required to commit.
 
+Review and commit reuse verified file hashes under `.git/muh-disk-native/catalog/`. On storage with reliable change timestamps, unchanged blobs need only a metadata check on later scans. Changed files and files on storage that cannot identify edits reliably are read again. Delete the local `blob-hashes-v1.json` in that directory to force fresh verification.
+
 - If you intentionally removed a file and status shows `missing`, use `muh-disk repo commit --delete 'photos/trip.jpg'`.
 - To re-add it, put the file back at that path. When status shows `restored`, use `muh-disk repo commit --restore 'photos/trip.jpg'`.
+
+In Android’s **Status and commit**, tap an added or modified file, then confirm **Delete from this device**. For a re-added file, tap **Delete local copy…** and confirm. This removes the file immediately from this device and keeps the shared deletion record. To share the re-added file again, select **Restore in repository** and commit. On Linux, `muh-disk repo remove-local 'photos/trip.jpg'` prompts before removing the local copy.
 
 Repeat each flag for each path, e.g. `muh-disk repo commit --delete one.jpg --delete two.jpg --restore notes.md`. These flags approve individual paths in a normal commit, which also includes other eligible local changes. Missing files stay undecided until you approve deletion.
 
@@ -229,6 +235,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.1.16** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Versions **0.1.7 through 0.1.17** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

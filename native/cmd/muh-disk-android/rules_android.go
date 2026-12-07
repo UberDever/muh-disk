@@ -77,16 +77,6 @@ func (p *panel) retentionForm(g layout.Context) {
 		p.note("Cleanup can remove the unchanged local file as soon as its bytes are safely staged. Downloads under this policy send no delivery ACK.")
 	}
 }
-func (p *panel) receiptPolicy() string {
-	switch ttl := p.state.Rules.OriginalTTL; {
-	case ttl == 0:
-		return "Full retention · each completed download records a receipt. Sync metadata to share it."
-	case ttl < 0:
-		return "Immediate expiry · downloads are temporary and send no delivery receipt."
-	default:
-		return "Timed retention · downloads are temporary and send no delivery receipt."
-	}
-}
 func (p *panel) hasLocalReceipt(path, cid string, size int64) bool {
 	for _, r := range p.state.Receipts {
 		if r.Device == p.state.ID && r.Path == path && r.CID == cid && r.Size == size {

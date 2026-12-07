@@ -242,3 +242,23 @@ func TestCheckoutAdoptsIdenticalFilesInPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewTrackedVerifiesBytesWithUntrustedClock(t *testing.T) {
+	root := repo(t)
+	snapshot(t, root, "note", "old note")
+	file := filepath.Join(root, "note")
+	before, err := os.Stat(file)
+	check(t, err)
+	write(t, root, "note", "new note")
+	check(t, os.Chtimes(file, before.ModTime(), before.ModTime()))
+	changed, err := ReviewTracked(root, 0, 0, map[string]bool{"note": true})
+	check(t, err)
+	if changed["note"] != "modified" {
+		t.Fatal(changed)
+	}
+	clean, err := CleanIndexPaths(root, 0, 0)
+	check(t, err)
+	if len(clean) != 0 {
+		t.Fatal(clean)
+	}
+}

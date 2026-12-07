@@ -77,6 +77,7 @@ type record struct {
 	Jobs                []Job
 }
 type Engine struct {
+	scanCache       catalog.ScanCache
 	scheduleWake    func()
 	scheduleMu      sync.Mutex
 	scheduleClock   func() time.Time

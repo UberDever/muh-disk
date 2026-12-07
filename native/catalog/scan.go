@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"golang.org/x/sync/errgroup"
 	"io"
-	"io/fs"
 	"mime"
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +34,7 @@ func DefaultRules() Rules {
 }
 
 type inventory struct {
+	clean   map[string]bool
 	small   map[string]bool
 	blobs   map[string]Blob
 	deleted map[string]bool
@@ -44,7 +43,11 @@ type inventory struct {
 }
 
 func collect(root string) (inventory, error) {
-	s := inventory{map[string]bool{}, map[string]Blob{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	return collectContext(context.Background(), root, fileID{})
+}
+
+func collectContext(ctx context.Context, root string, clock fileID) (inventory, error) {
+	s := inventory{small: map[string]bool{}, blobs: map[string]Blob{}, deleted: map[string]bool{}, local: map[string]bool{}, expired: map[string]bool{}}
 	tracked, err := gitstore.Tracked(root)
 	if err != nil {
 		return s, err
@@ -80,26 +83,7 @@ func collect(root string) (inventory, error) {
 		return s, err
 	}
 	err = gitstore.WithIgnoreCheck(root, func(isIgnored func(string) (bool, error)) error {
-		return filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			rel, err := filepath.Rel(root, p)
-			if err != nil {
-				return err
-			}
-			if rel == "." {
-				return nil
-			}
-			if !safePath(rel) {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				return nil
-			}
+		return walkWorktree(ctx, root, clock, func(rel string, typ os.FileMode) error {
 			if !s.small[rel] && s.blobs[rel].Path == "" && !s.deleted[rel] {
 				ignore, err := isIgnored(rel)
 				if err != nil {
@@ -109,7 +93,7 @@ func collect(root string) (inventory, error) {
 					return nil
 				}
 			}
-			if !d.Type().IsRegular() {
+			if !typ.IsRegular() {
 				return fmt.Errorf("move or ignore unsupported entry %q before committing", rel)
 			}
 			s.local[rel] = true
@@ -257,12 +241,32 @@ func compareBlob(root string, pointer Blob, localCID string) (blobChange, error)
 	}
 }
 
-func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n *content.Node, rules Rules) error {
+func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n *content.Node, rules Rules, cache *hashCache) error {
 	d, err := openDir(root, path.Dir(p), false)
 	if err != nil {
 		return err
 	}
 	defer d.Close()
+	prev, wasBlob := s.blobs[p]
+	ptr := path.Join(pointers, key(p))
+	if wasBlob && !rules.Reclassify && !s.small[p] {
+		id, err := statRegularAt(d, path.Base(p))
+		if err != nil {
+			return err
+		}
+		if hit, ok := cache.get(p, id); ok && hit.Applied && hit.CID == prev.CID && id.Size == prev.Size {
+			matches, err := baselineMatches(root, prev)
+			if err != nil {
+				return err
+			}
+			if matches {
+				if !s.clean[ptr] {
+					cs.stage = append(cs.stage, ptr)
+				}
+				return nil
+			}
+		}
+	}
 	f, err := openRegular(d, path.Base(p))
 	if err != nil {
 		return err
@@ -272,7 +276,6 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 	if err != nil {
 		return err
 	}
-	prev, wasBlob := s.blobs[p]
 	isBlob := wasBlob
 	if rules.Reclassify || (!wasBlob && !s.small[p]) {
 		isBlob, err = rules.external(p, f, st.Size())
@@ -280,7 +283,6 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 			return err
 		}
 	}
-	ptr := path.Join(pointers, key(p))
 	if !isBlob && !wasBlob {
 		cs.stage = append(cs.stage, p)
 		return nil
@@ -289,7 +291,7 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 	if err != nil {
 		return err
 	}
-	cid, err := content.Hash(ctx, f)
+	cid, err := cache.hash(ctx, p, f, id)
 	if err != nil {
 		return err
 	}
@@ -332,7 +334,9 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 		}
 		cs.write[ptr] = raw
 	}
-	cs.stage = append(cs.stage, ptr)
+	if !wasBlob || prev != b || !s.clean[ptr] {
+		cs.stage = append(cs.stage, ptr)
+	}
 	cs.seen = append(cs.seen, b)
 	if s.small[p] {
 		cs.untrack = append(cs.untrack, p)
@@ -354,7 +358,12 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 	if rules.MinBytes < 0 {
 		return nil, errors.New("minimum blob size must be nonnegative")
 	}
-	s, err := collect(root)
+	cache := loadHashCache(root)
+	s, err := collectContext(ctx, root, cache.clock)
+	if err != nil {
+		return nil, err
+	}
+	s.clean, err = gitstore.CleanIndexPaths(root, cache.clock.Dev, cache.clock.Ctime)
 	if err != nil {
 		return nil, err
 	}
@@ -395,21 +404,26 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 	group, scanCtx := errgroup.WithContext(ctx)
 	group.SetLimit(scanConcurrency)
 	var mu sync.Mutex
-	index := 0
+	candidates := make([]string, 0)
 	for p := range s.local {
-		if scanCtx.Err() != nil {
-			break
-		}
-		index++
-		if progress != nil {
-			progress(index, len(s.local), p)
-		}
 		if s.deleted[p] && !restore[p] {
 			continue
 		}
+		if !rules.Reclassify && !restore[p] && s.small[p] && s.clean[p] && s.blobs[p].Path == "" {
+			continue
+		}
+		candidates = append(candidates, p)
+	}
+	for i, p := range candidates {
+		if scanCtx.Err() != nil {
+			break
+		}
+		if progress != nil {
+			progress(i+1, len(candidates), p)
+		}
 		group.Go(func() error {
 			part := changeSet{write: map[string][]byte{}}
-			if err := part.record(scanCtx, root, p, s, n, rules); err != nil {
+			if err := part.record(scanCtx, root, p, s, n, rules, cache); err != nil {
 				return err
 			}
 			mu.Lock()
@@ -432,7 +446,7 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 		return nil, err
 	}
 	if phase != nil {
-		phase("Saving file metadata and Git index")
+		phase(fmt.Sprintf("Hashed %d blob payloads · saving file metadata and Git index", cache.hashes.Load()))
 	}
 	for p, raw := range cs.write {
 		if err := putRecord(root, p, raw); err != nil {
@@ -446,7 +460,7 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 		cs.stage = append(cs.stage, p)
 	}
 	slices.Sort(cs.stage)
-	if stageAll || len(cs.untrack) > 0 || len(cs.origins) > 0 {
+	if (stageAll || len(cs.untrack) > 0 || len(cs.origins) > 0) && (len(cs.stage) > 0 || len(cs.untrack) > 0) {
 		// Commit representation changes to the index together. The worktree
 		// continues to contain the original media file.
 		if err := gitstore.StageChanges(root, cs.stage, cs.untrack); err != nil {
@@ -463,5 +477,14 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 			return nil, err
 		}
 	}
+	for _, b := range cs.seen {
+		entry, ok := cache.entries[b.Path]
+		if ok && entry.CID == b.CID && !entry.Applied {
+			entry.Applied = true
+			cache.entries[b.Path] = entry
+			cache.dirty = true
+		}
+	}
+	cache.save(root, s.local)
 	return cs.stage, nil
 }

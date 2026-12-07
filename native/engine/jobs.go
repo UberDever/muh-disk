@@ -93,36 +93,45 @@ func (e *Engine) deliverVersion(ctx context.Context, path, expectedCID string) (
 	return e.deliverFrom(ctx, path, expectedCID, nil)
 }
 
+func (e *Engine) deliverCounted(ctx context.Context, path, expectedCID string) (bool, *bool, error) {
+	return e.deliverFromCounted(ctx, path, expectedCID, nil)
+}
+
 // An automatic job may run only with providers selected on the current LAN.
 func (e *Engine) deliverFrom(ctx context.Context, path, expectedCID string, lan []content.Peer) (*bool, error) {
+	_, ack, err := e.deliverFromCounted(ctx, path, expectedCID, lan)
+	return ack, err
+}
+
+func (e *Engine) deliverFromCounted(ctx context.Context, path, expectedCID string, lan []content.Peer) (bool, *bool, error) {
 	// Register a single active writer for this path, including during simultaneous Tick and a manual pull.
 	if err := e.lock(ctx); err != nil {
-		return nil, err
+		return false, nil, err
 	}
 	s := e.view()
 	i := jobIndex(s.Jobs, path)
 	if i < 0 || s.Detached {
 		e.unlock()
-		return nil, nil
+		return false, nil, nil
 	}
 	j := s.Jobs[i]
 	if j.Scheduled != (lan != nil) || (expectedCID != "" && j.CID != expectedCID) {
 		e.unlock()
-		return nil, nil
+		return false, nil, nil
 	}
 	if j.State == "received" && (j.ACKKnown || j.Acknowledged) {
 		e.unlock()
-		return &j.Acknowledged, nil
+		return false, &j.Acknowledged, nil
 	}
 	if j.State != "queued" && j.State != "transferring" && j.State != "waiting" {
 		e.unlock()
-		return nil, nil
+		return false, nil, nil
 	}
 	e.mu.Lock()
 	if e.cancelJobs[path] != nil {
 		e.mu.Unlock()
 		e.unlock()
-		return nil, nil
+		return false, nil, nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	e.cancelJobs[path] = cancel
@@ -139,7 +148,7 @@ func (e *Engine) deliverFrom(ctx context.Context, path, expectedCID string, lan 
 	err := e.update(func(s *record) { s.Jobs[i].State = "transferring"; s.Jobs[i].Error = "" })
 	e.unlock()
 	if err != nil {
-		return nil, err
+		return false, nil, err
 	}
 	write := TraceSink(ctx)
 	if write != nil {
@@ -163,20 +172,21 @@ func (e *Engine) deliverFrom(ctx context.Context, path, expectedCID string, lan 
 			err = errors.New("scheduled peers are no longer paired")
 		}
 	}
+	created := false
 	if err == nil {
-		err = catalog.InstallWithProgress(ctx, e.root, b, e.node, providers, report)
+		created, err = catalog.InstallCounted(ctx, e.root, b, e.node, providers, report)
 	}
 	if err == nil {
 		report("finalizing", b.Size)
 	}
 	if lockErr := e.lock(context.Background()); lockErr != nil {
-		return nil, errors.Join(err, lockErr)
+		return created, nil, errors.Join(err, lockErr)
 	}
 	defer e.unlock()
 	current := e.view()
 	k := jobIndex(current.Jobs, path)
 	if k < 0 || current.Jobs[k].CID != j.CID || current.Jobs[k].State != "transferring" || current.Detached {
-		return nil, nil
+		return created, nil, nil
 	}
 	ack := false
 	if err == nil {
@@ -215,7 +225,7 @@ func (e *Engine) deliverFrom(ctx context.Context, path, expectedCID string, lan 
 		}
 	}
 	if err = errors.Join(err, persist); err != nil {
-		return nil, err
+		return created, nil, err
 	}
-	return &ack, nil
+	return created, &ack, nil
 }

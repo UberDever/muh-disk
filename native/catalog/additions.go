@@ -350,7 +350,7 @@ func CommitAdditions(ctx context.Context, root string, n *content.Node, rules Ru
 			if err != nil || ignored {
 				return err
 			}
-			return cs.record(ctx, root, rel, inventory{}, n, rules)
+			return cs.record(ctx, root, rel, inventory{}, n, rules, &hashCache{})
 		})
 	})
 	if err != nil {
