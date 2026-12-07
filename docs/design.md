@@ -38,12 +38,14 @@ Brief: User commits changes in the repo
 Flow
 
 - User selects "commit repo"
-- goto FetchMeta, and back
-- On failure:
-    + goto: ResolveConflits
-- goto ConfirmDeletionsOrAdditions, and back
-- System creates a commit with a generated message locally
-- goto: PushMeta
+- User goto ConfirmDeletionsOrAdditions, and back
+- System queues the following flow as a task:
+    - goto FetchMeta, and back
+    - On failure:
+        + signal a conflict, discard task
+        + User goto: ResolveConflits
+    - System creates a commit with a generated message locally
+    - goto: PushMeta
 
 
 ## UC3 InspectControlDisk
@@ -79,6 +81,8 @@ Brief: System fetches the metadata from other peers
 
 - System resolves peers
 - System fetches git changes
+- On failure:
+    - skip fetch, enqueue for later
 - System tries to fast-forward
 - If more changes pending:
     - System tries merge
@@ -91,9 +95,10 @@ Brief: System asynchronously transfers files FROM the destination
 - System transfers a file
 - On app shutdown: transfer and its remembered
 - On resume: destination is validated, transfer is proceeded
-- On cancel: destination is cleaned up
+- On cancel: nothing is cleaned up
 - On retry: system puts new file at the destination, no prev cleanup
 - On file present, identity being equal on source and dest: skip
+- On success: write ACK to meta
 
 ## UC7 SetupDevice
 
