@@ -3,6 +3,8 @@
 Repository -- a git repository, with associated directory, rules for
 syncing and history preservation; lives wherever
 
+Tasks should be executed in this order: Fetch, Commit, Push
+
 # Usecases
 
 ## UC0 Login
@@ -40,6 +42,8 @@ Flow
 - User selects "commit repo"
 - User goto ConfirmDeletionsOrAdditions, and back
 - System stages files worth staging
+- If commit task is pending already:
+    + discard task
 - System queues the following flow as a task:
     - goto FetchMeta, and back
     - On failure:
@@ -82,10 +86,12 @@ Brief: User resolves conflits on repo sync
 
 Brief: System fetches the metadata from other peers
 
+- If fetch task is pending already:
+    + discard task
 - System resolves peers
 - System fetches git changes
 - On failure:
-    - skip fetch, enqueue for later
+    - skip fetch, enqueue task for later
 - System tries to fast-forward
 - If more changes pending:
     - System tries merge
@@ -129,9 +135,11 @@ Brief: User confirms deletions or back additions of deleted files
 
 Brief: System publishes metadata to other peers
 
+- If push task is already pending
+    + discard task
 - System pushes current metadata to all peers
 - On inaccessible peer:
-    + enqueue publish, retry later
+    + enqueue publish task, retry later
 
 # System Requirements Specification
 
