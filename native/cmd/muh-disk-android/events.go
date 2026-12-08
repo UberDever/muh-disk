@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -91,7 +92,11 @@ func (s *session) traced(ctx context.Context) context.Context {
 	}
 	ctx = engine.WithWorkReport(ctx, func(msg string, err error) {
 		if err != nil {
-			s.events.add(s.root, logWait, msg+" · "+err.Error())
+			kind := logWait
+			if errors.Is(err, engine.ErrSyncCancelled) {
+				kind = logError
+			}
+			s.events.add(s.root, kind, msg+" · "+err.Error())
 			return
 		}
 		s.events.add(s.root, logOK, msg)

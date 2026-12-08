@@ -100,6 +100,7 @@ func TestOfflineCommitManualPullAndReceipt(t *testing.T) {
 	check(t, os.WriteFile(note, []byte("third"), 0600))
 	startServer(t, a, ctx)
 	startServer(t, b, ctx)
+	expireMetadataBackoff(t, a)
 	check(t, a.Tick(ctx))
 	// The receiver must discover the deposited pack on its next ordinary
 	// daemon pass, even with no schedule and without an explicit fetch.

@@ -247,6 +247,11 @@ func (p *panel) heading(s string) { p.label(s, 20, textColor, font.SemiBold) }
 func (p *panel) note(s string)    { p.label(s, 15, secondaryText, font.Normal) }
 
 func (p *panel) button(g layout.Context, id, label string, primary, enabled bool, clicked func()) {
+	row := p.buttonWidget(g, id, label, primary, enabled, clicked)
+	p.rows = append(p.rows, row)
+}
+
+func (p *panel) buttonWidget(g layout.Context, id, label string, primary, enabled bool, clicked func()) layout.Widget {
 	b := p.buttons[id]
 	if b == nil {
 		b = new(widget.Clickable)
@@ -262,12 +267,12 @@ func (p *panel) button(g layout.Context, id, label string, primary, enabled bool
 	if !primary {
 		style.Background, style.Color = buttonColor, textColor
 	}
-	p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
+	return func(g layout.Context) layout.Dimensions {
 		if !enabled {
 			g = g.Disabled()
 		}
 		return style.Layout(g)
-	})
+	}
 }
 func (p *panel) field(label, hint string, editor *widget.Editor) {
 	p.label(label, 14, textColor, font.Medium)
@@ -374,7 +379,7 @@ func (p *panel) overview(g layout.Context) {
 	}
 	if issue := p.current.backgroundIssue(); issue != "" {
 		p.label(issue, 14, errorColor, font.Normal)
-	} else if p.state.LastError != "" && len(p.state.Pending) > 0 {
+	} else if p.state.LastError != "" {
 		p.label(p.state.LastError, 14, errorColor, font.Normal)
 	}
 	p.button(g, "review", "Status and commit", true, p.busy == "", func() { p.enterPage("review", "repo"); p.run("Checking local changes…", false, "repo", "review") })
@@ -570,6 +575,18 @@ func (p *panel) review(g layout.Context) {
 	}
 	if len(p.choices) > 0 {
 		p.note("Select any missing files to mark deleted and any restored files to add back.")
+		bulk := func(id, label string, selected bool) layout.Widget {
+			return p.buttonWidget(g, id, label, false, p.busy == "", func() {
+				for _, d := range p.choices {
+					d.selected.Value = selected
+				}
+			})
+		}
+		selectAll := bulk("review-select-all", "Select all", true)
+		clearAll := bulk("review-clear-all", "Clear all", false)
+		p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
+			return layout.Flex{}.Layout(g, layout.Flexed(1, selectAll), layout.Rigid(layout.Spacer{Width: 8}.Layout), layout.Flexed(1, clearAll))
+		})
 	}
 	for _, d := range p.choices {
 		action := "Record deletion in repository ·"

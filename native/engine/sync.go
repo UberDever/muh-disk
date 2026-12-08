@@ -14,6 +14,23 @@ import (
 	"github.com/UberDever/muh-disk/native/gitstore"
 )
 
+const metadataAttemptLimit = 3
+const metadataRetryDelay = 15 * time.Second
+
+var ErrSyncCancelled = errors.New("metadata sync cancelled after 3 failed attempts")
+
+// Only peer I/O consumes the retry budget. Local Git, disk and conflict
+// errors retain their own recovery paths.
+type peerIOError struct{ error }
+
+func (e peerIOError) Unwrap() error { return e.error }
+
+func (s *record) resetMetadataRetry() {
+	s.MetadataFailures = 0
+	s.MetadataRetryAt = time.Time{}
+	s.LastError = ""
+}
+
 func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, providers []content.Peer, automatic bool) error {
 	if t.Commit == "" || e.view().Applied[id] == t.Commit {
 		return nil
@@ -24,6 +41,9 @@ func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, provid
 	}
 	defer func() { f.Close(); os.Remove(f.Name()) }()
 	if err = e.node.Write(ctx, t.CID, f, providers); err != nil {
+		if len(providers) > 0 {
+			return peerIOError{err}
+		}
 		return err
 	}
 	if _, err = f.Seek(0, 0); err != nil {
@@ -84,7 +104,7 @@ func (e *Engine) fetch(ctx context.Context) error {
 		done()
 		if err != nil {
 			if !hadNew {
-				failures = append(failures, fmt.Errorf("%s: %w", p.Address, err))
+				failures = append(failures, peerIOError{fmt.Errorf("%s: %w", p.Address, err)})
 			}
 			continue
 		}
@@ -133,7 +153,7 @@ func (e *Engine) publishTo(ctx context.Context, peers []content.Peer, slot int64
 		err = e.node.Announce(call, p, tip)
 		done()
 		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", p.Address, err))
+			failures = append(failures, peerIOError{fmt.Errorf("%s: %w", p.Address, err)})
 			continue
 		}
 		if err = e.update(func(s *record) {
@@ -167,13 +187,7 @@ func (e *Engine) metadata(ctx context.Context, phase func(string)) error {
 		}
 	}
 	if e.view().Commit {
-		if phase != nil {
-			phase("Creating local Git commit")
-		}
-		if err := catalog.CommitReviewed(e.root, "Update files and blob metadata"); err != nil {
-			return err
-		}
-		if err := e.update(func(s *record) { s.Commit = false; s.BackgroundCommit = false; s.Push = true }); err != nil {
+		if err := e.commitLocal(phase); err != nil {
 			return err
 		}
 	}
@@ -190,12 +204,56 @@ func (e *Engine) metadata(ctx context.Context, phase func(string)) error {
 	}
 	return nil
 }
+
+func (e *Engine) commitLocal(phase func(string)) error {
+	if phase != nil {
+		phase("Creating local Git commit")
+	}
+	if err := catalog.CommitReviewed(e.root, "Update files and blob metadata"); err != nil {
+		return err
+	}
+	return e.update(func(s *record) { s.Commit = false; s.BackgroundCommit = false })
+}
+
 func (e *Engine) runMetadata(ctx context.Context, phase func(string)) error {
 	err := e.metadata(ctx, phase)
-	if err != nil {
-		if save := e.update(func(s *record) { s.LastError = err.Error() }); save != nil {
-			return errors.Join(err, save)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		if n := e.view().MetadataFailures; n > 0 && n < metadataAttemptLimit {
+			return e.update((*record).resetMetadataRetry)
 		}
+		return nil
+	}
+	var peerErr peerIOError
+	if !errors.As(err, &peerErr) {
+		return errors.Join(err, e.update(func(s *record) { s.LastError = err.Error() }))
+	}
+	// Checkpoint the deadline or cancellation before releasing the repo lock.
+	// Both Android workers and the Linux daemon consult the same record.
+	if save := e.update(func(s *record) {
+		s.MetadataFailures++
+		if s.MetadataFailures < metadataAttemptLimit {
+			delay := metadataRetryDelay << (s.MetadataFailures - 1)
+			s.MetadataRetryAt = time.Now().Add(delay)
+			err = fmt.Errorf("metadata attempt %d/%d failed, retry in %s: %w", s.MetadataFailures, metadataAttemptLimit, delay, err)
+		} else {
+			s.Fetch, s.Push = false, false
+			s.MetadataRetryAt = time.Time{}
+			if len(s.Requests) > 0 && s.Requests[0].Action == "receive missing" {
+				s.Requests = s.Requests[1:]
+			}
+			err = fmt.Errorf("%w. Run repo sync to try again: %w", ErrSyncCancelled, err)
+		}
+		s.LastError = err.Error()
+	}); save != nil {
+		return errors.Join(err, save)
+	}
+	// A failed fetch may have prevented the local commit from running.
+	// Finish the reviewed index offline. The Commit flag survives a restart.
+	if errors.Is(err, ErrSyncCancelled) && e.view().Commit {
+		return errors.Join(err, e.commitLocal(phase))
 	}
 	return err
 }

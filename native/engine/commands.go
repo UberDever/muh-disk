@@ -218,6 +218,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 			}
 			s.Fetch = true
 			s.Push = true
+			s.resetMetadataRetry()
 		}); err != nil {
 			return "", err
 		}
@@ -306,6 +307,7 @@ func (e *Engine) commitReviewed(ctx context.Context, deletes, restores []string,
 
 func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool, phase func(string)) (string, error) {
 	if err := e.update(func(s *record) {
+		s.resetMetadataRetry()
 		s.Fetch = s.Fetch || fetch
 		s.Commit = s.Commit || commit
 		s.Push = s.Push || push
@@ -360,7 +362,7 @@ func syncSummary(oldHead, newHead string, before, after record, runErr error) st
 	if len(after.Peers) == 0 {
 		lines = append(lines, "No peers paired.")
 	}
-	if runErr != nil {
+	if runErr != nil && !errors.Is(runErr, ErrSyncCancelled) {
 		lines = append(lines, "Metadata work remains pending. See repo status.")
 	}
 	return strings.Join(lines, " ")

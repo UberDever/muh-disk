@@ -73,6 +73,9 @@ func (e *Engine) runQueuedWork(ctx context.Context) error {
 			continue
 		}
 		if s.Fetch || s.Commit || s.Push {
+			if time.Now().Before(s.MetadataRetryAt) {
+				return nil
+			}
 			var before string
 			var started time.Time
 			if report != nil {
@@ -116,9 +119,11 @@ func (e *Engine) runQueuedWork(ctx context.Context) error {
 			}
 			switch req.Action {
 			case "fetch", "push", "sync":
+				r.resetMetadataRetry()
 				r.Fetch = req.Action != "push"
 				r.Push = req.Action != "fetch"
 			case "commit", "commit and receive":
+				r.resetMetadataRetry()
 				r.Rules.Reclassify = false
 				r.Fetch, r.Commit, r.Push = true, true, true
 				r.BackgroundCommit = true

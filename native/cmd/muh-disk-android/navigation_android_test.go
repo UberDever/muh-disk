@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"gioui.org/app"
+	"gioui.org/layout"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
 	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/engine"
 )
@@ -80,11 +83,28 @@ func TestReceiveFilesKeepsOnlySelectedRepoAndFilter(t *testing.T) {
 }
 
 func TestLocalRemovalReviewPreservesOtherChoices(t *testing.T) {
-	p := &panel{current: &session{}, page: "review", window: new(app.Window)}
+	p := &panel{current: &session{}, page: "review", window: new(app.Window), theme: material.NewTheme(), buttons: make(map[string]*widget.Clickable)}
 	p.applyReview(outcome{changes: []string{"missing\ta", "restored\tb", "added\tc", "restored\td"}})
-	for _, d := range p.choices {
-		d.selected.Value = true
+	p.review(layout.Context{})
+	bulk := func(id string, want bool) {
+		t.Helper()
+		p.buttons[id].Click()
+		p.rows = nil
+		p.review(layout.Context{}) // Process the action without laying out any file row.
+		for _, d := range p.choices {
+			if d.selected.Value != want {
+				t.Fatalf("%s left %s selected=%t", id, d.path, d.selected.Value)
+			}
+		}
 	}
+	p.choices[1].selected.Value = true
+	bulk("review-select-all", true)
+	p.choices[0].selected.Value = false
+	bulk("review-clear-all", false)
+	p.busy = "Refreshing review"
+	bulk("review-select-all", false)
+	p.busy = ""
+	bulk("review-select-all", true)
 	p.removeArmed = "c"
 	p.preparedRemoval = &catalog.LocalRemoval{}
 	p.applyReview(outcome{changes: []string{"missing\ta", "restored\tb", "missing\td"}})

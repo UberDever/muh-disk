@@ -119,6 +119,7 @@ func TestOriginalExpiresOfflineBeforeGitCommitAndRemainsDeliverable(t *testing.T
 	}
 	startServer(t, a, context.Background())
 	startServer(t, b, context.Background())
+	expireMetadataBackoff(t, a)
 	if err := a.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}

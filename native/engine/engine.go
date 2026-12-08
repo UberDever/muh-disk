@@ -69,6 +69,8 @@ type record struct {
 	BackgroundCommit    bool          `json:",omitempty"`
 	Requests            []WorkRequest `json:",omitempty"`
 	RetryConflict       string        `json:",omitempty"`
+	MetadataFailures    int           `json:",omitempty"`
+	MetadataRetryAt     time.Time     `json:",omitzero"`
 	Fetch, Commit, Push bool
 	Conflict, LastError string
 	Published           content.Tip

@@ -4,8 +4,8 @@ Sync a folder between Linux and Android devices on your LAN. Each device has its
 
 ## Install
 
-- [Linux CLI for x86-64](https://github.com/UberDever/muh-disk/releases/download/native-0.2.0/muh-disk-linux-amd64.tar.gz)
-- [Android APK for ARM64](https://github.com/UberDever/muh-disk/releases/download/native-0.2.0/muh-disk.apk)
+- [Linux CLI for x86-64](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz)
+- [Android APK for ARM64](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk)
 - [Releases and checksums](https://github.com/UberDever/muh-disk/releases)
 
 ## First sync

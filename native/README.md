@@ -86,7 +86,7 @@ Use **Status and commit** or `muh-disk repo status` for changes the schedule lef
 4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata with peers** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Receive files → Receive pending** to download the files.
 5. The next **Sync metadata with peers** shares receipts from a full-retention receiver. A receiver with expiry enabled downloads without issuing a receipt.
 
-On both platforms, sync shows the old and new commit IDs when local history changes. A push reports how many peers received it. If local history stayed the same and there was nothing to publish, you see `No metadata changes`. A failed exchange shows the peer error and leaves the work pending.
+On both platforms, sync shows the old and new commit IDs when local history changes. A push reports how many peers received it. If local history stayed the same and there was nothing to publish, you see `No metadata changes`. If a peer is unreachable, the daemon waits at least 15 seconds before the second attempt and 30 seconds before the third. The retry budget survives a restart. After the third failure, the exchange stops. Run `muh-disk repo sync` or tap **Sync metadata with peers** when the peer is back.
 
 On Android, open **Receive files** and tap a pending file to queue it. To select a pattern, expand **Receive by filename pattern**, enter the pattern and tap **Receive matching files**. The repo’s **Transfer jobs** screen shows bytes received for each active file. You can switch apps during a transfer. If Android stops the process, reopen muh-disk to resume saved jobs.
 
@@ -112,7 +112,7 @@ Pair each device that should exchange files directly. For a phone, laptop and ta
 
 On Android, **Commit reviewed changes** starts a repo worker and returns to the repo immediately. You can navigate or background the app. **Full log** shows staging counts, then fetch, local commit and publish. New blobs still need time to read and stage on the device. The app saves the request before staging. After a restart, the daemon resumes saved work.
 
-`repo commit` stages local changes immediately. If a peer is unavailable, you can leave the pending work to the daemon. Repeated commit requests use the latest staged changes. Each repo runs its pending metadata work in fetch, commit, push order.
+`repo commit` stages local changes immediately. Each repo runs its pending metadata work in fetch, commit, push order. If all three fetch attempts fail, the daemon commits the reviewed files locally. A failed push preserves the existing commit. Sync later to publish it.
 
 With the daemon running, a paired peer’s publication is integrated on a background pass. Linux checks about every five seconds when idle. Android wakes its running daemon on arrival and integrates deposited metadata independently of the blob transfer queue. Deleting a blob removes its catalog entry. A downloaded media copy on another device stays on disk. The pack is already on the receiver, so the sender can disconnect. Clean changes and small files appear in the worktree. Blob contents still need **Receive files** or a scheduled download. If changes overlap, check `repo status` and use `repo fetch` to review the incoming history.
 
@@ -194,7 +194,9 @@ Review and commit reuse verified file hashes under `.git/muh-disk-native/catalog
 - If you intentionally removed a file and status shows `missing`, use `muh-disk repo commit --delete 'photos/trip.jpg'`.
 - To re-add it, put the file back at that path. When status shows `restored`, use `muh-disk repo commit --restore 'photos/trip.jpg'`.
 
-In Android’s **Status and commit**, tap an added or modified file, then confirm **Delete from this device**. For a re-added file, tap **Delete local copy…** and confirm. This removes the file immediately from this device and keeps the shared deletion record. To share the re-added file again, select **Restore in repository** and commit.
+In Android’s **Status and commit**, use **Select all** or **Clear all** for the whole list of missing and restored files, including those off screen. You can adjust individual checkboxes before committing.
+
+To delete a local copy, tap an added or modified file, then confirm **Delete from this device**. For a re-added file, tap **Delete local copy…** and confirm. This removes the file immediately from this device and keeps the shared deletion record. To share the re-added file again, select **Restore in repository** and commit.
 
 Repeat each flag for each path, e.g. `muh-disk repo commit --delete one.jpg --delete two.jpg --restore notes.md`. These flags approve individual paths in a normal commit, which also includes other eligible local changes. Missing files stay undecided until you approve deletion.
 
@@ -233,6 +235,6 @@ The `v` tag marks the version. Its one-byte value is `2`. The next field holds t
 b(v[1B]2[10B]abunch.jpg[59B]bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu[1B]3)
 ```
 
-Versions **0.1.7 through 0.2.0** use metadata format 2. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
+Version **0.2.1** uses metadata format 2, introduced in **0.1.7**. Format-1 records from 0.1.6 and earlier are incompatible. To keep experimenting with old data, leave the old repo intact, create a fresh repo in a separate folder, copy your original user files into it, and commit and pair again. Use the old release to retrieve any media you still need first. Git history, pointers, and delivery receipts stay with the old repo.
 
 Metadata fetch and publish also check the peer’s declared format. The app release and the device-local state version are independent of the shared format.

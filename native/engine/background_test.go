@@ -4,14 +4,91 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/gitstore"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
+
+func expireMetadataBackoff(t *testing.T, e *Engine) {
+	t.Helper()
+	check(t, e.update(func(s *record) { s.MetadataRetryAt = time.Now().Add(-time.Second) }))
+}
+
+func TestMetadataRetryLimitPreservesCommit(t *testing.T) {
+	for _, action := range []string{"commit and receive", "push"} {
+		t.Run(action, func(t *testing.T) {
+			a, b := retentionPair(t)
+			t.Run("finish pairing", func(t *testing.T) {
+				startServer(t, b, t.Context())
+				retentionCommand(t, a, "repo", "sync")
+			})
+			scheduledWrite(t, a, "note.md", "reviewed")
+			var original string
+			if action == "push" {
+				check(t, gitstore.Stage(a.root, []string{"note.md"}))
+				check(t, gitstore.Commit(a.root, "Already committed"))
+				var err error
+				original, err = gitstore.Head(a.root)
+				check(t, err)
+			}
+			check(t, a.QueueWork(WorkRequest{Action: action}))
+			calls := 0
+			ctx := WithTrace(t.Context(), func(msg string) {
+				if strings.HasPrefix(msg, "Fetching from ") || (strings.HasPrefix(msg, "Publishing ") && strings.Contains(msg, " to ")) {
+					calls++
+				}
+			})
+			for i, delay := range []time.Duration{15 * time.Second, 30 * time.Second} {
+				started := time.Now()
+				if err := a.Tick(ctx); err == nil || errors.Is(err, ErrSyncCancelled) {
+					t.Fatalf("attempt %d: %v", i+1, err)
+				}
+				s := a.view()
+				if s.MetadataFailures != i+1 || s.MetadataRetryAt.Before(started.Add(delay)) || s.MetadataRetryAt.After(time.Now().Add(delay)) {
+					t.Fatalf("attempt %d saved %d failures, deadline %v", i+1, s.MetadataFailures, s.MetadataRetryAt)
+				}
+				if i == 0 {
+					scheduledWrite(t, a, "note.md", "later edit")
+					check(t, a.Close())
+					a = openTestRepo(t, a.root)
+					t.Cleanup(func() { a.Close() })
+				}
+				check(t, a.Tick(ctx))
+				if calls != i+1 {
+					t.Fatalf("contacted peer during backoff: %d calls", calls)
+				}
+				expireMetadataBackoff(t, a)
+			}
+			if err := a.Tick(ctx); !errors.Is(err, ErrSyncCancelled) {
+				t.Fatalf("third failure: %v", err)
+			}
+			check(t, a.Tick(ctx))
+			if calls != 3 || a.HasBackgroundWork() || !strings.Contains(a.view().LastError, ErrSyncCancelled.Error()) {
+				t.Fatalf("worker after cancellation: %d calls, pending=%t, error=%q", calls, a.HasBackgroundWork(), a.view().LastError)
+			}
+			head, err := gitstore.Head(a.root)
+			check(t, err)
+			if head == "" || (original != "" && head != original) {
+				t.Fatalf("commit after cancellation: %q, original %q", head, original)
+			}
+			startServer(t, a, t.Context())
+			startServer(t, b, t.Context())
+			retentionCommand(t, a, "repo", "sync")
+			check(t, b.Tick(t.Context()))
+			data, err := os.ReadFile(filepath.Join(b.root, "note.md"))
+			check(t, err)
+			if string(data) != "reviewed" || a.view().MetadataFailures != 0 {
+				t.Fatalf("fresh sync delivered %q with %d failures", data, a.view().MetadataFailures)
+			}
+		})
+	}
+}
 
 func TestBackgroundSaveWhileBusyAndResumeInOrder(t *testing.T) {
 	e := testRepo(t, "queued")
