@@ -21,7 +21,7 @@ To build both platforms in one CI job, run `gh workflow run native.yml --ref mas
 To publish locally signed packages, tag the source commit `native-VERSION`. Tag its direct child `native-downloads-VERSION` with `download/muh-disk.apk`, `download/muh-disk-linux-amd64.tar.gz` and their `download/SHA256SUMS`. Push both tags and run the publish workflow on the default branch.
 
 ```sh
-gh workflow run native-release.yml --ref master -f version=0.1.18 -f notes='Local file deletion is available in Android commit review.'
+gh workflow run native-release.yml --ref master -f version=0.1.19 -f notes='Improves sync recovery and transfer reporting on Linux and Android.'
 ```
 
 The job verifies the source and package tags and checksums, then attaches both downloads and their checksums to the GitHub prerelease. It preserves the APK signature and can resume a partial release.
