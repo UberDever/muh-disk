@@ -1,6 +1,6 @@
 # muh-disk 0.3 for Android
 
-[Download the ARM64 preview APK](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.1/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.1/SHA256SUMS)
+[Download the ARM64 preview APK](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.2/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.2/SHA256SUMS)
 
 Create a repository on each device. In **Peers**, copy the invitation from each device to the other. Both replicas must be able to reach the listed address and port. If the invitation shows `DEVICE-IP`, replace it with the device’s LAN address.
 
