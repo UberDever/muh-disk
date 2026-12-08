@@ -75,7 +75,7 @@ func TestSyncResultReportsPartialProgressAndPendingWork(t *testing.T) {
 	tip, err := gitstore.Head(a.root)
 	check(t, err)
 	got, pushErr := a.Do(t.Context(), "repo", "push")
-	if pushErr == nil || !a.view().Push || got != "Local history unchanged ("+commitLabel(tip)+"). Published to 1 peer. Metadata work remains pending. See repo status." {
+	if pushErr == nil || !a.view().Push || got != "Local history unchanged ("+commitLabel(tip)+"). Published to 1 peer. Metadata work remains pending. See repo job list." {
 		t.Fatalf("partial publish: %s (%v)", got, pushErr)
 	}
 	// The receiver can integrate the first peer while the third is offline.

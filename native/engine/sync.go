@@ -104,12 +104,12 @@ func (e *Engine) fetch(ctx context.Context) error {
 		done()
 		if err != nil {
 			if !hadNew {
-				failures = append(failures, peerIOError{fmt.Errorf("%s: %w", p.Address, err)})
+				failures = append(failures, peerIOError{fmt.Errorf("fetch from %s: %w", p.Address, err)})
 			}
 			continue
 		}
 		if err = e.integrate(ctx, p.ID, tip, []content.Peer{p}, false); err != nil {
-			return fmt.Errorf("%s: %w", p.Address, err)
+			return fmt.Errorf("integrate metadata from %s: %w", p.Address, err)
 		}
 	}
 	return errors.Join(failures...)
@@ -153,7 +153,7 @@ func (e *Engine) publishTo(ctx context.Context, peers []content.Peer, slot int64
 		err = e.node.Announce(call, p, tip)
 		done()
 		if err != nil {
-			failures = append(failures, peerIOError{fmt.Errorf("%s: %w", p.Address, err)})
+			failures = append(failures, peerIOError{fmt.Errorf("publish to %s: %w", p.Address, err)})
 			continue
 		}
 		if err = e.update(func(s *record) {

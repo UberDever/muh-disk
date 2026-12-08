@@ -31,10 +31,12 @@ const localStateVersion = 1
 var ErrDetached = errors.New("repository is detached; create it again at this path to re-enroll")
 
 type Job struct {
-	Scheduled     bool   `json:",omitempty"`
-	ReceivedBytes int64  `json:"-"`
-	TransferPhase string `json:"-"`
-	ACKKnown      bool   `json:",omitempty"`
+	Metadata      string    `json:"-"` // Display-only operation, derived from the repo's saved work.
+	RetryAt       time.Time `json:"-"`
+	Scheduled     bool      `json:",omitempty"`
+	ReceivedBytes int64     `json:"-"`
+	TransferPhase string    `json:"-"`
+	ACKKnown      bool      `json:",omitempty"`
 	Acknowledged  bool
 	Path, CID     string
 	Size          int64
@@ -425,15 +427,7 @@ func (e *Engine) snapshot(includeReceipts bool) (Status, error) {
 	for _, request := range s.Requests {
 		v.Pending = append(v.Pending, "queued "+request.Action)
 	}
-	if s.Fetch {
-		v.Pending = append(v.Pending, "fetch")
-	}
-	if s.Commit {
-		v.Pending = append(v.Pending, "commit")
-	}
-	if s.Push {
-		v.Pending = append(v.Pending, "push")
-	}
+	v.Pending = append(v.Pending, s.metadataSteps()...)
 	if s.Conflict != "" {
 		v.Pending = append(v.Pending, "resolve "+s.Conflict)
 	}

@@ -43,7 +43,7 @@ var commands = []usage{
 	{"repo update mime delete", "RULE", "Remove a MIME rule from this repo. Files can still qualify through other rules or the size threshold."},
 	{"repo blob list", "[--tag pending|all]", "Show committed blobs with missing paths on this device. Use --tag all for the full catalog, including paths already occupied locally. If a previously received file disappears, it shows up as pending again."},
 	{"repo blob pull", "[PATH-OR-PATTERN ...]", "With no arguments, receive missing committed blobs, including nested files. Bulk pulls report files created locally and occupied paths skipped. A single exact path verifies an existing copy. Your shell expands an unquoted * to local names. Pass exact paths or quote patterns. '*.jpg' matches filenames at any depth. 'photos/*.jpg' matches files directly under photos/. Use -- before a filename such as --help. Use repo job list for results and repo sync to share receipts from a full-retention receiver."},
-	{"repo job list", "[--tag TAG]... [--sort path|tag] [--all]", "Show counts. Use --tag failed for errors, --tag completed for received paths, or --tag acked for receipts from the latest attempt. Use --tag unfinished for everything still outstanding. Tags include queued, transferring, waiting, paused, cancelled, no-ack and ack-unknown. Repeated tags must all match. --all lists every row. --sort tag groups rows by tags. Use muh-disk -v repo job list for CIDs and progress."},
+	{"repo job list", "[--tag TAG]... [--sort path|tag] [--all]", "Show metadata work and file transfer counts. Use --tag metadata for the metadata queue, retry deadline and last failure. Use --tag failed for errors, --tag completed for received paths, or --tag acked for receipts from the latest attempt. Use --tag unfinished for everything still outstanding. Tags include queued, transferring, waiting, paused, cancelled, no-ack and ack-unknown. Repeated tags must all match. --all lists every row. --sort tag groups rows by tags. Use muh-disk -v repo job list for CIDs and progress."},
 	{"repo job pause", "RELPATH", "Pause the saved transfer for this repository-relative path."},
 	{"repo job resume", "RELPATH", "Continue a saved transfer and reuse verified blocks. Alias: repo job retry."},
 	{"repo job cancel", "RELPATH", "Cancel the saved transfer and retain received blocks."},
@@ -69,7 +69,7 @@ const repoOverview = `muh-disk repo
   repo sync           Exchange committed metadata and receipts
   repo peer           Pair and manage devices
   repo blob           List and receive files
-  repo job            Inspect and control transfers
+  repo job            Inspect metadata syncs and control transfers
 
   repo update --original-ttl 7d --schedule 21:30
   repo update mime set-defaults

@@ -4,7 +4,62 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
+
+func (s record) metadataSteps() []string {
+	var steps []string
+	if s.Fetch {
+		steps = append(steps, "fetch")
+	}
+	if s.Commit {
+		steps = append(steps, "commit")
+	}
+	if s.Push {
+		steps = append(steps, "push")
+	}
+	return steps
+}
+
+func (s record) metadataJobs() []Job {
+	var jobs []Job
+	steps := s.metadataSteps()
+	if s.MetadataFailures >= metadataAttemptLimit {
+		jobs = append(jobs, Job{Metadata: "sync", State: "cancelled", Error: s.LastError})
+	}
+	if len(steps) > 0 || s.Conflict != "" {
+		job := Job{Metadata: strings.Join(steps, " → "), State: "queued"}
+		if s.Conflict != "" {
+			job.Metadata = "resolve conflict with " + s.Conflict
+			job.State, job.Error = "waiting", s.LastError
+		} else if !s.MetadataRetryAt.IsZero() || (s.LastError != "" && s.MetadataFailures < metadataAttemptLimit) {
+			job.State, job.Error, job.RetryAt = "waiting", s.LastError, s.MetadataRetryAt
+		}
+		jobs = append(jobs, job)
+	}
+	for _, req := range s.Requests {
+		switch req.Action {
+		case "fetch", "push", "sync", "commit", "commit and receive":
+			jobs = append(jobs, Job{Metadata: req.Action, State: "queued"})
+		}
+	}
+	return jobs
+}
+
+func (j Job) Name() string {
+	if j.Metadata != "" {
+		return "Metadata · " + j.Metadata
+	}
+	return j.Path
+}
+
+// Detail includes the saved deadline so a later lookup never restarts the countdown.
+func (j Job) Detail() string {
+	if j.RetryAt.IsZero() {
+		return j.Error
+	}
+	return strings.TrimSpace("Next retry due " + j.RetryAt.Local().Format(time.RFC3339) + ". " + j.Error)
+}
 
 // Tags describes the latest transfer attempt. A failed attempt can still be waiting for retry.
 func (j Job) Tags() []string {
@@ -18,7 +73,10 @@ func (j Job) Tags() []string {
 		return []string{"completed", ack}
 	}
 	tags := []string{j.State}
-	if j.State == "waiting" && j.Error != "" {
+	if j.Metadata != "" {
+		tags = append([]string{"metadata"}, tags...)
+	}
+	if (j.State == "waiting" && j.Error != "") || (j.Metadata != "" && j.State == "cancelled") {
 		tags = append(tags, "failed")
 	}
 	return tags
@@ -26,7 +84,7 @@ func (j Job) Tags() []string {
 
 var jobTags = []string{"queued", "transferring", "waiting", "failed", "paused", "cancelled", "completed", "acked", "no-ack", "ack-unknown"}
 
-func JobFilters() []string { return append([]string{"unfinished", "all"}, jobTags...) }
+func JobFilters() []string { return append([]string{"unfinished", "all", "metadata"}, jobTags...) }
 
 func (j Job) MatchesTag(tag string) bool {
 	switch tag {
@@ -50,10 +108,16 @@ func JobCounts(jobs []Job) map[string]int {
 
 func JobSummary(jobs []Job) string {
 	if len(jobs) == 0 {
-		return "No transfers"
+		return "No jobs"
 	}
 	counts := JobCounts(jobs)
-	parts := []string{fmt.Sprintf("%d transfers", len(jobs))}
+	var parts []string
+	if n := counts["metadata"]; n > 0 {
+		parts = append(parts, fmt.Sprintf("Metadata jobs: %d", n))
+	}
+	if n := len(jobs) - counts["metadata"]; n > 0 {
+		parts = append(parts, fmt.Sprintf("%d transfers", n))
+	}
 	for _, tag := range jobTags {
 		if n := counts[tag]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", tag, n))
@@ -90,45 +154,51 @@ func formatJobs(jobs []Job, args []string, verbose bool) (string, error) {
 				order = value
 				continue
 			}
-			if value != "unfinished" && !slices.Contains(jobTags, value) {
-				return "", fmt.Errorf("unknown job tag %q; choose unfinished or %s", value, strings.Join(jobTags, ", "))
+			if !slices.Contains(JobFilters(), value) {
+				return "", fmt.Errorf("unknown job tag %q; choose %s", value, strings.Join(JobFilters(), ", "))
 			}
 			tags = append(tags, value)
 		default:
 			return "", fmt.Errorf("unknown job list option %q", args[i])
 		}
 	}
-	if !rows || len(jobs) == 0 {
+	if len(jobs) == 0 {
 		return JobSummary(jobs), nil
 	}
-	slices.SortFunc(jobs, func(a, b Job) int {
-		if order == "tag" {
-			if c := strings.Compare(strings.Join(a.Tags(), ","), strings.Join(b.Tags(), ",")); c != 0 {
-				return c
-			}
-		}
-		return strings.Compare(a.Path, b.Path)
-	})
 	var lines []string
+	if !rows {
+		lines = append(lines, JobSummary(jobs))
+	} else {
+		slices.SortStableFunc(jobs, func(a, b Job) int {
+			if order == "tag" {
+				if c := strings.Compare(strings.Join(a.Tags(), ","), strings.Join(b.Tags(), ",")); c != 0 {
+					return c
+				}
+			}
+			return strings.Compare(a.Name(), b.Name())
+		})
+	}
 	for _, j := range jobs {
-		jt := j.Tags()
+		if !rows && j.Metadata == "" {
+			continue
+		}
 		if slices.ContainsFunc(tags, func(tag string) bool { return !j.MatchesTag(tag) }) {
 			continue
 		}
-		columns := []string{strings.Join(jt, ","), j.Path}
-		if verbose {
+		columns := []string{strings.Join(j.Tags(), ","), j.Name()}
+		if verbose && j.Metadata == "" {
 			columns = append(columns, j.CID, fmt.Sprintf("%d bytes", j.Size))
 			if j.TransferPhase != "" {
 				columns = append(columns, fmt.Sprintf("%s %d/%d", j.TransferPhase, j.ReceivedBytes, j.Size))
 			}
 		}
-		if j.Error != "" {
-			columns = append(columns, j.Error)
+		if detail := j.Detail(); detail != "" {
+			columns = append(columns, detail)
 		}
 		lines = append(lines, strings.Join(columns, "\t"))
 	}
 	if len(lines) == 0 {
-		return "No matching transfers", nil
+		return "No matching jobs", nil
 	}
 	return strings.Join(lines, "\n"), nil
 }

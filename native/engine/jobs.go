@@ -24,12 +24,23 @@ type transferProgress struct {
 func (e *Engine) TransferJobs() []Job {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	jobs := slices.Clone(e.state.Jobs)
-	for i := range jobs {
-		j := &jobs[i]
+	return e.appendTransfers(nil)
+}
+
+// RepositoryJobs takes one snapshot of metadata work and file transfers.
+func (e *Engine) RepositoryJobs() []Job {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.appendTransfers(e.state.metadataJobs())
+}
+
+func (e *Engine) appendTransfers(jobs []Job) []Job {
+	jobs = slices.Grow(jobs, len(e.state.Jobs))
+	for _, j := range e.state.Jobs {
 		if p, ok := e.progress[j.Path]; ok && j.State == "transferring" && j.CID == p.cid {
 			j.TransferPhase, j.ReceivedBytes = p.phase, p.bytes
 		}
+		jobs = append(jobs, j)
 	}
 	return jobs
 }

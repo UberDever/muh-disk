@@ -38,7 +38,7 @@ func pageTitle(page string) string {
 	case "blobs":
 		return "Receive files"
 	case "jobs":
-		return "Transfer jobs"
+		return "Repository jobs"
 	case "peers":
 		return "Peers"
 	case "mime":

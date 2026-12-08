@@ -38,6 +38,9 @@ func TestMetadataRetryLimitPreservesCommit(t *testing.T) {
 				check(t, err)
 			}
 			check(t, a.QueueWork(WorkRequest{Action: action}))
+			if got := retentionCommand(t, a, "job", "list", "--tag", "metadata"); !strings.Contains(got, "metadata,queued\tMetadata · "+action) {
+				t.Fatal(got)
+			}
 			calls := 0
 			ctx := WithTrace(t.Context(), func(msg string) {
 				if strings.HasPrefix(msg, "Fetching from ") || (strings.HasPrefix(msg, "Publishing ") && strings.Contains(msg, " to ")) {
@@ -60,6 +63,10 @@ func TestMetadataRetryLimitPreservesCommit(t *testing.T) {
 					t.Cleanup(func() { a.Close() })
 				}
 				check(t, a.Tick(ctx))
+				listed := retentionCommand(t, a, "job", "list", "--tag", "metadata", "--tag", "failed")
+				if !strings.Contains(listed, s.LastError) || !strings.Contains(listed, s.MetadataRetryAt.Local().Format(time.RFC3339)) {
+					t.Fatal(listed)
+				}
 				if calls != i+1 {
 					t.Fatalf("contacted peer during backoff: %d calls", calls)
 				}
@@ -69,6 +76,9 @@ func TestMetadataRetryLimitPreservesCommit(t *testing.T) {
 				t.Fatalf("third failure: %v", err)
 			}
 			check(t, a.Tick(ctx))
+			if got := retentionCommand(t, a, "job", "list", "--tag", "cancelled"); !strings.Contains(got, "metadata,cancelled,failed") {
+				t.Fatal(got)
+			}
 			if calls != 3 || a.HasBackgroundWork() || !strings.Contains(a.view().LastError, ErrSyncCancelled.Error()) {
 				t.Fatalf("worker after cancellation: %d calls, pending=%t, error=%q", calls, a.HasBackgroundWork(), a.view().LastError)
 			}
@@ -80,6 +90,9 @@ func TestMetadataRetryLimitPreservesCommit(t *testing.T) {
 			startServer(t, a, t.Context())
 			startServer(t, b, t.Context())
 			retentionCommand(t, a, "repo", "sync")
+			if got := retentionCommand(t, a, "job", "list"); got != "No jobs" {
+				t.Fatal(got)
+			}
 			check(t, b.Tick(t.Context()))
 			data, err := os.ReadFile(filepath.Join(b.root, "note.md"))
 			check(t, err)

@@ -191,6 +191,7 @@ func (p *panel) goTo(page string) {
 		p.clearDecisions()
 	}
 	if page == "jobs" {
+		p.nextJobPoll = time.Time{}
 		p.jobFilter = ""
 		p.jobFilterOpen = false
 	}
@@ -387,7 +388,7 @@ func (p *panel) overview(g layout.Context) {
 	p.act(g, "fetch", "Fetch metadata from peers", false, true, "repo", "fetch")
 	p.act(g, "publish", "Push metadata to peers", false, true, "repo", "push")
 	p.nav(g, "blobs", "Receive files")
-	p.nav(g, "jobs", "Transfer jobs")
+	p.nav(g, "jobs", "Repository jobs")
 	p.nav(g, "peers", "Manage peers")
 	p.nav(g, "whoami", "Whoami · identity and addresses")
 	p.nav(g, "settings", "Repository settings")
@@ -643,7 +644,7 @@ func (p *panel) blobs(g layout.Context) {
 	}
 	p.button(g, "receive-bulk", label, true, p.busy == "" && len(p.listedBlobs) > 0, func() { queue(label) })
 	p.button(g, "blob-filter", toggle, false, true, func() { p.selectBlobTag(next) })
-	p.nav(g, "jobs", "Transfer jobs")
+	p.nav(g, "jobs", "Repository jobs")
 	p.disclosure(g, "pattern", "Receive by filename pattern", "Hide filename pattern", &p.showPattern)
 	if p.showPattern {
 		p.field("Filename pattern", "*.jpg", &p.receivePattern)
@@ -703,7 +704,7 @@ func (p *panel) localStorage(g layout.Context) {
 func (p *panel) jobs(g layout.Context) {
 	now := time.Now()
 	if !now.Before(p.nextJobPoll) {
-		p.state.Jobs = p.current.repo.TransferJobs()
+		p.state.Jobs = p.current.repo.RepositoryJobs()
 		p.nextJobPoll = now.Add(time.Second)
 	}
 	g.Execute(op.InvalidateCmd{At: p.nextJobPoll})
@@ -728,10 +729,17 @@ func (p *panel) jobs(g layout.Context) {
 			continue
 		}
 		found = true
-		p.transferRow(g, p.current, j)
+		if j.Metadata != "" {
+			p.label(j.Name()+" · "+j.State, 16, textColor, font.Medium)
+			if detail := j.Detail(); detail != "" {
+				p.note(detail)
+			}
+		} else {
+			p.transferRow(g, p.current, j)
+		}
 	}
 	if !found {
-		p.note("No matching transfers.")
+		p.note("No matching jobs.")
 	}
 
 }

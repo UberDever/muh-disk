@@ -15,7 +15,7 @@ func TestJobFiltersAndSummary(t *testing.T) {
 		{[]string{"--tag", "failed"}, "waiting,failed\tz\tpeer offline"},
 		{[]string{"--tag=completed", "--tag", "acked"}, "completed,acked\tb"},
 		{[]string{"--tag", "unfinished"}, "paused\td\nwaiting,failed\tz\tpeer offline"},
-		{[]string{"--tag", "failed", "--tag", "completed"}, "No matching transfers"},
+		{[]string{"--tag", "failed", "--tag", "completed"}, "No matching jobs"},
 	} {
 		got, err := formatJobs(jobs, tc.args, false)
 		if err != nil || got != tc.want {
@@ -27,5 +27,14 @@ func TestJobFiltersAndSummary(t *testing.T) {
 	}
 	if _, err := formatJobs(jobs, []string{"--tag", "typo"}, false); err == nil {
 		t.Fatal("unknown tag accepted")
+	}
+	mixed := append(jobs, Job{Metadata: "fetch → commit → push", State: "waiting", Error: "peer offline"})
+	got, err := formatJobs(mixed, nil, false)
+	if err != nil || !strings.Contains(got, "5 transfers") || !strings.HasSuffix(got, "\nmetadata,waiting,failed\tMetadata · fetch → commit → push\tpeer offline") || strings.Contains(got, "\tz\t") {
+		t.Fatal(got, err)
+	}
+	got, err = formatJobs(mixed, []string{"--tag", "acked"}, false)
+	if err != nil || got != "completed,acked\tb" {
+		t.Fatal(got, err)
 	}
 }

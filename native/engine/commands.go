@@ -50,7 +50,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		return e.describe(ctx, action)
 	}
 	if action == "job list" {
-		return formatJobs(e.TransferJobs(), params, TraceSink(ctx) != nil)
+		return formatJobs(e.RepositoryJobs(), params, TraceSink(ctx) != nil)
 	}
 	if action == "blob list" {
 		return e.blobList(ctx, params)
@@ -363,7 +363,7 @@ func syncSummary(oldHead, newHead string, before, after record, runErr error) st
 		lines = append(lines, "No peers paired.")
 	}
 	if runErr != nil && !errors.Is(runErr, ErrSyncCancelled) {
-		lines = append(lines, "Metadata work remains pending. See repo status.")
+		lines = append(lines, "Metadata work remains pending. See repo job list.")
 	}
 	return strings.Join(lines, " ")
 }

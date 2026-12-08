@@ -463,7 +463,7 @@ func (p *panel) accept(r outcome) {
 		}
 		if r.refreshed {
 			p.state = r.status
-			p.state.Jobs = r.session.repo.TransferJobs()
+			p.state.Jobs = r.session.repo.RepositoryJobs()
 		}
 		if (r.blobTag != "" || r.refreshed) && p.busy == "" && !p.hold && !r.session.onHold() && !p.repos().listenersPaused() && !r.session.retrying() && r.session.repo.HasBackgroundWork() {
 			p.resumeWork()
@@ -504,7 +504,7 @@ func (p *panel) accept(r outcome) {
 		p.state = r.status
 	}
 	if r.jobsUpdated && selected {
-		p.state.Jobs = r.session.repo.TransferJobs()
+		p.state.Jobs = r.session.repo.RepositoryJobs()
 		p.nextJobPoll = time.Time{}
 	}
 	if !fresh || (r.session != nil && !selected && !r.opened && !r.registry) {
