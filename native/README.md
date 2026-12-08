@@ -86,6 +86,8 @@ Use **Status and commit** or `muh-disk repo status` for changes the schedule lef
 4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata with peers** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Receive files → Receive pending** to download the files.
 5. The next **Sync metadata with peers** shares receipts from a full-retention receiver. A receiver with expiry enabled downloads without issuing a receipt.
 
+To unpair a device on Linux, run `muh-disk repo peer list` and paste its line into `muh-disk repo peer remove 'HOST:PORT#ID'`. You can also pass the device ID alone.
+
 On both platforms, sync shows the old and new commit IDs when local history changes. A push reports how many peers received it. If local history stayed the same and there was nothing to publish, you see `No metadata changes`. If a peer is unreachable, the daemon waits at least 15 seconds before the second attempt and 30 seconds before the third. The retry budget survives a restart. After the third failure, the exchange stops. Run `muh-disk repo sync` or tap **Sync metadata with peers** when the peer is back.
 
 If the phone publishes successfully but the PC reports `no route to host`, the phone reached the PC. A PC-initiated fetch uses the address saved on the PC. On the phone, open **Manage peers → This device** and compare its LAN address with `muh-disk repo peer list` on the PC. If the address changed, copy the new invitation and run `muh-disk repo peer pair 'HOST:PORT#ID'` on the PC. Pairing the same device ID updates its address. Matching commit IDs mean both repos already have that metadata revision.

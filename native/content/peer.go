@@ -172,6 +172,16 @@ func ValidatePeer(p Peer) error {
 	return validateAddr(p.Address)
 }
 
+// ParseInvitation reads the address and fingerprint printed by whoami and peer list.
+func ParseInvitation(invitation string) (Peer, error) {
+	addr, id, found := strings.Cut(strings.TrimSpace(invitation), "#")
+	if !found {
+		return Peer{}, errors.New("paste the address#ID from the other device’s whoami")
+	}
+	p := Peer{Address: addr, ID: id}
+	return p, ValidatePeer(p)
+}
+
 func peerConfig(verify func(string) error) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,

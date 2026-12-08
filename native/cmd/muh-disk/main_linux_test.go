@@ -95,6 +95,38 @@ func TestDaemonRunArguments(t *testing.T) {
 	}
 }
 
+func TestRemovePeerFromList(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := filepath.Join(t.TempDir(), "repo")
+	cmd := func(args ...string) string {
+		t.Helper()
+		out, err := repoCLI(t.Context(), root, args...)
+		check(t, err)
+		return strings.TrimSpace(out)
+	}
+	cmd("repo", "create", "--port", availableTestPort(t))
+	id := strings.Repeat("a", 64)
+	cmd("repo", "peer", "pair", "192.168.0.124:4771#"+id)
+	cmd("repo", "peer", "pair", "192.168.0.125:4771#"+id)
+	listed := cmd("repo", "peer", "list")
+	if listed != "192.168.0.125:4771#"+id {
+		t.Fatal(listed)
+	}
+	other := strings.Repeat("b", 64)
+	cmd("repo", "peer", "pair", "[::1]:4771#"+other)
+	if _, err := repoCLI(t.Context(), root, "repo", "peer", "remove", "invalid#"+id); err == nil {
+		t.Fatal("malformed invitation accepted")
+	}
+	cmd("repo", "peer", "remove", listed)
+	if got := cmd("repo", "peer", "list"); got != "[::1]:4771#"+other {
+		t.Fatal(got)
+	}
+	cmd("repo", "peer", "remove", other)
+	if got := cmd("repo", "peer", "list"); got != "No peers paired" {
+		t.Fatal(got)
+	}
+}
+
 func TestLocalDaemonOwnsWorktree(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
 	root := filepath.Join(t.TempDir(), "repo")

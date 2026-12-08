@@ -240,6 +240,13 @@ parsed:
 		}
 		args = []string{"peer", "pair", invite}
 	}
+	if name == "repo peer remove" && strings.Contains(params[0], "#") {
+		peer, err := content.ParseInvitation(params[0])
+		if err != nil {
+			return err
+		}
+		args = []string{"peer", "remove", peer.ID}
+	}
 	root, err = filepath.Abs(root)
 	if err != nil {
 		return err

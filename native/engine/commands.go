@@ -198,12 +198,8 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if len(params) != 1 {
 			break
 		}
-		addr, id, found := strings.Cut(strings.TrimSpace(params[0]), "#")
-		if !found {
-			return "", errors.New("paste the address#ID from the other device’s whoami")
-		}
-		p := content.Peer{Address: addr, ID: id}
-		if err := content.ValidatePeer(p); err != nil {
+		p, err := content.ParseInvitation(params[0])
+		if err != nil {
 			return "", err
 		}
 		if p.ID == e.node.ID() {
