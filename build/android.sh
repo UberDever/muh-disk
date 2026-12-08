@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Gio 0.9 waits for a new Go window even when Android reuses the old one.
+# Gio 0.10.3 waits for a new Go window even when Android reuses the old one.
 # Apply the native 0.2 lifecycle fix to an isolated copy for the APK build.
 root=$(pwd)
 gio=$(go list -m -f '{{.Dir}}' gioui.org)

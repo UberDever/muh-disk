@@ -30,7 +30,7 @@ jobs:
         run: make test
       - name: Build ARM64 APK
         run: |
-          go install gioui.org/cmd/gogio@v0.9.0
+          go install gioui.org/cmd/gogio@v0.10.3
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018"
           make android
       - name: Verify APK and record checksum

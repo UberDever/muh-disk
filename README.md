@@ -24,7 +24,7 @@ The app listens while its process runs. It checks the last selected group when p
 Install Go 1.25 or later, CMake, patch, a C compiler, pkg-config, and JDK 21. For Android, set `ANDROID_HOME` and `ANDROID_NDK_ROOT`. Install SDK platform 36, build-tools 36.0.0, and NDK 27.2.12479018.
 
 ```sh
-go install gioui.org/cmd/gogio@v0.9.0
+go install gioui.org/cmd/gogio@v0.10.3
 make test
 make android
 ```
