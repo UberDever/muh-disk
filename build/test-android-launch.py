@@ -13,7 +13,11 @@ ACTIVITY = PACKAGE + "/org.gioui.GioActivity"
 
 
 def adb(*args, timeout=30):
-    return subprocess.check_output(["adb", *args], timeout=timeout)
+    result = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
+    if result.returncode:
+        detail = (result.stdout + result.stderr).decode(errors="replace").strip()
+        raise RuntimeError(f"adb {' '.join(args)} failed ({result.returncode}): {detail}")
+    return result.stdout
 
 
 def shell(*args):
@@ -84,7 +88,10 @@ if __name__ == "__main__":
     print("Repository list appeared after cold launch", flush=True)
 
     # Replace the Activity in the running process, as Android can on return.
-    shell("am", "start", "-W", "--activity-new-task", "--activity-clear-task", "-n", ACTIVITY)
+    # Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK.
+    started = shell("am", "start", "-W", "-f", "0x10008000", "-n", ACTIVITY)
+    if "Status: ok" not in started or "Activity not started" in started:
+        raise RuntimeError(f"Android did not create a replacement Activity: {started}")
     wait_for("Create repository")
     if shell("pidof", PACKAGE) != pid:
         raise RuntimeError("Android restarted the process during the reattachment check")

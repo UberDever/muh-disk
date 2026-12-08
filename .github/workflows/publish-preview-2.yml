@@ -91,6 +91,7 @@ jobs:
           tail -50 "$RUNNER_TEMP/emulator.log" || true
           echo "::error::Emulator $(tail -c 700 "$RUNNER_TEMP/emulator.log" | tr '\n' ' ')"
           timeout 10 adb logcat -b crash -d -t 150 || true
+          timeout 10 adb logcat -b events -d -s wm_on_create_called wm_on_destroy_called | tail -30 || true
           timeout 10 adb logcat -d -s dev.uberdever.muhdisk.v03:I ActivityTaskManager:I AndroidRuntime:E | tail -100 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: failure()
