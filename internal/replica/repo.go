@@ -1,0 +1,465 @@
+package replica
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/UberDever/muh-disk/internal/gitdb"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Peer struct{ Address, ID, Name string }
+type Config struct {
+	Session      []string
+	Name, Device string
+	Port         int
+	Peers        []Peer
+}
+type Draft struct {
+	Base           string
+	Data           []byte
+	Staged, Remove bool
+}
+type Event struct {
+	At                   time.Time
+	Repo, Level, Message string
+}
+type Journal struct {
+	mu     sync.Mutex
+	events []Event
+	recent []Event
+	Notify func()
+}
+
+func (j *Journal) Add(repo, level, msg string) {
+	j.mu.Lock()
+	e := Event{time.Now(), repo, level, msg}
+	j.events = appendBounded(j.events, e, 2000)
+	if level != "detail" {
+		j.recent = appendBounded(j.recent, e, 200)
+	}
+	j.mu.Unlock()
+	if j.Notify != nil {
+		j.Notify()
+	}
+}
+func appendBounded(entries []Event, e Event, limit int) []Event {
+	if len(entries) == limit {
+		copy(entries, entries[1:])
+		entries = entries[:limit-1]
+	}
+	return append(entries, e)
+}
+func (j *Journal) Events(repo string, limit int) []Event {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	events := j.events
+	if limit <= 200 {
+		events = j.recent
+	}
+	var out []Event
+	for i := len(events) - 1; i >= 0 && len(out) < limit; i-- {
+		if repo == "" || events[i].Repo == repo {
+			out = append(out, events[i])
+		}
+	}
+	return out
+}
+
+type Repo struct {
+	mu            sync.Mutex
+	revision      atomic.Uint64
+	session       sync.Mutex
+	slots         chan struct{}
+	Root, ID      string
+	cfg           Config
+	db            gitdb.DB
+	blocks        string
+	cert          tls.Certificate
+	ctx           context.Context
+	stop          context.CancelFunc
+	listener      net.Listener
+	drafts        map[string]Draft
+	jobs          map[string]*task
+	target        string
+	conflict      string
+	conflictPaths []string
+	log           *Journal
+}
+
+func Open(root, name string, log *Journal) (*Repo, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("enter a repository name")
+	}
+	r := &Repo{slots: make(chan struct{}, 2), Root: root, blocks: filepath.Join(root, "blocks"), db: gitdb.DB(filepath.Join(root, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
+	for _, d := range []string{r.blocks, filepath.Join(root, "files")} {
+		if e := os.MkdirAll(d, 0700); e != nil {
+			return nil, e
+		}
+	}
+	if e := r.db.Init(); e != nil {
+		return nil, e
+	}
+	r.cfg = Config{Name: name, Device: "Android"}
+	if e := readJSON(filepath.Join(root, "repo.json"), &r.cfg); e != nil && !os.IsNotExist(e) {
+		return nil, e
+	}
+	if e := readJSON(filepath.Join(root, "review.json"), &r.drafts); e != nil && !os.IsNotExist(e) {
+		return nil, e
+	}
+	var e error
+	r.cert, r.ID, e = identity(root)
+	if e != nil {
+		return nil, e
+	}
+	ln, e := net.Listen("tcp", fmt.Sprintf(":%d", r.cfg.Port))
+	if e != nil {
+		return nil, e
+	}
+	r.cfg.Port = ln.Addr().(*net.TCPAddr).Port
+	if e = r.saveCfg(r.cfg); e != nil {
+		ln.Close()
+		return nil, e
+	}
+	r.ctx, r.stop = context.WithCancel(context.Background())
+	r.listener = ln
+	go r.serve(ln)
+	go r.watchConnections()
+	r.event("done", "Repository open")
+	r.mu.Lock()
+	e = r.planLocked()
+	r.mu.Unlock()
+	if e != nil {
+		r.Close()
+		return nil, e
+	}
+	return r, nil
+}
+func readJSON(p string, v any) error {
+	b, e := os.ReadFile(p)
+	if e != nil {
+		return e
+	}
+	return json.Unmarshal(b, v)
+}
+func writeJSON(p string, v any) error {
+	b, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	return atomicWrite(p, b)
+}
+func (r *Repo) event(level, msg string) { r.log.Add(r.Root, level, msg) }
+func (r *Repo) Close()                  { r.stop(); r.listener.Close(); r.event("info", "Repository closed") }
+func (r *Repo) Config() Config {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.cfg
+	c.Peers = append([]Peer(nil), c.Peers...)
+	c.Session = append([]string(nil), c.Session...)
+	return c
+}
+func (r *Repo) saveCfg(c Config) error {
+	if e := writeJSON(filepath.Join(r.Root, "repo.json"), c); e != nil {
+		return e
+	}
+	r.cfg = c
+	return nil
+}
+func (r *Repo) Rename(s string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return errors.New("enter a device name")
+	}
+	c := r.cfg
+	c.Device = s
+	return r.saveCfg(c)
+}
+func (r *Repo) Peer(p Peer, remove bool) error {
+	if _, _, e := net.SplitHostPort(p.Address); e != nil {
+		return e
+	}
+	if _, e := hex.DecodeString(p.ID); e != nil || len(p.ID) != 64 || p.ID == r.ID {
+		return errors.New("invalid peer fingerprint")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.cfg
+	c.Peers = nil
+	for _, a := range r.cfg.Peers {
+		if a.ID != p.ID {
+			c.Peers = append(c.Peers, a)
+		}
+	}
+	if remove {
+		c.Session = nil
+		for _, id := range r.cfg.Session {
+			if id != p.ID {
+				c.Session = append(c.Session, id)
+			}
+		}
+	}
+	if !remove {
+		c.Peers = append(c.Peers, p)
+	}
+	if e := r.saveCfg(c); e != nil {
+		return e
+	}
+	if remove {
+		r.event("info", "Removed peer "+p.Name)
+	} else {
+		r.event("info", "Paired "+p.Name+" at "+p.Address)
+	}
+	return nil
+}
+func (r *Repo) Heads() (string, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h, _ := r.db.Ref("HEAD")
+	old, _ := r.db.Ref(gitdb.Checkpoint)
+	return h, old
+}
+func (r *Repo) updateDrafts(fn func(map[string]Draft) error) error {
+	m := map[string]Draft{}
+	for k, v := range r.drafts {
+		m[k] = v
+	}
+	if e := fn(m); e != nil {
+		return e
+	}
+	if e := writeJSON(filepath.Join(r.Root, "review.json"), m); e != nil {
+		return e
+	}
+	r.drafts = m
+	r.revision.Add(1)
+	return nil
+}
+func (r *Repo) Add(p string, src io.Reader) error {
+	if !safePath(p) {
+		return errors.New("enter a relative repository path")
+	}
+	var b []byte
+	var e error
+	_, blob := FileType(p)
+	if blob {
+		b, e = encodeBlob(r.blocks, p, src)
+	} else {
+		b, e = readLimit(src, noteLimit)
+		if e == nil {
+			_, is, err := parseNode(b)
+			if err != nil || is {
+				return errors.New("notes must contain UTF-8 text")
+			}
+		}
+	}
+	if e != nil {
+		return e
+	}
+	if blob {
+		n, _, _ := parseNode(b)
+		if e = r.assembleLocal(n); e != nil {
+			return e
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e = r.updateDrafts(func(m map[string]Draft) error { m[p] = Draft{Data: b}; return nil })
+	if e == nil {
+		r.event("done", "Added for review: "+p)
+	}
+	return e
+}
+func (r *Repo) Review() (out []File, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entries, e := r.db.Entries("HEAD")
+	if e != nil {
+		return nil, e
+	}
+	for p, d := range r.drafts {
+		if !d.Remove {
+			entries[p] = d.Data
+		}
+	}
+	for p, b := range entries {
+		n, blob, e := parseNode(b)
+		if e != nil {
+			return nil, e
+		}
+		f := File{p, "Note", "Committed", int64(len(b))}
+		if blob {
+			f.Kind = "Blob"
+			f.Size = n.Size
+		}
+		if d, ok := r.drafts[p]; ok {
+			switch {
+			case d.Remove:
+				f.State = "Git remove"
+			case d.Staged:
+				f.State = "Staged"
+			default:
+				f.State = "Draft"
+			}
+		}
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
+}
+func (r *Repo) Mark(paths []string, action string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entries, e := r.db.Entries("HEAD")
+	if e != nil {
+		return e
+	}
+	e = r.updateDrafts(func(m map[string]Draft) error {
+		for _, p := range paths {
+			d, ok := m[p]
+			switch action {
+			case "Stage":
+				if ok {
+					d.Base = entryID(entries, p)
+					d.Staged = true
+					m[p] = d
+				}
+			case "Discard":
+				delete(m, p)
+			case "Git remove":
+				if _, ok := entries[p]; ok {
+					m[p] = Draft{Remove: true, Staged: true, Base: entryID(entries, p)}
+				} else {
+					return fmt.Errorf("%s is not committed", p)
+				}
+			default:
+				return errors.New("unknown review action")
+			}
+		}
+		return nil
+	})
+	if e == nil {
+		r.event("info", fmt.Sprintf("%s · %d selected", action, len(paths)))
+		for _, p := range paths {
+			r.event("detail", action+" · "+p)
+		}
+	}
+	return e
+}
+func (r *Repo) commit() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entries, err := r.db.Entries("HEAD")
+	if err != nil {
+		return err
+	}
+	changes := map[string]*[]byte{}
+	var applied []string
+	for p, d := range r.drafts {
+		if !d.Staged {
+			continue
+		}
+		current, exists := entries[p]
+		applied = append(applied, p)
+		if d.Remove && !exists || !d.Remove && exists && bytes.Equal(current, d.Data) {
+			continue
+		}
+		if entryID(entries, p) != d.Base {
+			return fmt.Errorf("%s changed after review; review and stage it again", p)
+		}
+		if d.Remove {
+			changes[p] = nil
+		} else {
+			data := d.Data
+			changes[p] = &data
+		}
+	}
+	// A Git path cannot also be a parent directory. Reject the whole review
+	// before changing the index so insertion order cannot drop another file.
+	for p, v := range changes {
+		if v == nil {
+			delete(entries, p)
+		} else {
+			entries[p] = *v
+		}
+	}
+	for p := range entries {
+		for parent := filepath.Dir(p); parent != "."; parent = filepath.Dir(parent) {
+			if _, ok := entries[parent]; ok {
+				return fmt.Errorf("%s is already a file", parent)
+			}
+		}
+	}
+	if e := r.db.Commit(changes, r.cfg.Device); e != nil {
+		return e
+	}
+	if e := r.updateDrafts(func(m map[string]Draft) error {
+		for _, p := range applied {
+			delete(m, p)
+		}
+		return nil
+	}); e != nil {
+		return e
+	}
+	h, e := r.db.Ref("HEAD")
+	if e == nil {
+		r.event("done", fmt.Sprintf("Committed %d paths · %.8s", len(changes), h))
+		return r.planLocked()
+	}
+	return e
+}
+func (r *Repo) Read(p string, w io.Writer) error {
+	r.mu.Lock()
+	entries, e := r.db.Entries("HEAD")
+	b, ok := entries[p]
+	if d, yes := r.drafts[p]; yes && !d.Remove {
+		b = d.Data
+		ok = true
+	}
+	r.mu.Unlock()
+	if e != nil {
+		return e
+	}
+	if !ok {
+		return errors.New("file not found")
+	}
+	n, blob, e := parseNode(b)
+	if e != nil {
+		return e
+	}
+	if !blob {
+		_, e = w.Write(b)
+		return e
+	}
+	f, e := os.Open(filepath.Join(r.Root, "files", n.SHA256))
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	_, e = io.Copy(w, f)
+	return e
+}
+func RandomID() string { var id [12]byte; rand.Read(id[:]); return hex.EncodeToString(id[:]) }
+
+func entryID(files map[string][]byte, p string) string {
+	b, ok := files[p]
+	if !ok {
+		return ""
+	}
+	return digest(b)
+}
+func (r *Repo) Revision() uint64 { return r.revision.Load() }

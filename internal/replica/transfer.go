@@ -1,0 +1,302 @@
+package replica
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/UberDever/muh-disk/internal/gitdb"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+type Transfer struct {
+	Path, State, Error string
+	Done, Size         int64
+}
+type task struct {
+	Transfer
+	n      Node
+	cancel context.CancelFunc
+	run    uint64
+}
+
+func (r *Repo) block(ctx context.Context, id string, peers []Peer, max int64) ([]byte, error) {
+	p := filepath.Join(r.blocks, id)
+	if b, e := os.ReadFile(p); e == nil && blockID(b) == id {
+		return b, nil
+	}
+	var last error = errors.New("no peer has the required block")
+	for _, peer := range peers {
+		b, _, e := r.request(ctx, peer, "GET", "/ipfs/"+id+"?format=raw", "", nil, max)
+		if e == nil && blockID(b) != id {
+			e = errors.New("IPFS block hash mismatch")
+		}
+		if e == nil {
+			e = atomicWrite(p, b)
+			if e == nil {
+				r.event("detail", fmt.Sprintf("Received IPFS block %s from %s", id, peer.Name))
+			}
+			return b, e
+		}
+		last = e
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, last
+}
+func (r *Repo) assemble(ctx context.Context, n Node, peers []Peer, progress func(int64)) error {
+	raw, e := r.block(ctx, n.Manifest, peers, 8<<20)
+	if e != nil {
+		return e
+	}
+	var ids []string
+	if e = json.Unmarshal(raw, &ids); e != nil {
+		return e
+	}
+	if int64(len(ids)) != (n.Size/chunkSize)+boolInt(n.Size%chunkSize != 0) {
+		return errors.New("manifest size mismatch")
+	}
+	dir := filepath.Join(r.Root, "files")
+	f, e := os.CreateTemp(dir, "*.tmp")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	h := sha256.New()
+	w := io.MultiWriter(f, h)
+	var count int64
+	for _, id := range ids {
+		if e = ctx.Err(); e != nil {
+			return e
+		}
+		if !validID(id) {
+			return errors.New("invalid manifest block")
+		}
+		b, err := r.block(ctx, id, peers, chunkSize)
+		if err != nil {
+			return err
+		}
+		if int64(len(b)) != min(int64(chunkSize), n.Size-count) {
+			return errors.New("invalid block length")
+		}
+		if _, e = w.Write(b); e != nil {
+			return e
+		}
+		count += int64(len(b))
+		progress(count)
+	}
+	if count != n.Size || hex.EncodeToString(h.Sum(nil)) != n.SHA256 {
+		return errors.New("blob verification failed")
+	}
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	if e = ctx.Err(); e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, n.SHA256))
+}
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+func (r *Repo) assembleLocal(n Node) error { return r.assemble(r.ctx, n, nil, func(int64) {}) }
+func (r *Repo) Transfers() []Transfer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Transfer
+	for _, j := range r.jobs {
+		out = append(out, j.Transfer)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+func (r *Repo) planLocked() error {
+	target, e := r.db.Ref("HEAD")
+	if e != nil || target == "" {
+		return e
+	}
+	old, e := r.db.Ref(gitdb.Checkpoint)
+	if e != nil {
+		return e
+	}
+	if old == target {
+		if r.target != target {
+			for p, j := range r.jobs {
+				if j.cancel != nil {
+					j.cancel()
+				}
+				delete(r.jobs, p)
+			}
+			r.target = target
+		}
+		return nil
+	}
+	entries, e := r.db.Changed(old, target)
+	if e != nil {
+		return e
+	}
+	r.target = target
+	for p, j := range r.jobs {
+		data, ok := entries[p]
+		if !ok || !sameNode(data, j.n) {
+			if j.cancel != nil {
+				j.cancel()
+			}
+			delete(r.jobs, p)
+		}
+	}
+	for p, b := range entries {
+		n, blob, e := parseNode(b)
+		if e != nil {
+			return e
+		}
+		if !blob {
+			continue
+		}
+		if st, e := os.Stat(filepath.Join(r.Root, "files", n.SHA256)); e == nil && st.Size() == n.Size {
+			if j := r.jobs[p]; j != nil && j.State != "Complete" {
+				if j.cancel != nil {
+					j.cancel()
+				}
+				j.run++
+				j.State = "Complete"
+				j.Done = n.Size
+			}
+			continue
+		}
+		j := r.jobs[p]
+		if j == nil {
+			j = &task{Transfer: Transfer{Path: p, Size: n.Size}, n: n}
+			r.jobs[p] = j
+		}
+		if j.State != "Receiving" && j.State != "Queued" {
+			r.startLocked(j)
+		}
+	}
+	return r.finishLocked()
+}
+func sameNode(b []byte, n Node) bool {
+	other, ok, e := parseNode(b)
+	return ok && e == nil && other == n
+}
+func (r *Repo) finishLocked() error {
+	for _, j := range r.jobs {
+		if j.State != "Complete" {
+			return nil
+		}
+	}
+	if r.target == "" {
+		return nil
+	}
+	if e := r.db.SetRef(gitdb.Checkpoint, r.target); e != nil {
+		return e
+	}
+	r.event("done", fmt.Sprintf("Blob sync complete · %.8s", r.target))
+	return nil
+}
+func (r *Repo) Control(paths []string, retry bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range paths {
+		j := r.jobs[p]
+		if j == nil || j.State == "Complete" {
+			continue
+		}
+		if j.cancel != nil {
+			j.cancel()
+		}
+		j.run++
+		if retry {
+			r.startLocked(j)
+		} else {
+			j.State = "Cancelled"
+			r.event("waiting", "Cancelled "+p)
+		}
+	}
+}
+func (r *Repo) startLocked(j *task) {
+	ctx, cancel := context.WithCancel(r.ctx)
+	j.cancel = cancel
+	j.run++
+	generation := j.run
+	j.State = "Queued"
+	j.Done = 0
+	j.Error = ""
+	peers := append([]Peer(nil), r.cfg.Peers...)
+	r.event("info", "Queued "+j.Path)
+	go func() {
+		defer cancel()
+		select {
+		case r.slots <- struct{}{}:
+			defer func() { <-r.slots }()
+		case <-ctx.Done():
+			return
+		}
+		r.mu.Lock()
+		if j.run != generation || ctx.Err() != nil {
+			r.mu.Unlock()
+			return
+		}
+		j.State = "Receiving"
+		r.event("info", "Receiving "+j.Path)
+		r.mu.Unlock()
+		var e error
+		for attempt := 0; attempt < 3; attempt++ {
+			last := int64(-1)
+			e = r.assemble(ctx, j.n, peers, func(done int64) {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				if j.run != generation {
+					return
+				}
+				j.Done = done
+				pct := done * 100 / max(int64(1), j.Size)
+				if pct/25 != last {
+					last = pct / 25
+					r.event("info", fmt.Sprintf("%s · %d%%", j.Path, pct))
+				}
+			})
+			if e == nil || ctx.Err() != nil {
+				break
+			}
+			if attempt < 2 {
+				r.event("waiting", fmt.Sprintf("%s · retry %d: %v", j.Path, attempt+1, e))
+				select {
+				case <-time.After(time.Second << attempt):
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if ctx.Err() != nil || j.run != generation || r.jobs[j.Path] != j {
+			return
+		}
+		if e != nil {
+			j.State = "Failed"
+			j.Error = e.Error()
+			r.event("error", j.Path+": "+e.Error())
+			return
+		}
+		j.State = "Complete"
+		r.event("done", "Verified "+j.Path)
+		if e = r.finishLocked(); e != nil {
+			r.event("error", e.Error())
+		}
+	}()
+}

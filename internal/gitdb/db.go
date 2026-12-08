@@ -1,0 +1,385 @@
+// Package gitdb stores the registry in a bare libgit2 repository.
+// Callers serialize operations on each repository.
+package gitdb
+
+/*
+#cgo pkg-config: libgit2
+#include "db.h"
+*/
+import "C"
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"runtime"
+	"strings"
+	"unsafe"
+)
+
+type DB string
+
+const Checkpoint = "refs/muh-disk/complete"
+
+var ErrConflict = errors.New("Git merge conflict")
+
+func init() { C.git_libgit2_init() }
+func str(s string) (*C.char, func()) {
+	p := C.CString(s)
+	return p, func() { C.free(unsafe.Pointer(p)) }
+}
+func check(rc C.int) error {
+	if rc >= 0 {
+		return nil
+	}
+	e := C.git_error_last()
+	if e == nil {
+		return fmt.Errorf("libgit2 error %d", rc)
+	}
+	return errors.New(C.GoString(e.message))
+}
+func (d DB) with(create bool, fn func(*C.git_repository) error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	p, done := str(string(d))
+	defer done()
+	var r *C.git_repository
+	var rc C.int
+	if create {
+		rc = C.git_repository_init(&r, p, 1)
+	} else {
+		rc = C.git_repository_open(&r, p)
+	}
+	if err := check(rc); err != nil {
+		return err
+	}
+	defer C.git_repository_free(r)
+	return fn(r)
+}
+func (d DB) Init() error       { return d.with(true, func(*C.git_repository) error { return nil }) }
+func oid(id *C.git_oid) string { return hex.EncodeToString(C.GoBytes(unsafe.Pointer(id), 20)) }
+func lookup(r *C.git_repository, ref string) (*C.git_commit, error) {
+	p, f := str(ref)
+	defer f()
+	var obj *C.git_object
+	rc := C.git_revparse_single(&obj, r, p)
+	if rc == C.GIT_ENOTFOUND || rc == C.GIT_EUNBORNBRANCH {
+		return nil, nil
+	}
+	if err := check(rc); err != nil {
+		return nil, err
+	}
+	if C.git_object_type(obj) != C.GIT_OBJECT_COMMIT {
+		C.git_object_free(obj)
+		return nil, errors.New("expected commit")
+	}
+	return (*C.git_commit)(unsafe.Pointer(obj)), nil
+}
+func (d DB) Ref(ref string) (id string, err error) {
+	err = d.with(false, func(r *C.git_repository) error {
+		c, e := lookup(r, ref)
+		if c != nil {
+			defer C.git_commit_free(c)
+			id = oid(C.git_commit_id(c))
+		}
+		return e
+	})
+	return
+}
+func update(r *C.git_repository, ref string, c *C.git_commit) error {
+	p, f := str(ref)
+	defer f()
+	var out *C.git_reference
+	defer func() { C.git_reference_free(out) }()
+	if ref == "HEAD" {
+		var sym *C.git_reference
+		h := C.git_reference_lookup(&sym, r, p)
+		if err := check(h); err != nil {
+			return err
+		}
+		defer C.git_reference_free(sym)
+		p = C.git_reference_symbolic_target(sym)
+		if p == nil {
+			return errors.New("detached HEAD")
+		}
+	}
+	return check(C.git_reference_create(&out, r, p, C.git_commit_id(c), 1, nil))
+}
+func (d DB) SetRef(ref, id string) error {
+	return d.with(false, func(r *C.git_repository) error {
+		c, e := lookup(r, id)
+		if e != nil {
+			return e
+		}
+		if c == nil {
+			return errors.New("unknown commit")
+		}
+		defer C.git_commit_free(c)
+		return update(r, ref, c)
+	})
+}
+func makeCommit(r *C.git_repository, idx *C.git_index, name, msg string, a, b *C.git_commit) error {
+	n, f := str(name)
+	defer f()
+	m, f := str(msg)
+	defer f()
+	var id C.git_oid
+	return check(C.md_commit(&id, r, idx, n, m, a, b))
+}
+func (d DB) Commit(changes map[string]*[]byte, name string) error {
+	return d.with(false, func(r *C.git_repository) error {
+		head, e := lookup(r, "HEAD")
+		if e != nil {
+			return e
+		}
+		defer C.git_commit_free(head)
+		var idx *C.git_index
+		defer func() { C.git_index_free(idx) }()
+		if e = check(C.md_index(&idx, r, head)); e != nil {
+			return e
+		}
+		for path, data := range changes {
+			p, f := str(path)
+			var rc C.int
+			if data == nil {
+				rc = C.git_index_remove_bypath(idx, p)
+			} else {
+				rc = C.md_put(idx, r, p, unsafe.Pointer(unsafe.SliceData(*data)), C.size_t(len(*data)))
+			}
+			f()
+			if e = check(rc); e != nil {
+				return e
+			}
+		}
+		return makeCommit(r, idx, name, "Commit selected files", head, nil)
+	})
+}
+func (d DB) Entries(ref string) (files map[string][]byte, err error) {
+	files = map[string][]byte{}
+	err = d.with(false, func(r *C.git_repository) error {
+		head, e := lookup(r, ref)
+		if e != nil || head == nil {
+			return e
+		}
+		defer C.git_commit_free(head)
+		var idx *C.git_index
+		defer func() { C.git_index_free(idx) }()
+		if e = check(C.md_index(&idx, r, head)); e != nil {
+			return e
+		}
+		for i := C.size_t(0); i < C.git_index_entrycount(idx); i++ {
+			entry := C.git_index_get_byindex(idx, i)
+			if entry.mode != C.GIT_FILEMODE_BLOB {
+				return errors.New("unsupported Git entry")
+			}
+			var b *C.git_blob
+			if e = check(C.git_blob_lookup(&b, r, &entry.id)); e != nil {
+				return e
+			}
+			n := C.git_blob_rawsize(b)
+			if n > 8<<20 {
+				C.git_blob_free(b)
+				return errors.New("inline entry exceeds 8 MiB")
+			}
+			files[C.GoString(entry.path)] = C.GoBytes(C.git_blob_rawcontent(b), C.int(n))
+			C.git_blob_free(b)
+		}
+		return nil
+	})
+	return
+}
+func (d DB) Pack() (id string, pack []byte, err error) {
+	err = d.with(false, func(r *C.git_repository) error {
+		c, e := lookup(r, "HEAD")
+		if e != nil || c == nil {
+			return e
+		}
+		defer C.git_commit_free(c)
+		var buf C.git_buf
+		defer C.git_buf_dispose(&buf)
+		if e = check(C.md_pack(&buf, r, c)); e != nil {
+			return e
+		}
+		if buf.size > 128<<20 {
+			return errors.New("metadata pack exceeds 128 MiB")
+		}
+		id = oid(C.git_commit_id(c))
+		pack = C.GoBytes(unsafe.Pointer(buf.ptr), C.int(buf.size))
+		return nil
+	})
+	return
+}
+func (d DB) Import(id string, pack []byte) error {
+	if len(id) != 40 || strings.Trim(id, "0123456789abcdef") != "" {
+		return errors.New("invalid peer commit ID")
+	}
+	return d.with(false, func(r *C.git_repository) error {
+		if e := check(C.md_unpack(r, unsafe.Pointer(unsafe.SliceData(pack)), C.size_t(len(pack)))); e != nil {
+			return e
+		}
+		c, e := lookup(r, id)
+		if e != nil {
+			return e
+		}
+		if c == nil {
+			return errors.New("pack lacks advertised commit")
+		}
+		C.git_commit_free(c)
+		return nil
+	})
+}
+
+type ConflictPaths struct{ Paths []string }
+
+func (c *ConflictPaths) Error() string { return "Git conflict: " + strings.Join(c.Paths, ", ") }
+func (c *ConflictPaths) Unwrap() error { return ErrConflict }
+func conflictPaths(idx *C.git_index) (*ConflictPaths, error) {
+	var it *C.git_index_conflict_iterator
+	if e := check(C.git_index_conflict_iterator_new(&it, idx)); e != nil {
+		return nil, e
+	}
+	defer C.git_index_conflict_iterator_free(it)
+	list := new(ConflictPaths)
+	for {
+		var base, ours, theirs *C.git_index_entry
+		rc := C.git_index_conflict_next(&base, &ours, &theirs, it)
+		if rc == C.GIT_ITEROVER {
+			break
+		}
+		if e := check(rc); e != nil {
+			return nil, e
+		}
+		entry := ours
+		if entry == nil {
+			entry = theirs
+		}
+		if entry == nil {
+			entry = base
+		}
+		list.Paths = append(list.Paths, C.GoString(entry.path))
+	}
+	return list, nil
+}
+func (d DB) Merge(id, name string, side int, ffOnly bool) error {
+	return d.MergeEdited(id, name, side, ffOnly, nil)
+}
+func (d DB) MergeEdited(id, name string, side int, ffOnly bool, edits map[string][]byte) error {
+	return d.with(false, func(r *C.git_repository) error {
+		other, e := lookup(r, id)
+		if e != nil {
+			return e
+		}
+		if other == nil {
+			return errors.New("unknown peer tip")
+		}
+		defer C.git_commit_free(other)
+		head, e := lookup(r, "HEAD")
+		if e != nil {
+			return e
+		}
+		defer C.git_commit_free(head)
+		if head == nil {
+			return update(r, "HEAD", other)
+		}
+		a, b := C.git_commit_id(head), C.git_commit_id(other)
+		if oid(a) == oid(b) {
+			return nil
+		}
+		ff := C.git_graph_descendant_of(r, b, a)
+		if e = check(ff); e != nil {
+			return e
+		}
+		if ff == 1 {
+			return update(r, "HEAD", other)
+		}
+		if ffOnly {
+			return errors.New("peer changed during sync; integrate its new HEAD")
+		}
+		ahead := C.git_graph_descendant_of(r, a, b)
+		if e = check(ahead); e != nil {
+			return e
+		}
+		if ahead == 1 {
+			return nil
+		}
+		var idx *C.git_index
+		if e = check(C.git_merge_commits(&idx, r, head, other, nil)); e != nil {
+			return e
+		}
+		defer C.git_index_free(idx)
+		if C.git_index_has_conflicts(idx) != 0 {
+			if side == 0 {
+				paths, err := conflictPaths(idx)
+				if err != nil {
+					return err
+				}
+				return paths
+			}
+			if e = check(C.md_conflicts(idx, C.int(side))); e != nil {
+				return e
+			}
+		}
+		for path, data := range edits {
+			p, free := str(path)
+			rc := C.md_put(idx, r, p, unsafe.Pointer(unsafe.SliceData(data)), C.size_t(len(data)))
+			free()
+			if e := check(rc); e != nil {
+				return e
+			}
+		}
+		return makeCommit(r, idx, name, "Merge peer changes", head, other)
+	})
+}
+
+// Changed reads the target contents only for paths that differ from the checkpoint.
+func (d DB) Changed(old, target string) (map[string][]byte, error) {
+	if old == "" {
+		return d.Entries(target)
+	}
+	out := map[string][]byte{}
+	err := d.with(false, func(r *C.git_repository) error {
+		trees := [2]*C.git_tree{}
+		defer func() {
+			for _, t := range trees {
+				C.git_tree_free(t)
+			}
+		}()
+		for i, ref := range []string{old, target} {
+			c, e := lookup(r, ref)
+			if e != nil {
+				return e
+			}
+			if c == nil {
+				return errors.New("missing comparison commit")
+			}
+			rc := C.git_commit_tree(&trees[i], c)
+			C.git_commit_free(c)
+			if e = check(rc); e != nil {
+				return e
+			}
+		}
+		var diff *C.git_diff
+		if e := check(C.git_diff_tree_to_tree(&diff, r, trees[0], trees[1], nil)); e != nil {
+			return e
+		}
+		defer C.git_diff_free(diff)
+		for i := C.size_t(0); i < C.git_diff_num_deltas(diff); i++ {
+			delta := C.git_diff_get_delta(diff, i)
+			if delta.status == C.GIT_DELTA_DELETED {
+				continue
+			}
+			var b *C.git_blob
+			if e := check(C.git_blob_lookup(&b, r, &delta.new_file.id)); e != nil {
+				return e
+			}
+			size := C.git_blob_rawsize(b)
+			if size > 8<<20 {
+				C.git_blob_free(b)
+				return errors.New("oversize metadata")
+			}
+			out[C.GoString(delta.new_file.path)] = C.GoBytes(C.git_blob_rawcontent(b), C.int(size))
+			C.git_blob_free(b)
+		}
+		return nil
+	})
+	return out, err
+}
