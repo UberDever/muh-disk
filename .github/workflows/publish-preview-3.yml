@@ -1,0 +1,110 @@
+name: Test on Android 17 and publish preview 3
+on:
+  push:
+    branches: [ci/v0.3-android-apk]
+    paths: [.github/workflows/publish-preview-3.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      GH_REPO: UberDever/muh-disk
+      GH_TOKEN: ${{ github.token }}
+      APK_OBJECT: 2fefeb276e606372c73797b906e4a1199cdbf1477234cad5cdee903105ed94fd
+      APK_SHA: c5a27b891fc6dc4fce5796846f9ef31f0f87b1305931ff0e40b28dcce058db2e
+      RELEASE_TAG: v0.3.0-preview.3
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Fetch the signed local APK
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/blobs/$APK_OBJECT" --jq .content | base64 --decode > muh-disk.apk
+          echo "$APK_SHA  muh-disk.apk" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Start an accelerated Android 17 emulator
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::Android emulator setup failed at line $LINENO ($BASH_COMMAND)"' ERR
+          test -c /dev/kvm
+          sudo chown "$(id -u)" /dev/kvm
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          adb version
+          sdk="$RUNNER_TEMP/preview-sdk"
+          d="$RUNNER_TEMP/preview-avds"
+          mkdir -p "$sdk/system-images/android-37.0/google_apis" "$d/preview.avd"
+          ln -s "$ANDROID_HOME/platform-tools" "$sdk/platform-tools"
+          base=https://dl.google.com/android/repository
+          curl -fsSL --retry 2 "$base/emulator-linux_x64-16982698.zip" -o "$RUNNER_TEMP/emulator.zip" &
+          emupid=$!
+          curl -fsSL --retry 2 "$base/sys-img/google_apis/x86_64-37.0_r08.zip" -o "$RUNNER_TEMP/system.zip"
+          wait "$emupid"
+          (cd "$RUNNER_TEMP" && sha1sum -c <<< '68cef99afee0bdc875acb671082cb75a46a4ab79  emulator.zip' && sha1sum -c <<< 'a266cfbcf4d6c769b166c0af4d68eff0e4f4a5e3  system.zip')
+          unzip -qo "$RUNNER_TEMP/emulator.zip" -d "$sdk"
+          unzip -qo "$RUNNER_TEMP/system.zip" -d "$sdk/system-images/android-37.0/google_apis"
+          rm -- "$RUNNER_TEMP/emulator.zip" "$RUNNER_TEMP/system.zip"
+          cat > "$d/preview.ini" <<AVD
+          path=$d/preview.avd
+          target=android-37
+          AVD
+          cat > "$d/preview.avd/config.ini" <<'AVD'
+          abi.type=x86_64
+          hw.cpu.arch=x86_64
+          hw.lcd.width=720
+          hw.lcd.height=1280
+          hw.lcd.density=240
+          hw.keyboard=yes
+          image.sysdir.1=system-images/android-37.0/google_apis/x86_64/
+          tag.id=google_apis
+          AVD
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_AVD_HOME="$d"
+          adb start-server
+          nohup "$sdk/emulator/emulator" -avd preview -port 5554 -accel on -gpu software -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          if ! command -v tesseract >/dev/null; then
+            if ! sudo apt-get -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends tesseract-ocr tesseract-ocr-eng; then
+              sudo apt-get -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
+              sudo apt-get -qq install --no-install-recommends tesseract-ocr tesseract-ocr-eng
+            fi
+          fi
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -qx 1; do sleep 3; done'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell getprop ro.build.version.release
+      - name: Test upgrade, launch and Activity recreation
+        run: |
+          set -euo pipefail
+          gh release download v0.3.0-preview.2 -p muh-disk.apk -O preview2.apk
+          adb shell cmd uimode night no
+          adb install preview2.apk
+          adb install -r muh-disk.apk
+          python3 build/test-android-launch.py
+      - name: Stage shared files, unstage a note and use Android Back
+        run: python3 build/test-android-folder.py
+      - name: Show runtime logs on failure
+        if: failure()
+        run: |
+          timeout 10 adb exec-out screencap -p > /tmp/muh-disk-failure.png || true
+          timeout 10 adb shell cat /data/local/tmp/muh-ui.xml > /tmp/muh-disk-ui.xml || true
+          timeout 10 adb shell ls -al /sdcard/ || true
+          tail -50 "$RUNNER_TEMP/emulator.log" || true
+          echo "::error::Emulator $(tail -c 700 "$RUNNER_TEMP/emulator.log" | tr '\n' ' ')"
+          timeout 10 adb logcat -b crash -d -t 150 || true
+          timeout 10 adb logcat -b events -d -s wm_on_create_called wm_on_destroy_called | tail -30 || true
+          timeout 10 adb logcat -d -s dev.uberdever.muhdisk.v03:I ActivityTaskManager:I AndroidRuntime:E | tail -100 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: preview-3-diagnostics
+          path: |
+            /tmp/muh-disk-launch.png
+            /tmp/muh-disk-failure.png
+            /tmp/muh-disk-ui.xml
+          if-no-files-found: ignore
+      - name: Upload the tested APK to the draft release
+        run: gh release upload "$RELEASE_TAG" muh-disk.apk SHA256SUMS
