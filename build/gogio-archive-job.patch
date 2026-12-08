@@ -1,0 +1,20 @@
+--- a/gogio/androidbuild.go
++++ b/gogio/androidbuild.go
+@@ -465,2 +465,3 @@
+-	<uses-sdk android:minSdkVersion="{{.MinSDK}}" android:targetSdkVersion="{{.TargetSDK}}" />
++	<uses-sdk android:minSdkVersion="{{.MinSDK}}" android:targetSdkVersion="{{.TargetSDK}}" />
++	<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+ {{range .Permissions}}	<uses-permission android:name="{{.}}"/>
+@@ -488,3 +489,10 @@
+-		</activity>
++		</activity>
++		<service android:name="org.gioui.ArchiveJob" android:exported="true"
++			android:permission="android.permission.BIND_JOB_SERVICE"/>
++		<receiver android:name="org.gioui.ArchiveJob$PackageUpdated" android:exported="false">
++			<intent-filter>
++				<action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
++			</intent-filter>
++		</receiver>
+-	</application>
++	</application>
+ </manifest>`)

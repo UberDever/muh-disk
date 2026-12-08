@@ -126,10 +126,19 @@ func makeCommit(r *C.git_repository, idx *C.git_index, name, msg string, a, b *C
 	return check(C.md_commit(&id, r, idx, n, m, a, b))
 }
 func (d DB) Commit(changes map[string]*[]byte, name string) error {
+	return d.CommitFrom("HEAD", changes, name, "Commit selected files")
+}
+
+// CommitFrom publishes only if parent is still the tip. libgit2 checks the
+// first parent when it updates HEAD, including against external Git writers.
+func (d DB) CommitFrom(parent string, changes map[string]*[]byte, name, message string) error {
 	return d.with(false, func(r *C.git_repository) error {
-		head, e := lookup(r, "HEAD")
+		head, e := lookup(r, parent)
 		if e != nil {
 			return e
+		}
+		if head == nil && parent != "HEAD" {
+			return errors.New("missing parent commit")
 		}
 		defer C.git_commit_free(head)
 		var idx *C.git_index
@@ -160,7 +169,7 @@ func (d DB) Commit(changes map[string]*[]byte, name string) error {
 				return e
 			}
 		}
-		return makeCommit(r, idx, name, "Commit selected files", head, nil)
+		return makeCommit(r, idx, name, message, head, nil)
 	})
 }
 func (d DB) Entries(ref string) (files map[string][]byte, err error) {
@@ -196,6 +205,74 @@ func (d DB) Entries(ref string) (files map[string][]byte, err error) {
 		return nil
 	})
 	return
+}
+
+// PreviousEntries returns the last recorded value of each currently absent
+// path on HEAD's first-parent history. The caller uses this once when upgrading
+// local checkout metadata. Read only the requested paths and bounded blobs.
+func (d DB) PreviousEntries(paths []string, limit int64) (map[string][]byte, error) {
+	found := make(map[string][]byte)
+	err := d.with(false, func(r *C.git_repository) error {
+		pending := make(map[string]*C.char, len(paths))
+		for _, name := range paths {
+			p, done := str(name)
+			defer done()
+			pending[name] = p
+		}
+		c, err := lookup(r, "HEAD")
+		if err != nil {
+			return err
+		}
+		defer func() { C.git_commit_free(c) }()
+		for len(pending) > 0 && c != nil && C.git_commit_parentcount(c) > 0 {
+			var parent *C.git_commit
+			if err := check(C.git_commit_parent(&parent, c, 0)); err != nil {
+				return err
+			}
+			C.git_commit_free(c)
+			c = parent
+			var tree *C.git_tree
+			if err := check(C.git_commit_tree(&tree, c)); err != nil {
+				return err
+			}
+			err := previousEntriesInTree(r, tree, pending, limit, found)
+			C.git_tree_free(tree)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return found, err
+}
+
+func previousEntriesInTree(r *C.git_repository, tree *C.git_tree, pending map[string]*C.char, limit int64, found map[string][]byte) error {
+	for name, path := range pending {
+		var entry *C.git_tree_entry
+		rc := C.git_tree_entry_bypath(&entry, tree, path)
+		if rc == C.GIT_ENOTFOUND {
+			continue
+		}
+		if err := check(rc); err != nil {
+			return err
+		}
+		delete(pending, name)
+		if C.git_tree_entry_filemode(entry) != C.GIT_FILEMODE_BLOB {
+			C.git_tree_entry_free(entry)
+			continue
+		}
+		var blob *C.git_blob
+		rc = C.git_blob_lookup(&blob, r, C.git_tree_entry_id(entry))
+		C.git_tree_entry_free(entry)
+		if err := check(rc); err != nil {
+			return err
+		}
+		if size := C.git_blob_rawsize(blob); uint64(size) <= uint64(limit) {
+			found[name] = C.GoBytes(C.git_blob_rawcontent(blob), C.int(size))
+		}
+		C.git_blob_free(blob)
+	}
+	return nil
 }
 func (d DB) Pack() (id string, pack []byte, err error) {
 	err = d.with(false, func(r *C.git_repository) error {

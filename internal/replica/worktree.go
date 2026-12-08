@@ -148,7 +148,9 @@ func recordStaged(baseline map[string]string, entries map[string][]byte, drafts 
 		}
 		b, ok := entries[p]
 		if d.Remove && !ok {
-			delete(baseline, p)
+			if !strings.HasPrefix(baseline[p], retiredPrefix) {
+				delete(baseline, p)
+			}
 		} else if !d.Remove && ok && bytes.Equal(b, d.Data) {
 			id, err := contentID(p, b)
 			if err != nil {
@@ -221,11 +223,12 @@ type WorkFile struct {
 }
 
 const (
-	Unstaged = "Unstaged"
-	Present  = "Present"
-	Removed  = "Removed"
-	Staged   = "Staged"
-	Waiting  = "Waiting for sync"
+	Unstaged  = "Unstaged"
+	Present   = "Present"
+	Removed   = "Removed"
+	Staged    = "Staged"
+	Waiting   = "Waiting for sync"
+	PendingGC = "Pending GC"
 )
 
 func (s treeSnapshot) state(p, id string) (string, error) {
@@ -243,6 +246,9 @@ func (s treeSnapshot) state(p, id string) (string, error) {
 		}
 	}
 	if !tracked {
+		if _, pending := s.drafts[p]; !pending && id != "" && s.previous[p] == retiredPrefix+id {
+			return PendingGC, nil
+		}
 		return Unstaged, nil
 	}
 	want, err := contentID(p, b)
@@ -252,7 +258,7 @@ func (s treeSnapshot) state(p, id string) (string, error) {
 	if id == want {
 		return Present, nil
 	}
-	if id != "" && s.previous[p] == id {
+	if id != "" && checkedOutHash(s.previous[p]) == id {
 		return Waiting, nil
 	}
 	if id == "" {
@@ -313,7 +319,12 @@ func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
 	if folder == "" {
 		folder = "."
 	}
-	nodes, err := fs.ReadDir(root.FS(), folder)
+	var nodes []fs.DirEntry
+	directory, err := openWorkDir(root, folder)
+	if err == nil {
+		nodes, err = directory.ReadDir(-1)
+		directory.Close()
+	}
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -330,7 +341,7 @@ func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
 	for _, f := range items {
 		if !f.Directory {
 			var id string
-			if _, tracked := s.entries[f.Path]; tracked || s.drafts[f.Path].Staged {
+			if _, tracked := s.entries[f.Path]; tracked || s.drafts[f.Path].Staged || strings.HasPrefix(s.previous[f.Path], retiredPrefix) {
 				id, err = diskID(root, f.Path)
 				if err != nil {
 					return nil, err
@@ -353,8 +364,15 @@ func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
 	return out, nil
 }
 
-func (r *Repo) FolderFiles(dir string) ([]WorkFile, error) {
-	if dir == "" || !safePath(dir) {
+// FolderContents keeps the paths offered by one Browse folder menu. Directories
+// are recorded before their children so cleanup can visit them in reverse.
+type FolderContents struct {
+	Files       []WorkFile
+	directories []string
+}
+
+func (r *Repo) FolderContents(dir string) (*FolderContents, error) {
+	if !workFolderPath(dir) {
 		return nil, errors.New("choose a repository folder")
 	}
 	r.treeMu.Lock()
@@ -368,7 +386,7 @@ func (r *Repo) FolderFiles(dir string) ([]WorkFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	var files []WorkFile
+	var contents FolderContents
 	queue := []string{dir}
 	for len(queue) > 0 {
 		dir = queue[len(queue)-1]
@@ -377,21 +395,32 @@ func (r *Repo) FolderFiles(dir string) ([]WorkFile, error) {
 		if err != nil {
 			return nil, err
 		}
+		contents.directories = append(contents.directories, dir)
 		for _, row := range rows {
 			if row.Directory {
-				queue = append(queue, row.Path)
+				if workFolderPath(row.Path) {
+					queue = append(queue, row.Path)
+				}
 			} else {
-				files = append(files, row)
+				contents.Files = append(contents.Files, row)
 			}
 		}
 	}
-	return files, nil
+	return &contents, nil
+}
+
+func (r *Repo) FolderFiles(dir string) ([]WorkFile, error) {
+	contents, err := r.FolderContents(dir)
+	if err != nil {
+		return nil, err
+	}
+	return contents.Files, nil
 }
 
 func (f WorkFile) Actions() []string {
 	var actions []string
 	switch f.State {
-	case Unstaged:
+	case Unstaged, PendingGC:
 		actions = []string{"Add", "Delete"}
 	case Present:
 		actions = []string{"Remove"}
@@ -416,7 +445,7 @@ func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := r.index.record(p, n, raw); err != nil {
+		if err := r.recordVerified(root, p, n, raw); err != nil {
 			return nil, err
 		}
 		return marshalNode(n)
@@ -493,7 +522,13 @@ func (r *Repo) StageAll() error {
 			if err != nil {
 				return err
 			}
-			if want == id || s.previous[p] == id && id != "" {
+			if want == id || checkedOutHash(s.previous[p]) == id && id != "" {
+				return nil
+			}
+		} else if s.previous[p] == retiredPrefix+id && id != "" {
+			// A removal left these verified bytes for manual GC. An explicit
+			// Add can still return this path to the registry.
+			if _, pending := s.drafts[p]; !pending {
 				return nil
 			}
 		}
@@ -514,8 +549,15 @@ func (r *Repo) StageAll() error {
 	if err != nil {
 		return err
 	}
-	for p := range s.entries {
+	for p, b := range s.entries {
 		if !seen[p] && s.previous[p] != "" {
+			if n, blob, err := parseNode(p, b); err != nil {
+				return err
+			} else if blob {
+				if err := r.index.forgetResidence(p, n.SHA256); err != nil {
+					return err
+				}
+			}
 			next[p] = Draft{Staged: true, Remove: true, Base: entryID(s.entries, p)}
 		}
 	}
@@ -533,6 +575,9 @@ func (r *Repo) StageAll() error {
 }
 
 func (r *Repo) FileAction(p, action string) error {
+	if action == "Remove" {
+		return r.RemoveTracked([]string{p})
+	}
 	r.treeMu.Lock()
 	defer r.treeMu.Unlock()
 	root, err := os.OpenRoot(r.Folder)
@@ -556,7 +601,7 @@ func (r *Repo) FileAction(p, action string) error {
 	d := Draft{Staged: true, Base: entryID(s.entries, p)}
 	keep := true
 	switch {
-	case action == "Add" && state == Unstaged && id != "":
+	case action == "Add" && (state == Unstaged || state == PendingGC) && id != "":
 		d.Data, err = r.capture(root, p)
 		if err == nil {
 			captured, e := contentID(p, d.Data)
@@ -567,15 +612,11 @@ func (r *Repo) FileAction(p, action string) error {
 				return fmt.Errorf("%s changed during staging", p)
 			}
 		}
-	case action == "Remove" && state == Present:
-		d.Remove = true
 	case action == "Restore" && state == Removed && tracked:
-
 		keep = false
 	case action == "Unstage" && (s.drafts[p].Staged && !s.drafts[p].Remove):
 		keep = false
-	case action == "Delete" && (state == Removed || state == Unstaged):
-
+	case action == "Delete" && (state == Removed || state == Unstaged || state == PendingGC):
 		d.Remove = true
 		keep = tracked
 	default:
@@ -584,24 +625,44 @@ func (r *Repo) FileAction(p, action string) error {
 	if err != nil {
 		return err
 	}
+	restoreFromPeer := false
 	err = r.saveReview(s.head, func(m map[string]Draft) error {
 		// Check HEAD before applying an action to the user's file.
 		switch {
 		case action == "Restore" && id == "":
 			if err := r.writeEntry(root, p, b, ""); err != nil {
-				return err
+				if !errors.Is(err, errMissingBlock) {
+					return err
+				}
+				// The owner requested these bytes again. An empty checkout
+				// baseline lets the normal worker fetch them into the missing path.
+				delete(s.previous, p)
+				if err := writeJSON(filepath.Join(r.Root, "checkout.json"), s.previous); err != nil {
+					return err
+				}
+				restoreFromPeer = true
 			}
 		case action == "Delete" && id != "":
-			now, err := diskID(root, p)
+			if err := r.index.forgetResidence(p, id); err != nil {
+				return err
+			}
+			if strings.HasPrefix(s.previous[p], retiredPrefix) {
+				// Explicit deletion retires this claim on the path. A new
+				// file the owner creates here must survive a later GC.
+				delete(s.previous, p)
+				if err := writeJSON(filepath.Join(r.Root, "checkout.json"), s.previous); err != nil {
+					return err
+				}
+			}
+			info, err := removeVerified(root, p, id)
 			if err != nil {
 				return err
 			}
-			if now != id {
+			if info == nil {
 				return fmt.Errorf("%s changed before deletion", p)
 			}
-			if err := root.Remove(p); err != nil {
-				return err
-			}
+			r.event("done", fmt.Sprintf("Deleted local file · %s · %d bytes · SHA-256 %s", p, info.Size(), id))
+			pruneEmptyParents(root, path.Dir(p))
 		}
 		if keep {
 			m[p] = d
@@ -610,10 +671,26 @@ func (r *Repo) FileAction(p, action string) error {
 		}
 		return nil
 	})
-	if err == nil {
+	if err != nil {
+		return err
+	}
+	if restoreFromPeer {
+		r.mu.Lock()
+		if j := r.jobs[p]; j != nil {
+			if j.cancel != nil {
+				j.cancel()
+			}
+			delete(r.jobs, p)
+		}
+		r.mu.Unlock()
+		r.event("waiting", "Cancelled removal. Requested a copy from peers · "+p)
+		r.requestCheckout()
+	} else if action == "Delete" && tracked {
+		r.event("info", "Staged Git removal · "+p)
+	} else if action != "Delete" {
 		r.event("info", action+" · "+p)
 	}
-	return err
+	return nil
 }
 
 func (r *Repo) requestCheckout() {
@@ -667,19 +744,28 @@ func (r *Repo) reconcile() error {
 		if _, ok := s.entries[p]; ok {
 			continue
 		}
-		current, err := diskID(root, p)
-		if err != nil && !errors.Is(err, errFileType) {
+		if strings.HasPrefix(old, retiredPrefix) {
+			// Keep the author's working blob for explicit GC. Peer removals
+			// continue to clear a matching checkout.
+			continue
+		}
+		if d, ok := s.drafts[p]; ok && !d.Remove {
+			continue
+		}
+		if err := r.index.forgetResidence(p, old); err != nil {
 			return err
 		}
-		if err == nil && current == old {
-			if err = root.Remove(p); err != nil {
-				return err
-			}
-			for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
-				if root.Remove(dir) != nil {
-					break
-				}
-			}
+		info, err := removeVerified(root, p, old)
+		switch {
+		case os.IsNotExist(err):
+			pruneEmptyParents(root, path.Dir(p))
+		case err != nil:
+			return err
+		case info != nil:
+			pruneEmptyParents(root, path.Dir(p))
+			r.event("done", fmt.Sprintf("Applied incoming Git removal · %s · %d bytes · SHA-256 %s", p, info.Size(), old))
+		default:
+			r.event("waiting", "Incoming Git removal kept a changed local file · "+p)
 		}
 		delete(baseline, p)
 		changed = true
@@ -690,13 +776,16 @@ func (r *Repo) reconcile() error {
 		if !safePath(p) {
 			return fmt.Errorf("invalid path %q", p)
 		}
+		if d := s.drafts[p]; d.Staged && d.Remove {
+			continue
+		}
 		want, err := contentID(p, b)
 		if err != nil {
 			return err
 		}
 		old := baseline[p]
 		if n, blob, _ := parseNode(p, b); blob {
-			ready, err := r.reconcileBlob(root, p, n, s.head, checkpoint, old)
+			ready, err := r.reconcileBlob(root, p, n, s.head, checkpoint, checkedOutHash(old))
 			if err != nil {
 				return err
 			}

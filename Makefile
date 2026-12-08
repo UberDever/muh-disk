@@ -2,7 +2,7 @@
 
 test:
 	build/libgit2.sh linux-amd64
-	PKG_CONFIG_LIBDIR="$(CURDIR)/build/cache/prefix-linux-amd64/lib/pkgconfig" go test -race ./internal/...
+	PKG_CONFIG_LIBDIR="$(CURDIR)/build/cache/prefix-linux-amd64/lib/pkgconfig" go test -race ./internal/... ./cmd/android
 
 build/cache/android-debug.p12:
 	mkdir -p build/cache

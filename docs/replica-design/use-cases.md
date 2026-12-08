@@ -9,7 +9,7 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 **Main flow**
 
 1. The owner edits ordinary files in the shared repository folder.
-2. **Stage all** stages new, changed, and missing files. In **Browse**, the owner can change that selection by path.
+2. **Stage all** stages new, changed, and missing files. In **Browse**, **Remove** erases the tracked local file and stages its removal. Peers receive the removal after publication.
 3. The app stages each photo’s file node. The bytes stay at the photo’s path. On commit, the app publishes the staged notes and file nodes to the local Git history.
 4. The app starts a sync with the selected peers (UC2).
 
@@ -31,18 +31,19 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 
 **Actor and trigger.** The owner requests garbage collection (GC) on one replica.
 
-**Main flow.** GC checks that sync is idle and that `OLD_HEAD == HEAD`. It keeps blobs referenced by HEAD and pending local additions. It removes the remaining completed blobs. The replica holds the repository lock from the check through removal.
+**Main flow.** The owner selects **Garbage collection → Run GC**. GC checks that sync is idle and that `OLD_HEAD == HEAD`. It keeps blobs referenced by HEAD, pending additions, and local edits. It removes verified copies retired on this device. The replica holds the repository lock from the check through removal.
 
 **Alternative.** GC can remove abandoned `.tmp` files during sync. GC and the transfer worker coordinate access to each temporary path. GC skips any path that a transfer owns.
 
 ### UC4 · Archive photos after the time limit
 
-**Actor and trigger.** The tablet scheduler starts the time-to-live (TTL) job. In this example, the job runs every 90 days.
+**Actor and trigger.** The owner sets a retention period and an archive folder on the tablet. Android starts the job when due. The owner can also run it from **Repository info → Archive (TTL)**.
 
 **Main flow**
 
-1. The job copies each eligible photo to the plain directory `photos-history` outside the repository.
-2. The job verifies each archive copy against its file node. The job commits a removal only if the node still refers to the verified photo.
-3. The tablet publishes this commit through UC2. The phone receives it at the next manual sync. UC3 can then reclaim its local space.
+1. The job selects committed blobs by their time on this tablet. For a 90-day limit, each blob needs 90 days of verified local residence.
+2. The job copies each eligible blob to its relative path in the plain directory `photos-history` outside the repository.
+3. The job reads the archive copy and verifies its size and SHA-256. It commits a removal only if the current node still refers to those bytes.
+4. The tablet keeps the source copy for UC3. The phone receives the removal at the next manual sync and can delete its matching copy.
 
 **Alternative.** If the source is missing or verification fails, the job keeps the file node. A later run can reuse a verified archive copy.

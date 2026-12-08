@@ -322,9 +322,12 @@ func (r *Repo) startLocked(j *task) {
 	j.Error = ""
 	peers := append([]Peer(nil), r.cfg.Peers...)
 	r.event("info", "Queued "+j.Path)
+	// A cancelled or superseded worker can still own an open transfer file.
+	r.activity.RLock()
 	r.workers.Add(1)
 	go func() {
 		defer r.workers.Done()
+		defer r.activity.RUnlock()
 		defer cancel()
 		select {
 		case r.slots <- struct{}{}:

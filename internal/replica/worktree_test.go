@@ -80,9 +80,9 @@ func TestSharedStageAllAndBrowse(t *testing.T) {
 	must(t, r.FileAction("notes/day.md", "Restore"))
 	wantFile(t, r, "notes/day.md", "two")
 	must(t, r.FileAction("photo.jpg", "Remove"))
-	wantFile(t, r, "photo.jpg", "image")
-	must(t, r.FileAction("photo.jpg", "Restore"))
-	must(t, r.FileAction("photo.jpg", "Remove"))
+	if _, err := os.Stat(filepath.Join(r.Folder, "photo.jpg")); !os.IsNotExist(err) {
+		t.Fatal("Remove left the photo on disk", err)
+	}
 	must(t, r.FileAction("photo.jpg", "Delete"))
 	must(t, r.CommitSync(nil))
 	waitComplete(t, r)
@@ -176,17 +176,26 @@ func TestMissingTransferAndFailedScanDoNotStageDeletes(t *testing.T) {
 	}
 }
 
-func TestLocalRemoveKeepsFileAfterCommit(t *testing.T) {
+func TestLocalRemoveDeletesFileBeforeCommit(t *testing.T) {
 	r := sharedTest(t)
 	putFile(t, r, "x.md", "saved")
 	must(t, r.StageAll())
 	must(t, r.CommitSync(nil))
 	waitComplete(t, r)
+	before, _ := r.Heads()
+	must(t, r.FileAction("x.md", "Remove"))
+	if _, err := os.Stat(filepath.Join(r.Folder, "x.md")); !os.IsNotExist(err) {
+		t.Fatal("Remove left the note on disk", err)
+	}
+	if head, _ := r.Heads(); head != before || fileState(t, r, "x.md") != Removed {
+		t.Fatal("Remove must stage the deletion without publishing it")
+	}
+	must(t, r.FileAction("x.md", "Restore"))
+	wantFile(t, r, "x.md", "saved")
 	must(t, r.FileAction("x.md", "Remove"))
 	must(t, r.CommitSync(nil))
 	waitComplete(t, r)
-	wantFile(t, r, "x.md", "saved")
-	if fileState(t, r, "x.md") != Unstaged {
-		t.Fatal("removed file remained tracked")
+	if fileState(t, r, "x.md") != "" {
+		t.Fatal("committed removal remained in Browse")
 	}
 }

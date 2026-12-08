@@ -2,14 +2,18 @@ package replica
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // An inactive registration can be detached or have a temporarily unavailable folder.
 type InactiveRegistrations map[string]Config
 
-func OpenRegistered(dir string, log *Journal) (map[string]*Repo, InactiveRegistrations, error) {
+// ReadRegistrations reads only private device settings. An attached folder
+// can be temporarily unavailable, for example before shared storage mounts.
+func ReadRegistrations(dir string) (map[string]Config, InactiveRegistrations, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, nil, err
 	}
@@ -17,7 +21,7 @@ func OpenRegistered(dir string, log *Journal) (map[string]*Repo, InactiveRegistr
 	if err != nil {
 		return nil, nil, err
 	}
-	active := make(map[string]*Repo)
+	attached := make(map[string]Config)
 	inactive := make(InactiveRegistrations)
 	for _, d := range dirs {
 		if !d.IsDir() {
@@ -28,10 +32,23 @@ func OpenRegistered(dir string, log *Journal) (map[string]*Repo, InactiveRegistr
 		if err := readJSON(filepath.Join(root, "repo.json"), &cfg); err != nil {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(root, "detached")); err == nil || cfg.Folder == "" {
+		if _, err := os.Stat(filepath.Join(root, "detached")); !os.IsNotExist(err) || cfg.Folder == "" {
 			inactive[root] = cfg
 			continue
 		}
+		attached[root] = cfg
+	}
+	return attached, inactive, nil
+}
+
+func OpenRegistered(dir string, log *Journal) (map[string]*Repo, InactiveRegistrations, error) {
+	attached, inactive, err := ReadRegistrations(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	active := make(map[string]*Repo)
+	for _, root := range slices.Sorted(maps.Keys(attached)) {
+		cfg := attached[root]
 		r, err := Open(root, cfg.Name, log)
 		if err != nil {
 			log.Add(root, "error", err.Error())

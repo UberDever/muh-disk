@@ -49,6 +49,7 @@ sequenceDiagram
     participant T as Tablet
     participant A as photos-history
     participant P as Phone
+    T->>T: Select blobs that have spent 90 days on this tablet
     T->>A: Copy an eligible photo
     A-->>T: Read back the archive bytes
     T->>T: Verify the archive against the file node
@@ -56,6 +57,6 @@ sequenceDiagram
     P->>T: Request Git changes on manual sync
     T-->>P: Send the removal commit
     P->>P: Integrate the removal and finish sync
-    Note over P: The photo has left the repo. Its local bytes can remain.
-    P->>P: Run manual GC when idle with OLD_HEAD equal to HEAD
+    P->>P: Delete the matching local photo, or keep a local edit
+    T->>T: On manual GC, remove the retired tablet copy
 ```

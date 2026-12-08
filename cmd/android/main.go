@@ -22,6 +22,7 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 	"image/color"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,6 +31,8 @@ import (
 
 type G = layout.Context
 type D = layout.Dimensions
+
+var versionName = "development"
 
 // Use the native 0.2 colors on every screen, including the first frame.
 var diskPalette = material.Palette{
@@ -52,7 +55,7 @@ type panel struct {
 	th                                   *material.Theme
 	volume, attachRoot, browseDir, file  string
 	browseRows                           []replica.WorkFile
-	folderFiles                          []replica.WorkFile
+	folderContents                       *replica.FolderContents
 	browseSeq                            uint64
 	sessionPeers                         map[string]*widget.Bool
 	journal                              *replica.Journal
@@ -66,6 +69,7 @@ type panel struct {
 	completed                            chan func()
 	rows                                 []layout.Widget
 	folder, device, invitation, peerName widget.Editor
+	archiveFolder, archiveDays           widget.Editor
 
 	sortMode, groupMode int
 	confirm             string
@@ -112,7 +116,7 @@ func run(w *app.Window) error {
 	}()
 	p.th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
 	p.th.Palette = diskPalette
-	for _, ed := range []*widget.Editor{&p.folder, &p.device, &p.invitation, &p.peerName} {
+	for _, ed := range []*widget.Editor{&p.folder, &p.device, &p.invitation, &p.peerName, &p.archiveFolder, &p.archiveDays} {
 		ed.SingleLine = true
 	}
 	p.list.Axis = layout.Vertical
@@ -126,10 +130,7 @@ func run(w *app.Window) error {
 
 		switch ev := ev.(type) {
 		case app.DestroyEvent:
-			for _, r := range p.repos {
-				r.Close()
-			}
-			return errors.Join(ev.Err, p.journal.CloseDisk())
+			return errors.Join(ev.Err, deviceRepos.close(p.journal))
 		case app.FrameEvent:
 		drain:
 			for {
@@ -161,9 +162,11 @@ func run(w *app.Window) error {
 // the result, so it can still draw the log while existing replicas open.
 func (p *panel) loadRepositories() {
 	volume, err := sharedVolume()
-	dir, repos, detached, readErr := readRepositories(p.journal)
+	var dir string
+	var repos map[string]*replica.Repo
+	var detached replica.InactiveRegistrations
 	if err == nil {
-		err = readErr
+		dir, repos, detached, err = readRepositories(p.journal)
 	}
 	p.completed <- func() {
 		p.loading = false
@@ -177,17 +180,26 @@ func (p *panel) loadRepositories() {
 }
 
 func readRepositories(journal *replica.Journal) (string, map[string]*replica.Repo, replica.InactiveRegistrations, error) {
+	deviceRepos.mu.Lock()
+	defer deviceRepos.mu.Unlock()
 	dir, err := app.DataDir()
 	if err != nil {
 		return "", nil, nil, err
 	}
+	deviceRepos.journal = journal
 	if err := journal.StartDisk(filepath.Join(dir, "logs")); err != nil {
 		journal.Add("", "error", "Could not open device logs: "+err.Error())
 	} else {
-		journal.Add("", "info", "muh disk 0.3.0.6 · opened device logs")
+		journal.Add("", "info", "muh disk "+versionName+" · opened device logs")
 	}
 	dir = filepath.Join(dir, "repositories")
 	repos, detached, err := replica.OpenRegistered(dir, journal)
+	if err == nil {
+		deviceRepos.live = maps.Clone(repos)
+		if err := scheduleArchiveFromSettings(dir); err != nil {
+			journal.Add("", "error", err.Error())
+		}
+	}
 	return dir, repos, detached, err
 }
 
@@ -261,6 +273,10 @@ func (p *panel) back() {
 	}
 	if p.page == "Choose folder" {
 		p.goTo("Repositories")
+		return
+	}
+	if p.page == "Archive (TTL)" {
+		p.goTo("Repository info")
 		return
 	}
 	if p.page == "Repository" {
@@ -494,7 +510,7 @@ func (p *panel) pageRows(g G) {
 		}
 
 	case "Repository":
-		for _, page := range []string{"Peers", "Commit + sync", "Transfers", "Repository info"} {
+		for _, page := range []string{"Peers", "Commit + sync", "Transfers", "Repository info", "Garbage collection"} {
 			p.navButton(page, page, func() {
 				if page == "Repository info" {
 					p.device.SetText(r.Config().Device)
@@ -558,19 +574,25 @@ func (p *panel) pageRows(g G) {
 				p.log("done", "Saved device name")
 			}
 		})
+		p.navButton("archive", "Archive (TTL)", func() { p.openArchive(r) })
 		p.addButton("detach", "Detach repository", func() { p.confirm = "detach" })
 		if p.confirm == "detach" {
 			p.label("Detach this replica? Its files stay on this device.")
 			p.addButton("yes", "Confirm detach", func() {
-				if e := os.WriteFile(filepath.Join(r.Root, "detached"), nil, 0600); e != nil {
-					p.log("error", e.Error())
-					return
-				}
-				p.detached[r.Root] = r.Config()
-				r.Close()
-				delete(p.repos, r.Root)
-				p.current = nil
-				p.goTo("Repositories")
+				p.action(func() error {
+					if err := deviceRepos.detach(r); err != nil {
+						return err
+					}
+					p.completed <- func() {
+						p.detached[r.Root] = r.Config()
+						delete(p.repos, r.Root)
+						if p.current == r {
+							p.current = nil
+							p.goTo("Repositories")
+						}
+					}
+					return updateArchiveJob()
+				})
 			})
 		}
 	case "Commit + sync":
@@ -579,5 +601,10 @@ func (p *panel) pageRows(g G) {
 		p.browser(r)
 	case "Transfers":
 		p.transferRows(g, r)
+	case "Garbage collection":
+		p.label("Remove unused blobs and abandoned transfer files on this device. A folder is removed when its last file is deleted.")
+		p.addButton("run-gc", "Run GC", func() { p.action(r.CollectGarbage) })
+	case "Archive (TTL)":
+		p.archiveRows(r)
 	}
 }

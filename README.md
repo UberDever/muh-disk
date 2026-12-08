@@ -1,15 +1,25 @@
 # muh-disk 0.3 for Android
 
-[Download the ARM64 preview APK](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.6/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.6/SHA256SUMS)
+[Download muh disk 0.3.7 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.7/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.7/SHA256SUMS)
 
-Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a preview 2 repository, tap **Open** beside its name and choose its shared folder.
+Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, tap **Open** beside its name and choose its shared folder.
 
 1. Put files in the folder with your usual apps. In **Commit + sync**, tap **Stage all** to stage additions, edits, and deletions.
 2. Tap **Browse** to change the selection. Tap a folder to enter it. Tap a file for its actions. Hold a folder or tap **…** for actions on its files. Use the Android Back gesture or key to leave a menu or screen.
 3. In **Peers**, exchange invitations between devices. In **Commit + sync**, select the peers and tap **Commit staged files + sync**. Leave the peer list empty for a local commit.
 4. Open **Transfers** for progress, retry, and cancel. The bottom log shows recent events. Tap **Full log** for details.
 
-**Remove** stages a registry removal and keeps the local file. **Delete** deletes the local file and stages its removal if Git tracks it. **Restore** cancels a removal and restores missing bytes from the committed version. **Unstage** keeps the working copy.
+**Remove** erases the tracked file on this device and stages its removal in Git. **Commit + sync** publishes that change. A peer deletes its matching copy and keeps any local edit. **Restore** cancels a staged removal. It can read a note from Git. A photo needs a matching local or peer copy. The log shows the local deletion, the commit, and the incoming deletion separately.
+
+**Delete** erases the selected local files. Both actions clean up empty parent folders. To clear a folder left empty by an older build, open its **…** menu and select **Delete empty folder**. **Unstage** keeps the working copy.
+
+### GC and archive
+
+In **Browse**, **Pending GC** marks retired bytes still on this device, including copies left by older builds or by an archive. Use **Add** to keep that file in the repository again. On the repository screen, open **Garbage collection** and tap **Run GC**. GC removes unused completed blobs when sync is idle and `OLD_HEAD` equals `HEAD`. It can clear abandoned transfer files during sync. It keeps active transfers, pending additions, and local edits.
+
+On the tablet, open **Repository info → Archive (TTL)**. Choose a plain folder outside the repository, such as `/storage/emulated/0/photos-history`. Enter the number of days to keep each blob and tap **Save schedule**. Use **Run saved schedule now** for a manual run. These settings apply to this device.
+
+Each blob has its own clock. For a 90-day limit, a photo becomes eligible after the tablet has held its verified bytes for 90 days. The tablet remembers this date across restarts. On upgrade, a blob without a recorded arrival date starts its clock at its first verification. The job preserves relative paths and checks the archive copy before it commits a removal. It leaves inline notes in Git. Other replicas receive the commit on the next manual sync.
 
 ### Storage and transfer
 
@@ -17,9 +27,15 @@ The shared folder holds the photo bytes at their usual paths. Stage all records 
 
 The file extension selects a fixed MIME type. UTF-8 notes up to 1 MiB use `.txt`, `.md`, `.csv`, `.json`, `.yaml`, `.yml`, `.toml`, or `.xml`. Other files use blob storage. Unknown extensions use `application/octet-stream`.
 
-The Git tree uses the same relative paths as the shared folder. At a photo’s path, Git holds a `muh-sexpr` blob pointer. It records `sha256`, `size`, `mime`, and `manifest` (the CID of the ordered chunk list). At a note’s path, Git holds the note text. From the shared folder, run `git --git-dir=.muh-disk/registry.git show HEAD:a.jpg` to see the pointer for `a.jpg`. A private `muh-sexpr` index maps chunk CIDs to positions in local files so the app can serve them over Wi-Fi.
+For example, the photo bytes are at `/storage/emulated/0/photos/trip/a.jpg`. The Git registry is at `/storage/emulated/0/photos/.muh-disk/registry.git`. Read the photo's committed metadata with this command.
 
-Use preview 5 or later on both devices. It can read earlier JSON pointers. Existing `.muh-disk/blocks` and `.muh-disk/files` directories can contain the last copy of an earlier photo. The upgrade keeps them. A peer can serve the committed photo only while it has bytes that match the requested identity. If the last copy changes before a transfer, the transfer reports the photo missing.
+```sh
+git --git-dir=/storage/emulated/0/photos/.muh-disk/registry.git show HEAD:trip/a.jpg
+```
+
+Git stores this record under `registry.git/objects/`. Its `muh-sexpr` fields are `sha256`, `size`, `mime`, and `manifest` (the CID of the ordered chunk list). At a note's path, Git holds the note text. Android keeps the device's chunk locations and receipt dates in its private files directory under `repositories/<replica-id>/locators/`. These dates belong to that replica.
+
+The app can read earlier JSON pointers and legacy blob caches. GC checks the old `.muh-disk/blocks` and `.muh-disk/files` caches for data that live blobs still need. A peer can serve a committed photo while it has bytes that match its file node. If the last copy changes before a transfer, the transfer reports the photo missing.
 
 The app listens on Wi-Fi while its process runs. Android must permit access to the local network when a VPN is active. Tap **Sync selected peers** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place. On **Repositories**, tap **Forget** beside a detached or missing repository to remove its entry from this device. You can then use the same path for a new repository.
 
@@ -32,4 +48,4 @@ make test
 make android
 ```
 
-The build produces a development-signed ARM64 APK at `build/out/muh-disk.apk`. It runs on Android 11 or later. It can update earlier 0.3 previews.
+The build produces a development-signed ARM64 APK at `build/out/muh-disk.apk`. It runs on Android 11 or later and can update earlier 0.3 builds.

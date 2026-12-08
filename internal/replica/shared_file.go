@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Only our narrowly reserved sibling names are hidden. An owner's photo.jpg.tmp
@@ -31,10 +32,19 @@ type siblingTemp struct {
 	info os.FileInfo
 }
 
+// Names contain a random 96-bit nonce. Keep the reservation through cleanup,
+// including while a worker has been cancelled and is still unwinding.
+var siblingTemps = struct {
+	sync.Mutex
+	active map[*siblingTemp]bool
+}{active: make(map[*siblingTemp]bool)}
+
 func createSibling(root *os.Root, p string) (*siblingTemp, error) {
 	if !safePath(p) {
 		return nil, fmt.Errorf("invalid repository path %q", p)
 	}
+	siblingTemps.Lock()
+	defer siblingTemps.Unlock()
 	parent := path.Dir(p)
 	if err := root.MkdirAll(parent, 0755); err != nil {
 		return nil, err
@@ -56,15 +66,20 @@ func createSibling(root *os.Root, p string) (*siblingTemp, error) {
 		dir.Close()
 		return nil, err
 	}
-	return &siblingTemp{dir, f, name, st}, nil
+	tmp := &siblingTemp{dir, f, name, st}
+	siblingTemps.active[tmp] = true
+	return tmp, nil
 }
 
 func (t *siblingTemp) close() {
+	siblingTemps.Lock()
+	defer siblingTemps.Unlock()
 	t.f.Close()
 	if st, err := t.dir.Lstat(t.name); err == nil && os.SameFile(st, t.info) {
 		t.dir.Remove(t.name)
 	}
 	t.dir.Close()
+	delete(siblingTemps.active, t)
 }
 
 func syncDirectory(dir *os.Root) error {
@@ -124,6 +139,11 @@ func (t *siblingTemp) install(root *os.Root, p, expected string) error {
 		}
 	}
 	return syncDirectory(t.dir)
+}
+
+func sameRegularFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && a.Mode().IsRegular() && b.Mode().IsRegular() &&
+		os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && sameFileChangeTime(a, b)
 }
 
 func matchesFile(f *os.File, n Node) bool {
@@ -197,15 +217,16 @@ func (r *Repo) writeEntry(root *os.Root, p string, b []byte, expected string) er
 		return err
 	}
 	defer tmp.close()
+	var raw []byte
 	if blob {
-		raw, err := r.copyShared(root, p, n, tmp.f, context.Background(), nil, func(int64) {})
+		raw, err = r.copyShared(root, p, n, tmp.f, context.Background(), nil, func(int64) {})
 		if err != nil {
 			return err
 		}
 		if !matchesFile(tmp.f, n) {
 			return fmt.Errorf("%s: temporary file verification failed", p)
 		}
-		if err = r.index.record(p, n, raw); err != nil {
+		if err = r.index.forgetResidence(p, n.SHA256); err != nil {
 			return err
 		}
 	} else if _, err = tmp.f.Write(b); err != nil {
@@ -214,7 +235,13 @@ func (r *Repo) writeEntry(root *os.Root, p string, b []byte, expected string) er
 	if err := tmp.f.Sync(); err != nil {
 		return err
 	}
-	return tmp.install(root, p, expected)
+	if err := tmp.install(root, p, expected); err != nil {
+		return err
+	}
+	if blob {
+		return r.recordVerified(root, p, n, raw)
+	}
+	return nil
 }
 
 func linkAndRemove(dir *os.Root, from, to string) error {
@@ -294,18 +321,23 @@ func (r *Repo) addShared(p string, src io.Reader) error {
 		if err != nil {
 			return err
 		}
-		if previous != "" && previous != baseline[p] {
+		if previous != "" && previous != checkedOutHash(baseline[p]) {
 			return fmt.Errorf("%s contains a local change", p)
 		}
 		if err := tmp.f.Sync(); err != nil {
 			return err
+		}
+		if blob {
+			if err := r.index.forgetResidence(p, n.SHA256); err != nil {
+				return err
+			}
 		}
 		if err := tmp.install(root, p, previous); err != nil {
 			return err
 		}
 	}
 	if blob {
-		if err := r.index.record(p, n, raw); err != nil {
+		if err := r.recordVerified(root, p, n, raw); err != nil {
 			return err
 		}
 	}
@@ -322,11 +354,11 @@ var errCheckoutChanged = errors.New("destination changed during checkout")
 // Recover locators on a fresh install and for preview 4 working files. The
 // usual app restart needs only the already saved metadata.
 func (r *Repo) indexVisible(root *os.Root, p string, n Node) error {
-	if r.index.has(p, n) {
+	if r.index.residentSince(p, n) != 0 {
 		return nil
 	}
 	if raw, err := r.localBlock(n.Manifest, manifestLimit); err == nil {
-		return r.index.record(p, n, raw)
+		return r.recordVerified(root, p, n, raw)
 	}
 	f, err := openRegular(root, p)
 	if err != nil {
@@ -340,11 +372,11 @@ func (r *Repo) indexVisible(root *os.Root, p string, n Node) error {
 	if current != n {
 		return fmt.Errorf("%s: %w", p, errCheckoutChanged)
 	}
-	return r.index.record(p, n, raw)
+	return r.recordVerified(root, p, n, raw)
 }
 
 func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, previous string) (bool, error) {
-	if head == checkpoint && previous == n.SHA256 && r.index.has(p, n) {
+	if head == checkpoint && previous == n.SHA256 && r.index.residentSince(p, n) != 0 {
 		return true, nil
 	}
 	current, err := diskID(root, p)
@@ -372,6 +404,9 @@ func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, 
 		}
 		r.mu.Unlock()
 		return true, nil
+	}
+	if err := r.index.forgetResidence(p, n.SHA256); err != nil {
+		return false, err
 	}
 	var conflict string
 	if err != nil || current != previous || previous == n.SHA256 {
@@ -415,7 +450,7 @@ func (r *Repo) receiveShared(ctx context.Context, j *task, peers []Peer, progres
 	if err != nil {
 		return err
 	}
-	expected := baseline[j.Path]
+	expected := checkedOutHash(baseline[j.Path])
 	current, err := diskID(root, j.Path)
 	if err != nil {
 		return err
@@ -444,18 +479,24 @@ func (r *Repo) receiveShared(ctx context.Context, j *task, peers []Peer, progres
 	r.treeMu.Lock()
 	defer r.treeMu.Unlock()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
+		r.mu.Unlock()
 		return err
 	}
 	if r.jobs[j.Path] != j || r.target != *r.registryHead.Load() {
+		r.mu.Unlock()
 		return fmt.Errorf("%s: transfer target changed", j.Path)
 	}
-	if err := tmp.install(root, j.Path, expected); err != nil {
+	if err = r.index.forgetResidence(j.Path, j.n.SHA256); err == nil {
+		err = tmp.install(root, j.Path, expected)
+	}
+	r.mu.Unlock()
+	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("%s: %w", j.Path, errCheckoutChanged)
 		}
 		return err
 	}
-	return r.index.record(j.Path, j.n, raw)
+	// Recording residence can verify a second on-device copy of this blob.
+	return r.recordVerified(root, j.Path, j.n, raw)
 }

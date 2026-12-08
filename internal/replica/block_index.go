@@ -21,6 +21,9 @@ type indexedFile struct {
 	Hash string
 	Size int64
 	Raw  []byte
+	// Since is the first verified local presence of these bytes, in Unix seconds.
+	// Older locators have no receipt date.
+	Since int64
 
 	manifest string
 	chunks   []string
@@ -83,7 +86,7 @@ func parseLocator(b []byte) (*indexedFile, error) {
 		return nil, errors.New("invalid file locator")
 	}
 	c := v[0].Children()
-	if len(c) != 4 {
+	if len(c) != 4 && len(c) != 5 {
 		return nil, errors.New("invalid file locator fields")
 	}
 	for _, field := range c {
@@ -96,7 +99,17 @@ func parseLocator(b []byte) (*indexedFile, error) {
 		return nil, errors.New("invalid file locator hash")
 	}
 	size, err := strconv.ParseInt(string(c[2].Bytes()), 10, 64)
-	return &indexedFile{Path: string(c[0].Bytes()), Hash: hash, Size: size, Raw: c[3].Bytes()}, err
+	if err != nil {
+		return nil, err
+	}
+	var since int64
+	if len(c) == 5 {
+		since, err = strconv.ParseInt(string(c[4].Bytes()), 10, 64)
+		if err != nil || since < 0 {
+			return nil, errors.New("invalid local residence date")
+		}
+	}
+	return &indexedFile{Path: string(c[0].Bytes()), Hash: hash, Size: size, Raw: c[3].Bytes(), Since: since}, nil
 }
 
 func (f *indexedFile) save(name string) error {
@@ -107,6 +120,9 @@ func (f *indexedFile) save(name string) error {
 	enc.Chunk([]byte(f.Hash))
 	enc.Chunk([]byte(strconv.FormatInt(f.Size, 10)))
 	enc.Chunk(f.Raw)
+	if f.Since != 0 {
+		enc.Chunk([]byte(strconv.FormatInt(f.Since, 10)))
+	}
 	enc.EndGroup()
 	if err := enc.Finish(); err != nil {
 		return err
@@ -154,15 +170,66 @@ func (x *blockIndex) add(f *indexedFile) {
 	}
 }
 
-func (x *blockIndex) has(p string, n Node) bool {
+// Caller holds x.mu. Each location belongs to a specific path and version,
+// even when several files or offsets have the same chunk.
+func (x *blockIndex) drop(f *indexedFile) {
+	delete(x.paths, f.Path)
+	delete(x.manifests[f.manifest], f.Path)
+	if len(x.manifests[f.manifest]) == 0 {
+		delete(x.manifests, f.manifest)
+	}
+	for i, id := range f.chunks {
+		delete(x.chunks[id], f.at(i))
+		if len(x.chunks[id]) == 0 {
+			delete(x.chunks, id)
+		}
+	}
+}
+
+func (x *blockIndex) forget(p, hash string) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	f := x.paths[p]
+	if f == nil || f.Hash != hash {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(x.dir, digest([]byte(p))+".sexpr")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	x.drop(f)
+	return nil
+}
+
+func (x *blockIndex) residentSince(p string, n Node) int64 {
 	x.mu.RLock()
 	defer x.mu.RUnlock()
 	f := x.paths[p]
-	return f != nil && f.Size == n.Size && f.Hash == n.SHA256 && f.manifest == n.Manifest
+	if f != nil && f.Size == n.Size && f.Hash == n.SHA256 && f.manifest == n.Manifest {
+		return f.Since
+	}
+	return 0
 }
 
-func (x *blockIndex) record(p string, n Node, raw []byte) error {
-	f := &indexedFile{Path: p, Hash: n.SHA256, Size: n.Size, Raw: raw}
+// Losing the last local copy ends its residence even if the transfer index can
+// still use this locator's chunk list. Persist that before installing new bytes.
+func (x *blockIndex) forgetResidence(p, hash string) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	f := x.paths[p]
+	if f == nil || f.Hash != hash || f.Since == 0 {
+		return nil
+	}
+	next := *f
+	next.Since = 0
+	if err := next.save(filepath.Join(x.dir, digest([]byte(p))+".sexpr")); err != nil {
+		return err
+	}
+	f.Since = 0
+	return nil
+}
+
+func (x *blockIndex) record(p string, n Node, raw []byte, since int64) error {
+	f := &indexedFile{Path: p, Hash: n.SHA256, Size: n.Size, Raw: raw, Since: since}
 	if err := f.decode(); err != nil {
 		return err
 	}
@@ -172,23 +239,14 @@ func (x *blockIndex) record(p string, n Node, raw []byte) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	old := x.paths[p]
-	if old != nil && old.manifest == n.Manifest && old.Size == n.Size && old.Hash == n.SHA256 {
+	if old != nil && old.manifest == n.Manifest && old.Size == n.Size && old.Hash == n.SHA256 && old.Since > 0 {
 		return nil
 	}
 	if err := f.save(filepath.Join(x.dir, digest([]byte(p))+".sexpr")); err != nil {
 		return err
 	}
 	if old != nil {
-		delete(x.manifests[old.manifest], p)
-		if len(x.manifests[old.manifest]) == 0 {
-			delete(x.manifests, old.manifest)
-		}
-		for i, id := range old.chunks {
-			delete(x.chunks[id], old.at(i))
-			if len(x.chunks[id]) == 0 {
-				delete(x.chunks, id)
-			}
-		}
+		x.drop(old)
 	}
 	x.add(f)
 	return nil
@@ -219,8 +277,22 @@ func (x *blockIndex) lookup(id string) ([]byte, []location) {
 	return nil, out
 }
 
-// Legacy caches are read-only sources for shared repositories. A private
-// migration keeps its original caches in place, including orphaned payloads.
+// Unlike a single read, GC needs to consider both ways this CID can be
+// served: the raw manifest stored in a locator and verified file ranges.
+func (x *blockIndex) sources(id string) (manifests []string, offsets []location) {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	for p := range x.manifests[id] {
+		manifests = append(manifests, p)
+	}
+	for at := range x.chunks[id] {
+		offsets = append(offsets, at)
+	}
+	return manifests, offsets
+}
+
+// Shared repositories can still have payloads in either legacy cache. Only
+// owner-requested GC reclaims objects that have left the live registry/review.
 func (r *Repo) oldStores() []string {
 	if r.Folder != "" && r.Root != r.store {
 		return []string{r.store, r.Root}

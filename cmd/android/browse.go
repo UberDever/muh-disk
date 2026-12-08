@@ -76,16 +76,12 @@ func (p *panel) attachFolder() {
 		state = filepath.Join(p.root, replica.RandomID())
 	}
 	p.action(func() error {
-		repo, err := replica.OpenFolder(state, folder, p.journal)
+		repo, err := deviceRepos.attach(state, folder, p.journal)
 		if err != nil {
 			return err
 		}
-		if err = os.Remove(filepath.Join(state, "detached")); err != nil && !os.IsNotExist(err) {
-			repo.Close()
-			return err
-		}
 		p.completed <- func() { delete(p.detached, state); p.repos[state] = repo; p.current = repo; p.goTo("Repository") }
-		return nil
+		return updateArchiveJob()
 	})
 }
 
@@ -103,7 +99,7 @@ func (p *panel) forgetRows(root string, cfg replica.Config) {
 	p.addButton("confirm/"+id, "Confirm forget", func() {
 		catalog := p.root
 		p.action(func() error {
-			if err := replica.ForgetRegistration(catalog, root); err != nil {
+			if err := deviceRepos.forget(catalog, root); err != nil {
 				return err
 			}
 			p.journal.Add(root, "done", "Removed "+cfg.Name+" from the repository list")
@@ -117,7 +113,7 @@ func (p *panel) forgetRows(root string, cfg replica.Config) {
 					p.goTo("Repositories")
 				}
 			}
-			return nil
+			return updateArchiveJob()
 		})
 	})
 	p.addButton("cancel/"+id, "Cancel", func() { p.confirm = "" })
@@ -200,13 +196,13 @@ func (p *panel) browser(r *replica.Repo) {
 func (p *panel) folderMenu(r *replica.Repo, dir string) {
 	p.file = dir
 	p.confirm = ""
-	p.folderFiles = nil
+	p.folderContents = nil
 	p.list.Position = layout.Position{}
 	p.action(func() error {
-		rows, err := r.FolderFiles(dir)
+		contents, err := r.FolderContents(dir)
 		p.completed <- func() {
 			if p.file == dir && p.current == r {
-				p.folderFiles = rows
+				p.folderContents = contents
 			}
 		}
 		return err
@@ -216,8 +212,13 @@ func (p *panel) folderMenu(r *replica.Repo, dir string) {
 func (p *panel) itemMenu(r *replica.Repo, f replica.WorkFile) {
 	p.label(f.Path)
 	files := []replica.WorkFile{f}
+	var folder *replica.FolderContents
 	if f.Directory {
-		files = p.folderFiles
+		folder = p.folderContents
+		if folder == nil {
+			return
+		}
+		files = folder.Files
 	} else {
 		p.label(f.State)
 	}
@@ -228,36 +229,60 @@ func (p *panel) itemMenu(r *replica.Repo, f replica.WorkFile) {
 				paths = append(paths, item.Path)
 			}
 		}
-		if len(paths) == 0 {
+		emptyFolder := folder != nil && action == "Delete" && len(files) == 0
+		if len(paths) == 0 && !emptyFolder {
 			continue
 		}
+		removesFiles := action == "Delete" || action == "Remove"
+		count := fmt.Sprintf("%d files", len(paths))
+		if len(paths) == 1 {
+			count = "1 file"
+		}
 		label := action
-		if f.Directory {
-			label = fmt.Sprintf("%s · %d files", action, len(paths))
+		if emptyFolder {
+			label = "Delete empty folder"
+		} else if f.Directory {
+			label = action + " · " + count
 		}
 		run := func() {
 			p.file = ""
 			p.confirm = ""
 			p.action(func() error {
-				for i, path := range paths {
-					if err := r.FileAction(path, action); err != nil {
-						return fmt.Errorf("%s stopped at %s (%d completed): %w", action, path, i, err)
+				if action == "Remove" {
+					if err := r.RemoveTracked(paths); err != nil {
+						return err
 					}
+				} else {
+					for i, path := range paths {
+						if err := r.FileAction(path, action); err != nil {
+							return fmt.Errorf("%s stopped at %s (%d completed): %w", action, path, i, err)
+						}
+					}
+				}
+				if removesFiles && folder != nil {
+					return r.DeleteEmptyFolders(folder)
 				}
 				return nil
 			})
 		}
 		p.addButton("action/"+action, label, func() {
-			if action == "Delete" {
-				p.confirm = "delete"
+			if removesFiles {
+				p.confirm = action
 				return
 			}
 			run()
 		})
-		if action == "Delete" && p.confirm == "delete" {
-			p.label(fmt.Sprintf("Delete %d file(s) from this device?", len(paths)))
-			p.addButton("confirm-delete", "Confirm delete", run)
-			p.addButton("cancel-delete", "Cancel", func() { p.confirm = "" })
+		if removesFiles && p.confirm == action {
+			switch {
+			case emptyFolder:
+				p.label("Delete this folder and its empty subfolders?")
+			case action == "Remove":
+				p.label("Remove " + count + " from this device and stage the removal in Git?")
+			default:
+				p.label("Delete " + count + " from this device?")
+			}
+			p.addButton("confirm/"+action, "Confirm "+strings.ToLower(action), run)
+			p.addButton("cancel/"+action, "Cancel", func() { p.confirm = "" })
 		}
 	}
 }

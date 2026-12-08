@@ -28,3 +28,6 @@
 -	appName := UppercaseName(bi.name)
 +	permissions = append(permissions, "android.permission.MANAGE_EXTERNAL_STORAGE")
 +	appName := bi.name
+@@ -456 +457 @@
+-	android:versionName="{{.Version}}">
++	android:versionName="{{.Version.StringCompact}}">

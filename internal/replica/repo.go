@@ -23,16 +23,23 @@ import (
 
 type Peer struct{ Address, ID, Name string }
 type Config struct {
-	Folder       string `json:",omitempty"`
-	Session      []string
-	Name, Device string
-	Port         int
-	Peers        []Peer
+	LocalRemovalsMigrated bool   `json:",omitempty"`
+	Folder                string `json:",omitempty"`
+	ArchiveFolder         string `json:",omitempty"`
+	ArchiveDays           int    `json:",omitempty"`
+	ArchiveLastRun        int64  `json:",omitempty"`
+	ArchiveNextRun        int64  `json:",omitempty"`
+	Session               []string
+	Name, Device          string
+	Port                  int
+	Peers                 []Peer
 }
 type Draft struct {
 	Base           string
 	Data           []byte
 	Staged, Remove bool
+	// Erase holds the expected working-file digest until a confirmed Remove finishes.
+	Erase string `json:",omitempty"`
 }
 type Event struct {
 	At                   time.Time
@@ -85,14 +92,18 @@ func (j *Journal) Events(repo string, limit int) []Event {
 }
 
 type Repo struct {
-	mu            sync.Mutex
-	revision      atomic.Uint64
-	configView    atomic.Pointer[Config]
-	staged        atomic.Int64
-	conflicts     atomic.Pointer[gitdb.ConflictPaths]
-	registryHead  atomic.Pointer[string]
-	checkpoint    atomic.Pointer[string]
-	session       sync.Mutex
+	mu           sync.Mutex
+	archiveMu    sync.Mutex
+	revision     atomic.Uint64
+	configView   atomic.Pointer[Config]
+	staged       atomic.Int64
+	conflicts    atomic.Pointer[gitdb.ConflictPaths]
+	registryHead atomic.Pointer[string]
+	checkpoint   atomic.Pointer[string]
+	session      sync.Mutex
+	// Peer requests and transfer workers hold a reader for their entire lifetime.
+	// Manual GC takes the writer while collecting completed blobs.
+	activity      sync.RWMutex
 	slots         chan struct{}
 	Root, ID      string
 	Folder, store string
@@ -130,6 +141,12 @@ func OpenFolder(root, folder string, log *Journal) (*Repo, error) {
 	return openRepo(root, filepath.Base(folder), folder, log, systemPeerNetwork())
 }
 
+// OpenForArchive opens an existing shared replica without a peer listener,
+// transfer workers or checkout. A device job can run with no Activity or Wi-Fi.
+func OpenForArchive(root string, log *Journal) (*Repo, error) {
+	return openRepo(root, "", "", log, nil)
+}
+
 func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*Repo, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
@@ -137,6 +154,9 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 	cfg := Config{Name: name, Device: "Android"}
 	if err := readJSON(filepath.Join(root, "repo.json"), &cfg); err != nil && !os.IsNotExist(err) {
 		return nil, err
+	}
+	if network == nil && cfg.Folder == "" {
+		return nil, errors.New("archive requires an existing shared repository")
 	}
 	if folder != "" && cfg.Folder != "" && folder != cfg.Folder {
 		return nil, errors.New("replica already has a folder")
@@ -188,18 +208,33 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 		return nil, e
 	}
 	r.countStaged()
+	if folder != "" && network != nil {
+		if err := r.resumeFileRemovals(); err != nil {
+			r.event("error", "Could not finish local removal: "+err.Error())
+		}
+	}
 	if migrating {
 		if err := r.restoreReviewFiles(); err != nil {
 			return nil, err
 		}
 	}
-	var e error
-	r.cert, r.ID, e = identity(root)
-	if e != nil {
-		return nil, e
+	if folder != "" && network != nil && !r.cfg.LocalRemovalsMigrated {
+		if err := r.migrateLocalRemovals(); err != nil {
+			return nil, err
+		}
+		r.cfg.LocalRemovalsMigrated = true
 	}
-	if e = r.saveCfg(r.cfg); e != nil {
-		return nil, e
+	var e error
+	if network == nil {
+		r.configView.Store(&cfg)
+	} else {
+		r.cert, r.ID, e = identity(root)
+		if e != nil {
+			return nil, e
+		}
+		if e = r.saveCfg(r.cfg); e != nil {
+			return nil, e
+		}
 	}
 	head, err := r.db.Ref("HEAD")
 	if err != nil {
@@ -212,6 +247,9 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 	r.registryHead.Store(&head)
 	r.checkpoint.Store(&old)
 	r.ctx, r.stop = context.WithCancel(context.Background())
+	if network == nil {
+		return r, nil
+	}
 	r.replan = make(chan struct{}, 1)
 	r.checkoutWG.Add(1)
 	go r.planLoop()
@@ -345,6 +383,9 @@ func (r *Repo) Add(p string, src io.Reader) error {
 	if r.Folder != "" {
 		return r.addShared(p, src)
 	}
+	// Keep new legacy cache objects until their draft is durable.
+	r.treeMu.Lock()
+	defer r.treeMu.Unlock()
 	var b []byte
 	var e error
 	_, blob := FileType(p)
@@ -414,6 +455,9 @@ func (r *Repo) Review() (out []File, err error) {
 	return out, nil
 }
 func (r *Repo) Mark(paths []string, action string) error {
+	if action == "Git remove" && r.Folder != "" {
+		return r.RemoveTracked(paths)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entries, e := r.db.Entries("HEAD")
@@ -468,6 +512,9 @@ func (r *Repo) commit() error {
 			return err
 		}
 		defer root.Close()
+		if err = r.finishPendingRemovals(root, entries); err != nil {
+			return err
+		}
 	}
 	changes := map[string]*[]byte{}
 	var applied []string
@@ -548,6 +595,11 @@ func (r *Repo) commit() error {
 		return e
 	}
 	r.event("done", fmt.Sprintf("Committed %d paths · %.8s", len(changes), h))
+	for p, data := range changes {
+		if data == nil {
+			r.event("detail", fmt.Sprintf("Committed Git removal · %s · %.8s", p, h))
+		}
+	}
 	return r.planLocked()
 }
 func (r *Repo) Read(p string, w io.Writer) error {

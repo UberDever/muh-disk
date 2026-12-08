@@ -58,6 +58,8 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v3/tip", func(w http.ResponseWriter, q *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /v3/head", func(w http.ResponseWriter, q *http.Request) {
+		r.activity.RLock()
+		defer r.activity.RUnlock()
 		id, _ := r.Heads()
 		var pack []byte
 		var e error
@@ -80,6 +82,8 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		}
 	})
 	mux.HandleFunc("POST /v3/head", func(w http.ResponseWriter, q *http.Request) {
+		r.activity.RLock()
+		defer r.activity.RUnlock()
 		id := q.Header.Get("Muh-Head")
 		pack, e := readLimit(q.Body, 128<<20)
 		if e != nil {
@@ -109,6 +113,8 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		}
 	})
 	mux.HandleFunc("GET /ipfs/{cid}", func(w http.ResponseWriter, q *http.Request) {
+		r.activity.RLock()
+		defer r.activity.RUnlock()
 		id := q.PathValue("cid")
 		if !validID(id) {
 			http.NotFound(w, q)
