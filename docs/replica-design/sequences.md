@@ -1,0 +1,61 @@
+# muh-disk replica design · Replica interactions
+
+### Commit on the phone and sync with the tablet
+
+```mermaid
+sequenceDiagram
+    actor Owner
+    participant P as Phone
+    participant T as Tablet
+    Owner->>P: Commit a note and a photo
+    P->>P: Store the photo and commit its node with the note
+    P->>T: Request local commits
+    T-->>P: Send local commits
+    P->>P: Integrate both histories
+    opt Git reports a conflict
+        P->>Owner: Show both revisions
+        Owner->>P: Resolve the conflict
+    end
+    P->>T: Publish the integrated commit
+    T->>T: Capture the target commit and select missing blobs
+    T->>P: Request the photo through IPFS
+    P-->>T: Send photo bytes
+    T->>T: Verify size and hash of the .tmp file
+    T->>T: Rename it atomically to the final path
+    T->>T: Advance OLD_HEAD to the target after all transfers finish
+```
+
+### Retry after a disconnect
+
+```mermaid
+sequenceDiagram
+    participant T as Tablet
+    participant P as Phone
+    P-->>T: Send part of a blob, then disconnect
+    T->>T: Retry with backoff, then stop at the retry limit
+    Note over T: OLD_HEAD still points to the last complete sync
+    P->>T: Reconnect and exchange Git changes
+    T->>T: Compare OLD_HEAD with the new target
+    T->>T: Reuse completed blobs and fetch missing blobs
+    T->>T: Save the target as OLD_HEAD after verification
+```
+
+A new commit also triggers this retry. An empty commit suffices because the tablet compares the target with its own checkpoint.
+
+### Archive on the tablet while the phone is offline
+
+```mermaid
+sequenceDiagram
+    participant T as Tablet
+    participant A as photos-history
+    participant P as Phone
+    T->>A: Copy an eligible photo
+    A-->>T: Read back the archive bytes
+    T->>T: Verify the archive against the file node
+    T->>T: Remove the node in Git if its hash still matches
+    P->>T: Reconnect and request Git changes
+    T-->>P: Send the removal commit
+    P->>P: Integrate the removal and finish sync
+    Note over P: The photo has left the repo. Its local bytes can remain.
+    P->>P: Run manual GC when idle with OLD_HEAD equal to HEAD
+```
