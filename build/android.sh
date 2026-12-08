@@ -10,6 +10,7 @@ trap 'chmod -R u+w "$tmp" && rm -rf -- "$tmp"' EXIT
 cp -R "$gio" "$tmp/gio"
 chmod u+w "$tmp/gio/app" "$tmp/gio/app/os_android.go" "$tmp/gio/app/GioActivity.java"
 patch --batch --fuzz=0 -s -d "$tmp/gio" -p1 < build/gio-android-lifecycle.patch
+cp cmd/android/java/PeerWifi.java "$tmp/gio/app/"
 (cd "$tmp" && GOWORK=off go work init "$root")
 # The packager embeds the splash theme. Build it with our window colors.
 tool=gioui.org/cmd@v0.10.3

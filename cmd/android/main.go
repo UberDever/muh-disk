@@ -23,7 +23,6 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 	"image/color"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,7 +48,6 @@ type panel struct {
 	mergeEditors                         map[string]*widget.Editor
 	mergePeer                            map[string]string
 	detached                             map[string]string
-	inviteHost                           string
 	seenRevision                         uint64
 	win                                  *app.Window
 	th                                   *material.Theme
@@ -253,9 +251,6 @@ func (p *panel) goTo(page string) {
 	p.page = page
 	p.browseSeq++
 	p.transferView = nil
-	if page == "Peers" {
-		p.inviteHost = localIP()
-	}
 	p.confirm = ""
 	p.rows = nil
 	p.list.Position = layout.Position{}
@@ -526,14 +521,19 @@ func (p *panel) pageRows(g G) {
 		}
 	case "Peers":
 		c := r.Config()
-		addr := p.inviteHost
-		invite := net.JoinHostPort(addr, fmt.Sprint(c.Port)) + "#" + r.ID
-		p.label("This replica · " + invite)
-		p.rows = append(p.rows, func(g G) D {
-			return p.button(g, "copy", "Copy invitation", func() {
-				g.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(invite))})
+		invite, status := r.Invitation()
+		if invite == "" {
+			p.label(status)
+		} else {
+			p.label("This replica · " + invite)
+			p.rows = append(p.rows, func(g G) D {
+				return p.button(g, "copy", "Copy invitation", func() {
+					if current, _ := r.Invitation(); current != "" {
+						g.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(current))})
+					}
+				})
 			})
-		})
+		}
 		p.input(&p.peerName, "Peer name")
 		p.input(&p.invitation, "Peer invitation · host:port#fingerprint")
 		p.addButton("pair", "Add peer", func() {
@@ -597,21 +597,4 @@ func (p *panel) pageRows(g G) {
 	case "Transfers":
 		p.transferRows(g, r)
 	}
-}
-func localIP() string {
-	as, _ := net.InterfaceAddrs()
-	for _, a := range as {
-		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
-			return n.IP.String()
-		}
-	}
-	// Android can restrict interface enumeration. Ask the routing table for the source address.
-	conn, e := net.Dial("udp4", "192.0.2.1:9")
-	if e == nil {
-		defer conn.Close()
-		if a, ok := conn.LocalAddr().(*net.UDPAddr); ok && !a.IP.IsLoopback() {
-			return a.IP.String()
-		}
-	}
-	return "DEVICE-IP"
 }

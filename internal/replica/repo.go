@@ -108,7 +108,8 @@ type Repo struct {
 	cert          tls.Certificate
 	ctx           context.Context
 	stop          context.CancelFunc
-	listener      net.Listener
+	network       *peerNetwork
+	service       atomic.Pointer[peerService]
 	drafts        map[string]Draft
 	jobs          map[string]*task
 	target        string
@@ -120,16 +121,16 @@ func Open(root, name string, log *Journal) (*Repo, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("enter a repository name")
 	}
-	return openRepo(root, name, "", log)
+	return openRepo(root, name, "", log, systemPeerNetwork())
 }
 
 // OpenFolder attaches ordinary files in folder to a replica. Only the device
 // identity, preferences and local checkout bookkeeping live in private storage.
 func OpenFolder(root, folder string, log *Journal) (*Repo, error) {
-	return openRepo(root, filepath.Base(folder), folder, log)
+	return openRepo(root, filepath.Base(folder), folder, log, systemPeerNetwork())
 }
 
-func openRepo(root, name, folder string, log *Journal) (*Repo, error) {
+func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*Repo, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
@@ -166,7 +167,7 @@ func openRepo(root, name, folder string, log *Journal) (*Repo, error) {
 		}
 		cfg.Folder = folder
 	}
-	r := &Repo{slots: make(chan struct{}, 2), checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
+	r := &Repo{network: network, slots: make(chan struct{}, 2), checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
 	if folder == "" {
 		for _, d := range []string{r.blocks, filepath.Join(store, "files")} {
 			if e := os.MkdirAll(d, 0700); e != nil {
@@ -197,33 +198,27 @@ func openRepo(root, name, folder string, log *Journal) (*Repo, error) {
 	if e != nil {
 		return nil, e
 	}
-	ln, e := net.Listen("tcp", fmt.Sprintf(":%d", r.cfg.Port))
-	if e != nil {
-		return nil, e
-	}
-	r.cfg.Port = ln.Addr().(*net.TCPAddr).Port
 	if e = r.saveCfg(r.cfg); e != nil {
-		ln.Close()
 		return nil, e
 	}
 	head, err := r.db.Ref("HEAD")
 	if err != nil {
-		ln.Close()
 		return nil, err
 	}
 	old, err := r.db.Ref(gitdb.Checkpoint)
 	if err != nil {
-		ln.Close()
 		return nil, err
 	}
 	r.registryHead.Store(&head)
 	r.checkpoint.Store(&old)
 	r.ctx, r.stop = context.WithCancel(context.Background())
-	r.listener = ln
 	r.replan = make(chan struct{}, 1)
 	r.checkoutWG.Add(1)
 	go r.planLoop()
-	go r.serve(ln)
+	ready := make(chan struct{})
+	r.checkoutWG.Add(1)
+	go r.listenPeers(ready)
+	<-ready
 	if folder != "" {
 		r.checkoutWG.Add(1)
 		go r.checkoutLoop()
@@ -255,7 +250,6 @@ func writeJSON(p string, v any) error {
 func (r *Repo) event(level, msg string) { r.log.Add(r.Root, level, msg) }
 func (r *Repo) Close() {
 	r.stop()
-	r.listener.Close()
 	r.checkoutWG.Wait()
 	// startLocked checks cancellation under this mutex before adding a worker.
 	r.mu.Lock()

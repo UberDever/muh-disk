@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,7 +53,7 @@ func identity(root string) (tls.Certificate, string, error) {
 	}
 	return c, digest(c.Certificate[0]), nil
 }
-func (r *Repo) serve(ln net.Listener) {
+func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 	defer ln.Close()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v3/tip", func(w http.ResponseWriter, q *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -139,9 +140,9 @@ func (r *Repo) serve(ln net.Listener) {
 		}
 		return errors.New("unpaired peer")
 	}}
-	done := context.AfterFunc(r.ctx, func() { srv.Close() })
+	done := context.AfterFunc(ctx, func() { srv.Close() })
 	defer done()
-	if e := srv.Serve(tls.NewListener(ln, cfg)); e != nil && !errors.Is(e, http.ErrServerClosed) && r.ctx.Err() == nil {
+	if e := srv.Serve(tls.NewListener(ln, cfg)); e != nil && !errors.Is(e, http.ErrServerClosed) && ctx.Err() == nil {
 		r.event("error", e.Error())
 	}
 }
@@ -160,10 +161,24 @@ func (r *Repo) request(ctx context.Context, p Peer, method, endpoint, id string,
 		}
 		return nil
 	}}
-	tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}
+	route, live := r.network.current()
+	if route.handle == 0 {
+		return nil, "", errors.New(route.problem)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	expire := context.AfterFunc(live, func() {
+		cancel(errors.New("Wi-Fi changed during sync. Check the peer’s current invitation and retry on the same Wi-Fi"))
+	})
+	defer expire()
+	tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true, DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+		// This transport serves just this request. Bind even a pending DNS lookup to its lifetime.
+		return r.network.dial(ctx, route, addr)
+	}}
 	defer tr.CloseIdleConnections()
 	client := http.Client{Transport: tr, Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	q, e := http.NewRequestWithContext(ctx, method, "https://"+p.Address+endpoint, bytes.NewReader(body))
+	base := url.URL{Scheme: "https", Host: p.Address}
+	q, e := http.NewRequestWithContext(ctx, method, base.String()+endpoint, bytes.NewReader(body))
 	if e != nil {
 		return nil, "", e
 	}
