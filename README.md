@@ -17,11 +17,11 @@ The shared folder holds the photo bytes at their usual paths. Stage all records 
 
 The file extension selects a fixed MIME type. UTF-8 notes up to 1 MiB use `.txt`, `.md`, `.csv`, `.json`, `.yaml`, `.yml`, `.toml`, or `.xml`. Other files use blob storage. Unknown extensions use `application/octet-stream`.
 
-The Git tree uses the same relative paths as the shared folder. At a photo’s path, Git holds a `muh-sexpr` blob pointer. It records `sha256`, `size`, `mime`, and `manifest` (the CID of the ordered chunk list). At a note’s path, Git holds the note text. From the shared folder, run `git --git-dir=.muh-disk/registry.git show HEAD:a.jpg` to see the pointer for `a.jpg`.
+The Git tree uses the same relative paths as the shared folder. At a photo’s path, Git holds a `muh-sexpr` blob pointer. It records `sha256`, `size`, `mime`, and `manifest` (the CID of the ordered chunk list). At a note’s path, Git holds the note text. From the shared folder, run `git --git-dir=.muh-disk/registry.git show HEAD:a.jpg` to see the pointer for `a.jpg`. A private `muh-sexpr` index maps chunk CIDs to positions in local files so the app can serve them over Wi-Fi.
 
-Use preview 5 on both devices. It can read earlier JSON pointers. A peer can serve the committed photo only while it has bytes that match the requested identity. If the last copy changes before a transfer, the transfer reports the photo missing.
+Use preview 5 on both devices. It can read earlier JSON pointers. Existing `.muh-disk/blocks` and `.muh-disk/files` directories can contain the last copy of an earlier photo. The upgrade keeps them. A peer can serve the committed photo only while it has bytes that match the requested identity. If the last copy changes before a transfer, the transfer reports the photo missing.
 
-The app listens on Wi-Fi while its process runs. Android must permit access to the local network when a VPN is active. Tap **Sync selected peers** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git and reuses verified blocks. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place.
+The app listens on Wi-Fi while its process runs. Android must permit access to the local network when a VPN is active. Tap **Sync selected peers** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place.
 
 ### Build
 
