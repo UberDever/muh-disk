@@ -24,4 +24,4 @@ To publish locally signed packages, tag the source commit `native-VERSION`. Tag 
 gh workflow run native-release.yml --ref master -f version=0.2.0 -f notes='Improves sync recovery and transfer reporting on Linux and Android.'
 ```
 
-The job verifies the source and package tags and checksums, then attaches both downloads and their checksums to the GitHub prerelease. It preserves the APK signature and can resume a partial release.
+The job verifies the source and package tags and checksums, then attaches both downloads and their checksums to a full GitHub release marked Latest. It preserves the APK signature and can resume a partial release.

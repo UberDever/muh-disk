@@ -55,8 +55,8 @@ jobs:
           cd "$RUNNER_TEMP/packages"
           tag="native-$VERSION"
           files=(muh-disk.apk muh-disk-linux-amd64.tar.gz SHA256SUMS)
-          if ! gh release view "$tag" --json isDraft,assets > "$RUNNER_TEMP/release.json"; then
-            gh release create "$tag" --verify-tag --prerelease --latest=false \
+          if ! gh release view "$tag" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"; then
+            gh release create "$tag" --verify-tag --latest \
               --title "muh-disk $VERSION" --notes "$RELEASE_NOTES" "${files[@]}"
             exit 0
           fi
@@ -69,6 +69,6 @@ jobs:
               gh release upload "$tag" "$file"
             fi
           done
-          if jq -e '.isDraft' "$RUNNER_TEMP/release.json" > /dev/null; then
-            gh release edit "$tag" --draft=false
+          if jq -e '.isDraft or .isPrerelease' "$RUNNER_TEMP/release.json" > /dev/null; then
+            gh release edit "$tag" --draft=false --prerelease=false --latest
           fi
