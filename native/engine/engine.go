@@ -22,6 +22,7 @@ import (
 	"github.com/UberDever/muh-disk/native/gitstore"
 	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 	"github.com/UberDever/muh-disk/native/internal/metadataformat"
+	"golang.org/x/sync/errgroup"
 )
 
 const DefaultPort = 4771
@@ -53,6 +54,7 @@ type Status struct {
 	Port           int
 	Invitations    []string
 	Peers          []content.Peer
+	ConflictPeer   content.Peer
 	Blobs          []catalog.Blob
 	Jobs           []Job
 	Pending        []string
@@ -374,6 +376,48 @@ func (e *Engine) rememberPeerName(id, name string) {
 	}
 }
 
+// RefreshPeerNames is an explicit, time-bounded management lookup. It never
+// queues metadata work or alters trust when the endpoint has a different key.
+func (e *Engine) RefreshPeerNames(parent context.Context) {
+	ctx, finish := e.untilClose(parent)
+	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var probes errgroup.Group
+	probes.SetLimit(8)
+	for _, peer := range e.view().Peers {
+		if ctx.Err() != nil {
+			break
+		}
+		probes.Go(func() error { e.node.RefreshPeerName(ctx, peer); return nil })
+	}
+	probes.Wait()
+}
+
+func (s record) peerByID(id string) content.Peer {
+	for _, p := range s.Peers {
+		if p.ID == id {
+			return p
+		}
+	}
+	return content.Peer{ID: id}
+}
+
+// Older releases saved network diagnostics as text, including endpoint URLs.
+func (s record) displayError(message string) string {
+	if message == "" {
+		return ""
+	}
+	for _, peer := range s.Peers {
+		if peer.Address == "" || !strings.Contains(message, peer.Address) {
+			continue
+		}
+		name := peer.Label()
+		message = strings.NewReplacer(name+" ("+peer.Address+")", name, peer.Address, name).Replace(message)
+	}
+	return message
+}
+
 // State records are immutable after publication by update.
 func (e *Engine) view() record { e.mu.Lock(); defer e.mu.Unlock(); return e.state }
 
@@ -433,7 +477,7 @@ func (e *Engine) snapshot(includeReceipts bool) (Status, error) {
 		return Status{}, err
 	}
 	s := e.view()
-	v := Status{MetadataFormat: metadataformat.Current, Schedule: e.ScheduleStatus(), Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: e.TransferJobs(), LastError: s.LastError}
+	v := Status{MetadataFormat: metadataformat.Current, Schedule: e.ScheduleStatus(), Rules: s.Rules, Name: s.Name, Root: e.root, Port: s.Port, ID: e.node.ID(), Invitations: e.invitations(s.Port), Peers: slices.Clone(s.Peers), Jobs: e.TransferJobs(), LastError: s.displayError(s.LastError)}
 	for _, peer := range s.Peers {
 		if tip := s.Incoming[peer.ID]; tip.Commit != "" && tip.Commit != s.Applied[peer.ID] {
 			if s.ReviewIncoming[peer.ID] == tip.Commit {
@@ -448,7 +492,8 @@ func (e *Engine) snapshot(includeReceipts bool) (Status, error) {
 	}
 	v.Pending = append(v.Pending, s.metadataSteps()...)
 	if s.Conflict != "" {
-		v.Pending = append(v.Pending, "resolve "+s.Conflict)
+		v.ConflictPeer = s.peerByID(s.Conflict)
+		v.Pending = append(v.Pending, "resolve conflict with "+v.ConflictPeer.Label())
 	}
 	var err error
 	if v.Blobs, err = catalog.List(e.root); err != nil {

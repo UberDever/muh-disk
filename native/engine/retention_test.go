@@ -174,8 +174,11 @@ func TestReceiverACKReleasesStageIndependentlyOfOriginalTTL(t *testing.T) {
 			maintenanceAt(t, a, time.Now().Add(time.Hour))
 			retained(t, a, cid, false)
 			original(t, a, name, data)
-			if out := retentionCommand(t, a, "repo", "status"); !strings.Contains(out, "released after ACK: "+name) {
-				t.Fatalf("release reason missing: %s", out)
+			if out := retentionCommand(t, a, "repo", "status"); strings.Contains(strings.ToLower(out), "stage released") {
+				t.Fatalf("release appeared in repo status: %s", out)
+			}
+			if out := retentionCommand(t, a, "stage", "list", "--all", "--filter", name); !strings.Contains(out, "released after ACK\t"+name+"\t"+cid) {
+				t.Fatalf("release missing from stage history: %s", out)
 			}
 			stats, err := a.Snapshot()
 			if err != nil || len(stats.Receipts) != 1 || stats.Receipts[0].Device != b.node.ID() || stats.Receipts[0].CID != cid {
@@ -525,5 +528,61 @@ func TestNextRetentionCheckUsesStagingDeadline(t *testing.T) {
 	next, err = e.NextRetentionCheck(next.Add(time.Minute))
 	if err != nil || !next.IsZero() {
 		t.Fatalf("expired original requested another wake at %v (%v)", next, err)
+	}
+}
+
+func TestManualStageRemovalPreservesTTLAndSharedContent(t *testing.T) {
+	e := testRepo(t, "phone")
+	data := []byte("identical staged bytes")
+	retentionCommand(t, e, "repo", "rules", "--mime", "*/*", "--min-bytes", "0")
+	cid := sourceMedia(t, e, "one.jpg", data)
+	sourceMedia(t, e, "two.jpg", data)
+	retentionCommand(t, e, "repo", "commit")
+	originalHead, err := gitstore.Head(e.root)
+	check(t, err)
+	rows, err := catalog.LocalFiles(e.root)
+	check(t, err)
+	if len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	if out := retentionCommand(t, e, "stage", "list", "--filter", "ONE"); !strings.Contains(out, "one.jpg") || strings.Contains(out, "two.jpg") {
+		t.Fatal(out)
+	}
+	if _, err := e.Do(t.Context(), "stage", "remove", "one.jpg", "unknown.jpg"); err == nil {
+		t.Fatal("accepted unknown path")
+	}
+	remaining := retentionCommand(t, e, "stage", "list")
+	if !strings.Contains(remaining, "one.jpg") {
+		t.Fatal("changed another stage on invalid input")
+	}
+	// A restored original has a different inode but the same verified bytes.
+	check(t, os.WriteFile(filepath.Join(e.root, "replacement"), data, 0600))
+	check(t, os.Rename(filepath.Join(e.root, "replacement"), filepath.Join(e.root, "one.jpg")))
+	retentionCommand(t, e, "stage", "remove", "one.jpg")
+	retained(t, e, cid, true)
+	original(t, e, "one.jpg", data)
+	// The other stage's original disappears. Removing both must not lose the
+	// only remaining delivery archive unless the user specifically asks.
+	check(t, os.Remove(filepath.Join(e.root, "two.jpg")))
+	if _, err = e.Do(t.Context(), "stage", "remove", "two.jpg"); err == nil {
+		t.Fatal("removed possible only copy")
+	}
+	retained(t, e, cid, true)
+	retentionCommand(t, e, "stage", "remove", "--force", "two.jpg")
+	retained(t, e, cid, false)
+	retentionCommand(t, e, "stage", "remove", "one.jpg")
+	retentionCommand(t, e, "repo", "rules", "--original-ttl", "none")
+	maintenanceAt(t, e, time.Now().Add(24*time.Hour))
+	original(t, e, "one.jpg", data)
+	head, err := gitstore.Head(e.root)
+	check(t, err)
+	if head != originalHead {
+		t.Fatal("stage removal changed Git history")
+	}
+	if got := retentionCommand(t, e, "stage", "list"); got != "No matching stages." {
+		t.Fatal(got)
+	}
+	if got := retentionCommand(t, e, "stage", "list", "--all"); strings.Count(got, "removed\t") != 2 {
+		t.Fatal(got)
 	}
 }

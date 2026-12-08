@@ -23,11 +23,40 @@ const quarantine = ".git/muh-disk-native/catalog/expiring"
 
 type LocalFile struct {
 	Blob
-	StagedAt  time.Time
-	ExpiredAt time.Time
-	Released  bool
-	Expiring  bool
-	Pulled    bool
+	StagedAt     time.Time
+	ExpiredAt    time.Time
+	Released     bool
+	StageRemoved bool `json:",omitempty"`
+	Expiring     bool
+	Pulled       bool
+}
+
+func (f LocalFile) Retained() bool { return !f.Released && !f.StageRemoved }
+
+func (f LocalFile) StageStatus() string {
+	if f.StageRemoved {
+		return "removed"
+	}
+	if f.Released {
+		return "released after ACK"
+	}
+	return "staged"
+}
+
+// MarkStageRemoved retires only the selected generation. TTL and receipt
+// bookkeeping still need this origin record after the archive is gone.
+func MarkStageRemoved(root string, selected LocalFile) error {
+	originMu.Lock()
+	defer originMu.Unlock()
+	s, err := readOrigin(root, selected.Blob)
+	if err != nil {
+		return err
+	}
+	if !s.StagedAt.Equal(selected.StagedAt) || !s.Moving.IsZero() {
+		return fmt.Errorf("stage changed for %q; refresh and try again", selected.Path)
+	}
+	s.StageRemoved = true
+	return saveOrigin(root, s)
 }
 
 // Origin records refer to one exact incarnation of a regular file. A missing

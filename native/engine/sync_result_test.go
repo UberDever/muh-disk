@@ -28,25 +28,25 @@ func TestSyncResultReportsHistoryAndActualPublications(t *testing.T) {
 	scheduledWrite(t, a, "note.txt", "first")
 	created := retentionCommand(t, a, "repo", "commit")
 	first := head()
-	want := fmt.Sprintf("Local history changed from empty repo to %s. Published to 1 peer.", first)
+	want := fmt.Sprintf("Local history changed from empty repo to %s. Published to pixel.", first)
 	if created != want {
 		t.Fatalf("first commit: %s", created)
 	}
-	if got := retentionCommand(t, b, "repo", "sync"); got != want {
+	if got := retentionCommand(t, b, "repo", "sync"); got != strings.Replace(want, "pixel", "laptop", 1) {
 		t.Fatalf("fast-forward and publish: %s", got)
 	}
 	retentionCommand(t, a, "repo", "fetch")
 	scheduledWrite(t, a, "note.txt", "second")
 	out := retentionCommand(t, a, "repo", "commit")
 	second := head()
-	if want := fmt.Sprintf("Local history changed from %s to %s. Published to 1 peer.", first, second); out != want {
+	if want := fmt.Sprintf("Local history changed from %s to %s. Published to pixel.", first, second); out != want {
 		t.Fatalf("second commit: %s", out)
 	}
 	retentionCommand(t, a, "repo", "reset", b.node.ID())
 	if got := head(); got != first {
 		t.Fatalf("reset kept unexpected commit %s", got)
 	}
-	if got := retentionCommand(t, a, "repo", "push"); got != "Local history unchanged ("+first+"). Published to 1 peer." {
+	if got := retentionCommand(t, a, "repo", "push"); got != "Local history unchanged ("+first+"). Published to pixel." {
 		t.Fatalf("publication of old tip after reset: %s", got)
 	}
 	if got := retentionCommand(t, a, "repo", "push"); got != "No metadata changes ("+first+")." {
@@ -78,7 +78,7 @@ func TestSyncResultReportsPartialProgressAndPendingWork(t *testing.T) {
 	tip, err := gitstore.Head(a.root)
 	check(t, err)
 	got, pushErr := a.Do(t.Context(), "repo", "push")
-	if pushErr == nil || !a.view().Push || got != "Local history unchanged ("+commitLabel(tip)+"). Published to 1 peer. Metadata work remains pending. See repo job list." {
+	if pushErr == nil || !a.view().Push || got != "Local history unchanged ("+commitLabel(tip)+"). Published to pixel. Metadata work remains pending. See repo job list." {
 		t.Fatalf("partial publish: %s (%v)", got, pushErr)
 	}
 	// The receiver can integrate the first peer while the third is offline.
@@ -88,11 +88,11 @@ func TestSyncResultReportsPartialProgressAndPendingWork(t *testing.T) {
 		t.Fatalf("partial fetch: %s (%v)", got, fetchErr)
 	}
 	startServer(t, c, t.Context())
-	if got := retentionCommand(t, a, "repo", "push"); got != "Local history unchanged ("+commitLabel(tip)+"). Published to 1 peer." {
+	if got := retentionCommand(t, a, "repo", "push"); got != "Local history unchanged ("+commitLabel(tip)+"). Published to tablet." {
 		t.Fatalf("retry should publish only to the remaining peer: %s", got)
 	}
 	scheduledWrite(t, a, "data.txt", "second revision")
-	if got := retentionCommand(t, a, "repo", "commit"); !strings.HasSuffix(got, "Published to 2 peers.") {
+	if got := retentionCommand(t, a, "repo", "commit"); !strings.HasSuffix(got, "Published to pixel, tablet.") {
 		t.Fatalf("new tip should publish to both peers: %s", got)
 	}
 }

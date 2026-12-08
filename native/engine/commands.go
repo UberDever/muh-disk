@@ -13,6 +13,28 @@ import (
 	"time"
 )
 
+// IDs remain authoritative when different devices choose the same name.
+func (s record) selectPeer(value string) (content.Peer, error) {
+	for _, p := range s.Peers {
+		if p.ID == value {
+			return p, nil
+		}
+	}
+	var selected content.Peer
+	for _, p := range s.Peers {
+		if p.Label() == value {
+			if selected.ID != "" {
+				return content.Peer{}, errors.New("multiple peers use this name; choose a device ID from repo peer list --details")
+			}
+			selected = p
+		}
+	}
+	if selected.ID == "" {
+		return content.Peer{}, errors.New("unknown peer; see repo peer list --details")
+	}
+	return selected, nil
+}
+
 func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 	if err := e.commandReady(ctx); err != nil {
 		return "", err
@@ -22,9 +44,16 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 	}
 	ctx, finish := e.untilClose(ctx)
 	defer finish()
-	if len(args) == 1 && args[0] == "whoami" {
+	if len(args) > 0 && args[0] == "whoami" {
 		s := e.view()
-		return fmt.Sprintf("%s\nDevice ID: %s\nPairing addresses:\n%s", s.Name, e.node.ID(), strings.Join(e.invitations(s.Port), "\n")), nil
+		id := fmt.Sprintf("%s\nDevice ID: %s", s.Name, e.node.ID())
+		if len(args) == 1 {
+			return id, nil
+		}
+		if slices.Equal(args[1:], []string{"--details"}) {
+			return id + "\nPairing addresses:\n" + strings.Join(e.invitations(s.Port), "\n"), nil
+		}
+		return "", errors.New("expected no arguments or --details")
 	}
 	if len(args) < 2 {
 		return "", errors.New("expected a resource and command")
@@ -47,19 +76,38 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		return e.pull(ctx, params)
 	}
 	if action == "repo status" && slices.Equal(params, []string{"--summary"}) {
-		return e.describe(ctx, action)
+		return e.describe(ctx)
 	}
 	if action == "job list" {
 		return formatJobs(e.RepositoryJobs(), params, TraceSink(ctx) != nil)
+	}
+	if action == "stage list" {
+		return e.stageList(params)
 	}
 	if action == "blob list" {
 		return e.blobList(ctx, params)
 	}
 	if action == "peer list" {
-		if len(params) != 0 {
-			return "", errors.New("unexpected arguments")
+		details := slices.Equal(params, []string{"--details"})
+		if len(params) != 0 && !details {
+			return "", errors.New("expected no arguments or --details")
 		}
-		return e.describe(ctx, action)
+		e.RefreshPeerNames(ctx)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, peer := range e.view().Peers {
+			if details {
+				rows = append(rows, peer.ListEntry())
+			} else {
+				rows = append(rows, peer.Label())
+			}
+		}
+		if len(rows) == 0 {
+			return "No peers paired", nil
+		}
+		return strings.Join(rows, "\n"), nil
 	}
 	if err := e.lock(ctx); err != nil {
 		return "", err
@@ -69,6 +117,8 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		return "", ErrDetached
 	}
 	switch action {
+	case "stage remove":
+		return e.removeStagesByPath(ctx, params)
 	case "repo delete":
 		if len(params) != 0 {
 			break
@@ -96,7 +146,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 			lines = []string{"No local file changes"}
 		}
 		if action == "repo status" {
-			summary, err := e.describe(ctx, action)
+			summary, err := e.describe(ctx)
 			if err != nil {
 				return "", err
 			}
@@ -156,18 +206,18 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if len(params) != 1 {
 			break
 		}
-		id := params[0]
 		s := e.view()
-		if !slices.ContainsFunc(s.Peers, func(p content.Peer) bool { return p.ID == id }) {
-			return "", errors.New("unknown peer ID")
+		peer, err := s.selectPeer(params[0])
+		if err != nil {
+			return "", err
 		}
+		id := peer.ID
 		if s.Conflict != "" && s.Conflict != id {
 			return "", errors.New("resolve the conflict with the other peer first")
 		}
 		if s.Commit || ((s.Fetch || s.Push) && s.Conflict == "") {
 			return "", errors.New("finish the pending metadata tasks before changing history")
 		}
-		var err error
 		if action == "repo reset" {
 			err = gitstore.ResetToPeer(e.root, id)
 		} else {
@@ -183,10 +233,14 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 			break
 		}
 		s := e.view()
-		if s.Conflict == "" || s.Conflict != params[0] {
+		peer, err := s.selectPeer(params[0])
+		if err != nil {
+			return "", err
+		}
+		if s.Conflict == "" || s.Conflict != peer.ID {
 			return "", errors.New("select the peer listed under pending conflicts")
 		}
-		if err := gitstore.Resolve(e.root, params[0], params[1]); err != nil {
+		if err := gitstore.Resolve(e.root, peer.ID, params[1]); err != nil {
 			return "", err
 		}
 		if err := e.update(func(s *record) { s.Conflict = ""; s.LastError = "" }); err != nil {
@@ -226,12 +280,13 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		if len(params) != 1 {
 			break
 		}
-		id := params[0]
 		s := e.view()
-		if !slices.ContainsFunc(s.Peers, func(p content.Peer) bool { return p.ID == id }) {
-			return "", errors.New("unknown peer ID")
+		peer, err := s.selectPeer(params[0])
+		if err != nil {
+			return "", err
 		}
-		return "Removed peer " + id, e.update(func(s *record) {
+		id := peer.ID
+		return "Removed " + peer.Label(), e.update(func(s *record) {
 			s.Peers = slices.DeleteFunc(s.Peers, func(p content.Peer) bool { return p.ID == id })
 			delete(s.Sent, id)
 			delete(s.Incoming, id)
@@ -336,25 +391,23 @@ func (e *Engine) schedule(ctx context.Context, fetch, commit, push bool, phase f
 }
 
 func syncSummary(oldHead, newHead string, before, after record, runErr error) string {
-	published := 0
-	for peer, commit := range after.Sent {
-		if before.Sent[peer] != commit {
-			published++
+	var published []string
+	for _, peer := range after.Peers {
+		if after.Sent[peer.ID] != before.Sent[peer.ID] {
+			published = append(published, peer.Label())
 		}
 	}
 	var lines []string
 	switch {
 	case oldHead != newHead:
 		lines = append(lines, fmt.Sprintf("Local history changed from %s to %s.", commitLabel(oldHead), commitLabel(newHead)))
-	case published != 0 || runErr != nil || after.Published.Commit != before.Published.Commit:
+	case len(published) != 0 || runErr != nil || after.Published.Commit != before.Published.Commit:
 		lines = append(lines, "Local history unchanged ("+commitLabel(newHead)+").")
 	default:
 		lines = append(lines, "No metadata changes ("+commitLabel(newHead)+").")
 	}
-	if published == 1 {
-		lines = append(lines, "Published to 1 peer.")
-	} else if published > 1 {
-		lines = append(lines, fmt.Sprintf("Published to %d peers.", published))
+	if len(published) > 0 {
+		lines = append(lines, "Published to "+strings.Join(published, ", ")+".")
 	} else if after.Published.Commit != before.Published.Commit && oldHead == newHead {
 		lines = append(lines, "Prepared the local commit for sharing.")
 	}
@@ -461,57 +514,37 @@ func (e *Engine) repoSettings(args []string) (string, error) {
 	}
 	return fmt.Sprintf("Device: %s\nListen port: %d\n%s\n%s", name, current.Port, formatRules(rules), e.ScheduleStatus().String()), nil
 }
-func (e *Engine) describe(ctx context.Context, action string) (string, error) {
-	s := e.view()
+func (e *Engine) describe(ctx context.Context) (string, error) {
 	var out []string
-	switch action {
-	case "peer list":
-		for _, p := range s.Peers {
-			out = append(out, p.ListEntry())
+	v, err := e.snapshot(false)
+	if err != nil {
+		return "", err
+	}
+	pending := strings.Join(v.Pending, ", ")
+	if pending == "" {
+		pending = "none"
+	}
+	out = append(out, fmt.Sprintf("%s\n%s\nPeers: %d   Blobs: %d   Transfers: %d\nPending: %s", v.Name, v.Root, len(v.Peers), len(v.Blobs), len(v.Jobs), pending))
+	out = append(out, "Metadata format: "+v.MetadataFormat, "Original TTL: "+formatTTL(v.Rules.OriginalTTL))
+	if v.Schedule.At != "" {
+		out = append(out, v.Schedule.String())
+	}
+	if v.LastError != "" {
+		out = append(out, "Last error: "+v.LastError)
+	}
+	var expired int
+	compact := len(v.LocalFiles) > 12 && TraceSink(ctx) == nil
+	for _, f := range v.LocalFiles {
+		if f.ExpiredAt.IsZero() {
+			continue
 		}
-		if len(out) == 0 {
-			return "No peers paired", nil
+		expired++
+		if !compact {
+			out = append(out, fmt.Sprintf("Deleted from %s by TTL: %s\t%s\t%s", v.Name, f.Path, f.CID, f.ExpiredAt.Format(time.RFC3339)))
 		}
-	case "repo status":
-		v, err := e.snapshot(false)
-		if err != nil {
-			return "", err
-		}
-		pending := strings.Join(v.Pending, ", ")
-		if pending == "" {
-			pending = "none"
-		}
-		out = append(out, fmt.Sprintf("%s\n%s\nPeers: %d   Blobs: %d   Transfers: %d\nPending: %s", v.Name, v.Root, len(v.Peers), len(v.Blobs), len(v.Jobs), pending))
-		out = append(out, "Metadata format: "+v.MetadataFormat, "Original TTL: "+formatTTL(v.Rules.OriginalTTL))
-		if v.Schedule.At != "" {
-			out = append(out, v.Schedule.String())
-		}
-		if v.LastError != "" {
-			out = append(out, "Last error: "+v.LastError)
-		}
-		var expired, released int
-		compact := len(v.LocalFiles) > 12 && TraceSink(ctx) == nil
-		for _, f := range v.LocalFiles {
-			if compact {
-				if !f.ExpiredAt.IsZero() {
-					expired++
-				}
-				if f.Released {
-					released++
-				}
-				continue
-			}
-			if !f.ExpiredAt.IsZero() {
-				out = append(out, fmt.Sprintf("Deleted from %s by TTL: %s\t%s\t%s", v.Name, f.Path, f.CID, f.ExpiredAt.Format(time.RFC3339)))
-			}
-			if f.Released {
-				out = append(out, fmt.Sprintf("Stage released after ACK: %s\t%s", f.Path, f.CID))
-			}
-		}
-		if expired+released > 0 {
-			out = append(out, fmt.Sprintf("Expired locally: %d · stages released after ACK: %d (use -v for paths)", expired, released))
-		}
-
+	}
+	if compact && expired > 0 {
+		out = append(out, fmt.Sprintf("Expired locally: %d (use -v for paths)", expired))
 	}
 	return strings.Join(out, "\n"), nil
 }

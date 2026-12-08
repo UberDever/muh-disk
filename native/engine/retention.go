@@ -102,7 +102,7 @@ func (e *Engine) NextRetentionCheck(now time.Time) (time.Time, error) {
 	files, err := catalog.LocalFiles(e.root)
 	var next time.Time
 	for _, f := range files {
-		if f.Pulled || !f.ExpiredAt.IsZero() {
+		if (f.StageRemoved && !f.Released) || f.Pulled || !f.ExpiredAt.IsZero() {
 			continue
 		}
 		due := f.StagedAt.Add(ttl)
@@ -144,7 +144,7 @@ func (e *Engine) releaseStages(ctx context.Context, files []catalog.LocalFile, a
 				f.Released = true
 			}
 		}
-		retained[f.CID] = retained[f.CID] || !f.Released
+		retained[f.CID] = retained[f.CID] || f.Retained()
 	}
 	var pending map[string]bool
 	for cid, needed := range retained {
@@ -237,7 +237,7 @@ func (e *Engine) maintenance(ctx context.Context, now time.Time) error {
 		if ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
 		}
-		due := !f.Pulled && f.ExpiredAt.IsZero() && !now.Before(f.StagedAt) && (ttl < 0 || now.Sub(f.StagedAt) >= ttl)
+		due := (!f.StageRemoved || f.Released) && !f.Pulled && f.ExpiredAt.IsZero() && !now.Before(f.StagedAt) && (ttl < 0 || now.Sub(f.StagedAt) >= ttl)
 		if due && permitted == nil {
 			var readErr error
 			permitted, readErr = e.expiryPermissions(receipts)

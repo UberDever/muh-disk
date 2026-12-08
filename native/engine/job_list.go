@@ -25,15 +25,15 @@ func (s record) metadataJobs() []Job {
 	var jobs []Job
 	steps := s.metadataSteps()
 	if s.MetadataFailures >= metadataAttemptLimit {
-		jobs = append(jobs, Job{Metadata: "sync", State: "cancelled", Error: s.LastError})
+		jobs = append(jobs, Job{Metadata: "sync", State: "cancelled", Error: s.displayError(s.LastError)})
 	}
 	if len(steps) > 0 || s.Conflict != "" {
 		job := Job{Metadata: strings.Join(steps, " → "), State: "queued"}
 		if s.Conflict != "" {
-			job.Metadata = "resolve conflict with " + s.Conflict
-			job.State, job.Error = "waiting", s.LastError
+			job.Metadata = "resolve conflict with " + s.peerByID(s.Conflict).Label()
+			job.State, job.Error = "waiting", s.displayError(s.LastError)
 		} else if !s.MetadataRetryAt.IsZero() || (s.LastError != "" && s.MetadataFailures < metadataAttemptLimit) {
-			job.State, job.Error, job.RetryAt = "waiting", s.LastError, s.MetadataRetryAt
+			job.State, job.Error, job.RetryAt = "waiting", s.displayError(s.LastError), s.MetadataRetryAt
 		}
 		jobs = append(jobs, job)
 	}

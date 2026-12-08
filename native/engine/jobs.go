@@ -37,6 +37,7 @@ func (e *Engine) RepositoryJobs() []Job {
 func (e *Engine) appendTransfers(jobs []Job) []Job {
 	jobs = slices.Grow(jobs, len(e.state.Jobs))
 	for _, j := range e.state.Jobs {
+		j.Error = e.state.displayError(j.Error)
 		if p, ok := e.progress[j.Path]; ok && j.State == "transferring" && j.CID == p.cid {
 			j.TransferPhase, j.ReceivedBytes = p.phase, p.bytes
 		}
@@ -193,6 +194,7 @@ func (e *Engine) deliver(ctx context.Context, path, expectedCID string, lan []co
 	write := TraceSink(ctx)
 	if write != nil {
 		write(fmt.Sprintf("Receiving %s · %s · %d bytes", j.Path, j.CID, j.Size))
+		ctx = content.WithSourceReporter(ctx, func(p content.Peer) { write("Receiving " + j.Path + " from " + e.view().peerByID(p.ID).Label()) })
 	}
 	b := catalog.Blob{Path: j.Path, CID: j.CID, Size: j.Size}
 	lastPhase := ""

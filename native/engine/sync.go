@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/UberDever/muh-disk/native/content"
@@ -78,9 +79,6 @@ func (e *Engine) integrate(ctx context.Context, id string, t content.Tip, provid
 func (e *Engine) fetch(ctx context.Context) error {
 	var failures []error
 	for _, p := range e.view().Peers {
-		if log := TraceSink(ctx); log != nil {
-			log("Fetching from " + p.Label())
-		}
 		// A push deposits the pack at this receiver. It can be integrated after its sender goes offline.
 		s := e.view()
 		incoming := s.Incoming[p.ID]
@@ -102,6 +100,10 @@ func (e *Engine) fetch(ctx context.Context) error {
 		call, done := context.WithTimeout(ctx, 7*time.Second)
 		tip, err := e.node.Head(call, p)
 		done()
+		p.Name = e.view().peerByID(p.ID).Name
+		if log := TraceSink(ctx); log != nil {
+			log("Fetching from " + p.Label())
+		}
 		if err != nil {
 			if !hadNew {
 				failures = append(failures, peerIOError{fmt.Errorf("fetch from %s: %w", p.Label(), err)})
@@ -146,12 +148,13 @@ func (e *Engine) publishTo(ctx context.Context, peers []content.Peer, slot int64
 		if e.view().Sent[p.ID] == head {
 			continue
 		}
-		if log := TraceSink(ctx); log != nil {
-			log("Publishing " + head + " to " + p.Label())
-		}
 		call, done := context.WithTimeout(ctx, 90*time.Second)
 		err = e.node.Announce(call, p, tip)
 		done()
+		p.Name = e.view().peerByID(p.ID).Name
+		if log := TraceSink(ctx); log != nil {
+			log("Publishing " + head + " to " + p.Label())
+		}
 		if err != nil {
 			failures = append(failures, peerIOError{fmt.Errorf("publish to %s: %w", p.Label(), err)})
 			continue
@@ -173,7 +176,7 @@ func (e *Engine) publishTo(ctx context.Context, peers []content.Peer, slot int64
 func (e *Engine) metadata(ctx context.Context, phase func(string)) error {
 	s := e.view()
 	if s.Conflict != "" {
-		return fmt.Errorf("resolve conflict for peer %s", s.Conflict)
+		return fmt.Errorf("resolve conflict with %s", s.peerByID(s.Conflict).Label())
 	}
 	if s.Fetch {
 		if phase != nil {
@@ -271,20 +274,13 @@ func (e *Engine) ReceivePublished(ctx context.Context) (int, error) {
 	if s.Conflict != "" || len(s.Incoming) == 0 {
 		return 0, nil
 	}
-	err := e.receivePublished(ctx, s)
-	after := e.view()
-	count := 0
-	for id, tip := range s.Incoming {
-		if tip.Commit != "" && s.Applied[id] != tip.Commit && after.Applied[id] == tip.Commit {
-			count++
-		}
-	}
-	return count, err
+	return e.receivePublished(ctx, s)
 }
 
 // A push already deposited its pack here. Integrate it without contacting the
 // sender or capturing unrelated local edits. Leave disputed tips for repo fetch.
-func (e *Engine) receivePublished(ctx context.Context, s record) error {
+func (e *Engine) receivePublished(ctx context.Context, s record) (int, error) {
+	var integrated []string
 	var failures []error
 	for _, peer := range s.Peers {
 		tip := s.Incoming[peer.ID]
@@ -296,7 +292,8 @@ func (e *Engine) receivePublished(ctx context.Context, s record) error {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			failures = append(failures, err)
+			break
 		}
 		if log := TraceSink(ctx); log != nil {
 			log("Integrating incoming " + tip.Commit + " from " + peer.Label())
@@ -305,6 +302,9 @@ func (e *Engine) receivePublished(ctx context.Context, s record) error {
 		if err != nil && !errors.Is(err, gitstore.ErrNeedsReview) {
 			failures = append(failures, fmt.Errorf("receive metadata from %s: %w", peer.Label(), err))
 			continue
+		}
+		if err == nil && tip.Commit != s.Applied[peer.ID] {
+			integrated = append(integrated, peer.Label())
 		}
 		save := e.update(func(next *record) {
 			if next.Incoming[peer.ID] != tip {
@@ -322,7 +322,10 @@ func (e *Engine) receivePublished(ctx context.Context, s record) error {
 		})
 		failures = append(failures, err, save)
 	}
-	return errors.Join(failures...)
+	if report, _ := ctx.Value(workReportKey{}).(func(string, error)); report != nil && len(integrated) > 0 {
+		report("Integrated incoming metadata from "+strings.Join(integrated, ", "), nil)
+	}
+	return len(integrated), errors.Join(failures...)
 }
 
 func (e *Engine) Tick(ctx context.Context) error {
@@ -337,7 +340,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 	}
 	metaErr := e.runQueuedWork(ctx)
 	if s := e.view(); metaErr == nil && s.Conflict == "" && len(s.Incoming) > 0 {
-		metaErr = e.receivePublished(ctx, s)
+		_, metaErr = e.receivePublished(ctx, s)
 	}
 	maintenanceErr := e.maintenance(ctx, time.Now().UTC())
 	e.unlock()

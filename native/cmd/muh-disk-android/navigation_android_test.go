@@ -10,6 +10,7 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"github.com/UberDever/muh-disk/native/catalog"
+	"github.com/UberDever/muh-disk/native/content"
 	"github.com/UberDever/muh-disk/native/engine"
 )
 
@@ -34,7 +35,7 @@ func TestDashboardAndScopedLinks(t *testing.T) {
 		t.Fatal("restore left dashboard")
 	}
 	for _, route := range []struct{ from, to string }{
-		{"home", "settings"}, {"home", "repo"}, {"settings", "mime"}, {"settings", "schedule"}, {"repo", "whoami"}, {"repo", "blobs"}, {"repo", "jobs"},
+		{"home", "settings"}, {"home", "repo"}, {"settings", "mime"}, {"settings", "schedule"}, {"repo", "whoami"}, {"repo", "blobs"}, {"repo", "jobs"}, {"repo", "stage"},
 	} {
 		p.goTo(route.from)
 		p.selectPage(p.state.Root, route.to)
@@ -143,5 +144,38 @@ func TestScopedRepositoryActions(t *testing.T) {
 	p.overview(layout.Context{})
 	if p.buttons["nav-jobs"] == nil {
 		t.Fatal("repository jobs disappeared from the repository")
+	}
+}
+
+func TestPeerDetailsAndFilteredStageSelection(t *testing.T) {
+	s := &session{root: "/repo"}
+	p := &panel{current: s, runtime: &repoRuntime{}, theme: material.NewTheme(), window: new(app.Window), buttons: map[string]*widget.Clickable{}}
+	peer := content.Peer{Name: "Phone", Address: "192.168.0.125:4771", ID: "phone-id"}
+	p.state.Peers = []content.Peer{peer}
+	p.goTo("peers")
+	p.peers(layout.Context{})
+	if p.peerDetails != "" || !p.refreshPeerNames {
+		t.Fatal("wanted names refresh and collapsed addresses")
+	}
+	p.buttons["details-"+peer.ID].Click()
+	p.peers(layout.Context{})
+	if p.peerDetails != peer.ID {
+		t.Fatal("did not open peer details")
+	}
+	a := engine.LocalFile{Blob: catalog.Blob{Path: "photos/one.jpg"}}
+	b := engine.LocalFile{Blob: catalog.Blob{Path: "two.jpg"}}
+	p.state.LocalFiles = []engine.LocalFile{a, b}
+	p.goTo("stage")
+	p.stageFilter.SetText("PHOTO")
+	p.stages(layout.Context{})
+	p.buttons["stage-select-all"].Click()
+	p.stages(layout.Context{})
+	if !p.stageChecks[a].Value || p.stageChecks[b] != nil {
+		t.Fatal("select all escaped filter")
+	}
+	p.buttons["stage-clear-all"].Click()
+	p.stages(layout.Context{})
+	if p.stageChecks[a].Value {
+		t.Fatal("clear all left a selected stage")
 	}
 }

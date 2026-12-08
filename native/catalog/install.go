@@ -58,6 +58,24 @@ func checkExisting(ctx context.Context, d *os.File, name string, b Blob) error {
 	return fmt.Errorf("%q %w", b.Path, ErrDestinationOccupied)
 }
 
+// HasWorktreeCopy verifies that the exact delivery bytes still exist at their
+// worktree path before a user discards an unacknowledged archive.
+func HasWorktreeCopy(ctx context.Context, root string, b Blob) (bool, error) {
+	if !b.valid() {
+		return false, errors.New("invalid blob")
+	}
+	d, err := openDir(root, path.Dir(b.Path), false)
+	if err == nil {
+		defer d.Close()
+		err = checkExisting(ctx, d, path.Base(b.Path), b)
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) ||
+		errors.Is(err, errNotRegular) || errors.Is(err, ErrDestinationOccupied) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // renameat2 is supported on Android shared storage where hardlinks may be
 // unavailable. Both publication methods are atomic and refuse an existing name.
 func publish(d *os.File, from, to string) error {

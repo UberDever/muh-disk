@@ -28,6 +28,7 @@ func (e *Engine) ScheduleStatus() ScheduleStatus {
 	defer e.scheduleMu.Unlock()
 	r := e.view()
 	status := r.Schedule
+	status.Detail = r.displayError(status.Detail)
 	status.Finishing = status.At != "" && r.hasSameSlotWork()
 	if status.State == "Running" && e.scheduleCancel == nil {
 		status.State, status.Detail = "Waiting", "Previous run was interrupted."

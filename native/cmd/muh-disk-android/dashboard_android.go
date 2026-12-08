@@ -36,6 +36,8 @@ func pageTitle(page string) string {
 		return "Schedule"
 	case "blobs":
 		return "Receive files"
+	case "stage":
+		return "Staging"
 	case "jobs":
 		return "Repository jobs"
 	case "peers":
@@ -74,7 +76,7 @@ func (p *panel) backPage() string {
 		return parent
 	}
 	switch p.page {
-	case "blobs", "jobs", "whoami", "peers", "review", "settings":
+	case "blobs", "stage", "jobs", "whoami", "peers", "review", "settings":
 		return "repo"
 	case "mime", "schedule":
 		return "settings"

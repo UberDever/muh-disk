@@ -133,6 +133,9 @@ func expireWithLease(ctx context.Context, root string, b Blob, now time.Time, re
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	if s.StageRemoved && !s.Released {
+		return nil
+	}
 	eligible, err := currentOriginal(root, s)
 	if err != nil || !eligible {
 		return err

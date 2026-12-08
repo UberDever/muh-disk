@@ -17,7 +17,7 @@ type usage struct {
 
 var commands = []usage{
 	{"version", "", "Print the installed muh-disk version. Alias: --version."},
-	{"repo create", "[PATH] [--device NAME] [--port PORT] [--original-ttl full|Nd|none]", "Create a repo in PATH (default: current directory). Each new repo gets its own port automatically. Run whoami in that repo for its pairing address. Use --port to choose a port, --device to set the label, and --original-ttl to change full retention. Re-enrolled repos keep their settings."},
+	{"repo create", "[PATH] [--device NAME] [--port PORT] [--original-ttl full|Nd|none]", "Create a repo in PATH (default: current directory). Each new repo gets its own port automatically. Run whoami --details in that repo for its pairing address. Use --port to choose a port, --device to set the label, and --original-ttl to change full retention. Re-enrolled repos keep their settings."},
 	{"repo list", "", "List the paths registered by this Linux user."},
 	{"repo status", "[--summary]", "Show pending sync, local TTL, and prospective changes. Missing paths need an explicit repo commit --delete RELPATH. If you put a deleted file back, use repo commit --restore RELPATH. Use --summary to skip scanning local files."},
 	{"repo review", "", "Print only the local file changes included in repo status. This read-only preview is optional."},
@@ -29,18 +29,20 @@ var commands = []usage{
 	{"repo rules", "[--mime CSV] [--min-bytes N] [--original-ttl full|Nd|none]", "Set the original-file retention period. Full (alias off, the default) keeps originals and lets a receiver issue delivery receipts. Use 7d for seven days or none for immediate expiry after durable staging. A TTL-enabled receiver can download a file. Only a receiver with retention set to full/off issues an ACK. Use repo update mime --help for content routing."},
 	{"repo fetch", "", "Fetch and integrate metadata from paired peers. File downloads are started separately with repo blob pull."},
 	{"repo push", "", "Publish committed metadata, including delivery receipts, to paired peers. Offline work can be retried by the daemon."},
-	{"repo reset", "ID", "Set the clean worktree, Git index and local branch to this peer’s already-fetched tip. The previous tip is saved under refs/muh-disk/recovery/. See repo peer list for IDs."},
-	{"repo rebase", "ID", "Replay your local linear commits onto this peer’s already-fetched tip. Start with a clean index and worktree. A conflicting replay leaves the original checkout in place."},
-	{"repo resolve", "ID local|peer", "Resolve the indicated integration conflict by choosing the local or peer version. See repo status for conflicts."},
-	{"whoami", "", "Show this repo's device identity and LAN pairing addresses. Give one reachable address to a peer."},
-	{"repo peer pair", "IP[:PORT] | HOST:PORT#ID", "Enter an IP (default port 4771) or HOST:PORT and compare fingerprints. For a device with multiple repos, copy the full invitation from whoami in the matching repo. Pair both directions and keep the peer's daemon or Android app available."},
-	{"repo peer list", "", "List trusted peers with their device names and HOST:PORT#ID. Names appear after pairing by IP or exchanging metadata."},
-	{"repo peer remove", "ID | HOST:PORT#ID", "Remove trust for this device ID. Paste its full line from repo peer list or just the fingerprint after #. To update a peer's address, use repo peer pair with its current invitation."},
+	{"repo reset", "NAME|ID", "Set the clean worktree, Git index and local branch to this peer’s already-fetched tip. The previous tip is saved under refs/muh-disk/recovery/. See repo peer list --details for IDs."},
+	{"repo rebase", "NAME|ID", "Replay your local linear commits onto this peer’s already-fetched tip. Start with a clean index and worktree. A conflicting replay leaves the original checkout in place."},
+	{"repo resolve", "NAME|ID local|peer", "Resolve the indicated integration conflict by choosing the local or peer version. See repo status for conflicts."},
+	{"whoami", "[--details]", "Show this repo’s device name and ID. Add --details for LAN pairing invitations."},
+	{"repo peer pair", "IP[:PORT] | HOST:PORT#ID", "Enter an IP (default port 4771) or HOST:PORT and compare fingerprints. For a device with multiple repos, copy the full invitation from whoami --details in the matching repo. Pair both directions and keep the peer's daemon or Android app available."},
+	{"repo peer list", "[--details]", "Show the names advertised by trusted peers. Use --details for addresses and IDs. Offline peers keep their last known name."},
+	{"repo peer remove", "NAME | ID | HOST:PORT#ID", "Remove trust for this device ID. Select a unique name or copy the invitation from repo peer list --details. To update a peer's address, use repo peer pair with its current invitation."},
 	{"repo update mime list", "", "List this repo’s file types routed to blob storage. New repos select images, video, audio and application/octet-stream. The size threshold also applies."},
 	{"repo update mime set-defaults", "", "Restore the built-in blob MIME rules for this repo. Your size threshold and retention setting stay in place. Commit on the device holding the files to apply the new rules."},
 	{"repo update mime create", "RULE", "Add a MIME type or wildcard, for example 'image/jpeg' or 'image/*'. Quote wildcard rules in your shell."},
 	{"repo update mime update", "OLD NEW", "Replace a MIME rule, for example muh-disk repo update mime update 'audio/*' 'audio/ogg'."},
 	{"repo update mime delete", "RULE", "Remove a MIME rule from this repo. Files can still qualify through other rules or the size threshold."},
+	{"repo stage list", "[--all] [--filter TEXT]", "List retained outgoing copies. --all includes released and manually removed stages. The filename filter matches any part of the repository-relative path."},
+	{"repo stage remove", "[--force] [--] RELPATH...", "Remove staged copies for these exact paths on this device. Shared bytes stay until their last stage is removed. Use --force to discard a stage when the matching original and a delivery ACK are both unavailable."},
 	{"repo blob list", "[--tag pending|all]", "Show committed blobs with missing paths on this device. Use --tag all for the full catalog, including paths already occupied locally. If a previously received file disappears, it shows up as pending again."},
 	{"repo blob pull", "[PATH-OR-PATTERN ...]", "With no arguments, receive missing committed blobs, including nested files. Bulk pulls report files created locally and occupied paths skipped. A single exact path verifies an existing copy. Your shell expands an unquoted * to local names. Pass exact paths or quote patterns. '*.jpg' matches filenames at any depth. 'photos/*.jpg' matches files directly under photos/. Use -- before a filename such as --help. Use repo job list for results and repo sync to share receipts from a full-retention receiver."},
 	{"repo job list", "[--tag TAG]... [--sort path|tag] [--all]", "Show metadata work and file transfer counts. Use --tag metadata for the metadata queue, retry deadline and last failure. Use --tag failed for errors, --tag completed for received paths, or --tag acked for receipts from the latest attempt. Use --tag unfinished for everything still outstanding. Tags include queued, transferring, waiting, paused, cancelled, no-ack and ack-unknown. Repeated tags must all match. --all lists every row. --sort tag groups rows by tags. Use muh-disk -v repo job list for CIDs and progress."},
@@ -69,6 +71,7 @@ const repoOverview = `muh-disk repo
   repo sync           Exchange committed metadata and receipts
   repo peer           Pair and manage devices
   repo blob           List and receive files
+  repo stage          List and remove outgoing staged copies
   repo job            Inspect metadata syncs and control transfers
 
   repo update --original-ttl 7d --schedule 21:30
@@ -97,7 +100,7 @@ func help(topic []string) (string, error) {
   repo     Create, inspect, commit and sync a worktree
   daemon   Serve repos and install a Linux boot service
   version  Show the installed application version (--version)
-  whoami   Show this device's LAN pairing addresses
+  whoami   Show this device’s name and ID (--details for pairing addresses)
 
 Start on Linux
   muh-disk repo create ~/disk
@@ -130,8 +133,8 @@ Use -v or --verbose before the command to stream diagnostic details to stderr.
 				fmt.Fprintln(&b, "\nOne-way metadata exchange")
 			case "repo peer pair":
 				fmt.Fprintln(&b, "\nTrusted peers")
-			case "repo blob list":
-				fmt.Fprintln(&b, "\nBlobs and transfer jobs")
+			case "repo stage list":
+				fmt.Fprintln(&b, "\nStaging, blobs and transfer jobs")
 			case "repo update mime list":
 				fmt.Fprintln(&b, "\nRepository MIME rules")
 			case "repo update schedule show":

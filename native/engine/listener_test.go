@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -101,9 +102,10 @@ func TestPeerNamesFollowAuthenticatedMetadata(t *testing.T) {
 	}
 	for _, name := range []string{"pixel", "Pixel #2 📱"} {
 		testCommand(t, ctx, b, "repo", "update", "--device", name)
-		_, err := a.node.Head(ctx, stored)
-		check(t, err)
-		got := testCommand(t, ctx, a, "peer", "list")
+		if got := testCommand(t, ctx, a, "peer", "list"); got != name {
+			t.Fatalf("listed %q, want %q", got, name)
+		}
+		got := testCommand(t, ctx, a, "peer", "list", "--details")
 		parsed, err := content.ParseInvitation(got)
 		check(t, err)
 		if parsed.Name != name || parsed.Address != stored.Address || parsed.ID != stored.ID || b.view().Peers[0].Name != "laptop" {
@@ -115,5 +117,27 @@ func TestPeerNamesFollowAuthenticatedMetadata(t *testing.T) {
 	check(t, err)
 	if got := onDisk.Peers[0].Name; got != "Pixel #2 📱" {
 		t.Fatalf("saved name after re-pair: %q", got)
+	}
+}
+
+func TestOfflinePeerLogsUseSavedName(t *testing.T) {
+	e := testRepo(t, "phone")
+	other := testRepo(t, "laptop")
+	addr := fmt.Sprintf("127.0.0.1:%d", other.view().Port)
+	testCommand(t, t.Context(), e, "peer", "pair", "laptop\t"+addr+"#"+other.node.ID())
+	var lines []string
+	ctx := WithTrace(t.Context(), func(msg string) { lines = append(lines, msg) })
+	_, err := e.Do(ctx, "repo", "sync")
+	if err == nil {
+		t.Fatal("expected unavailable peer")
+	}
+	lines = append(lines, err.Error(), testCommand(t, t.Context(), e, "repo", "status", "--summary"), testCommand(t, t.Context(), e, "job", "list", "--tag", "metadata"))
+	for _, msg := range lines {
+		if strings.Contains(msg, addr) || strings.Contains(msg, "127.0.0.1") {
+			t.Fatalf("address in operation log: %s", msg)
+		}
+	}
+	if !strings.Contains(err.Error(), "laptop") || !strings.Contains(err.Error(), "refused") {
+		t.Fatal(err)
 	}
 }

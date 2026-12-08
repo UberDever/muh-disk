@@ -46,15 +46,25 @@ func validCID(c cid.Cid) bool {
 	return p.Version == 1 && (p.Codec == cid.Raw || p.Codec == cid.DagProtobuf) && p.MhType == mh.SHA2_256 && p.MhLength == 32
 }
 
+type sourceReporterKey struct{}
+
+// WithSourceReporter reports each peer that actually supplied a verified
+// block once per file, including peers used after a transfer falls back.
+func WithSourceReporter(ctx context.Context, report func(Peer)) context.Context {
+	return context.WithValue(ctx, sourceReporterKey{}, report)
+}
+
 // blocksForFile adapts the UnixFS importer's DAG service to the repo-owned
 // immutable block store. A nil node computes the CID without retaining blocks.
 type blocksForFile struct {
-	ctx       context.Context
-	node      *Node
-	peers     []Peer
-	preferred atomic.Int64 // last peer to supply a verified block for this file
-	root      string
-	cache     diskBlocks
+	ctx          context.Context
+	node         *Node
+	peers        []Peer
+	reportSource func(Peer)
+	sourceSeen   []sync.Once
+	preferred    atomic.Int64 // last peer to supply a verified block for this file
+	root         string
+	cache        diskBlocks
 	// Boxo prefetches links on goroutines. Keep them out of a transfer's
 	// block directory once its owning reader has finished or cancelled.
 	life     sync.RWMutex
@@ -101,6 +111,10 @@ func (n *Node) writeWithCache(ctx context.Context, key string, w io.Writer, peer
 		return errors.New("invalid UnixFS CID")
 	}
 	store := &blocksForFile{ctx: ctx, node: n, peers: peers, root: key, cache: cache}
+	if report, ok := ctx.Value(sourceReporterKey{}).(func(Peer)); ok && report != nil {
+		store.reportSource = report
+		store.sourceSeen = make([]sync.Once, len(peers))
+	}
 	staged, file, err := n.openStage(key)
 	if err == nil {
 		defer file.Close()
@@ -208,7 +222,11 @@ func (s *blocksForFile) Get(ctx context.Context, c cid.Cid) (format.Node, error)
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
+				err = fmt.Errorf("receive from %s: %w", s.peers[index].Label(), err)
 				continue
+			}
+			if s.reportSource != nil {
+				s.sourceSeen[index].Do(func() { s.reportSource(s.peers[index]) })
 			}
 			s.preferred.Store(int64(index))
 			if err = cache.keepVerifiedBlock(c, data); err != nil {

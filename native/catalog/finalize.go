@@ -119,7 +119,7 @@ func finalizeTemporary(ctx context.Context, root string, b Blob, n *content.Node
 	if err != nil {
 		return err
 	}
-	if same && (has || s.Released) {
+	if same && (has || !s.Retained()) {
 		cid, err := content.Hash(ctx, f)
 		if err != nil {
 			return err

@@ -335,15 +335,12 @@ func (r *repoRuntime) startListener(entry repositoryEntry, ln net.Listener, onLi
 					if s.onHold() {
 						continue
 					}
-					count, err := s.repo.ReceivePublished(s.traced(listenCtx))
+					_, err := s.repo.ReceivePublished(s.traced(listenCtx))
 					if listenCtx.Err() != nil {
 						return
 					}
 					if err != nil {
 						r.events.add(s.root, logError, err.Error())
-					}
-					if count != 0 {
-						r.events.add(s.root, logOK, fmt.Sprintf("Integrated incoming metadata from %d peer(s)", count))
 					}
 					if onListenerChange != nil {
 						onListenerChange()

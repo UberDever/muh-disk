@@ -35,7 +35,7 @@ func main() {
 }
 
 func repoResource(name string) bool {
-	return name == "peer" || name == "blob" || name == "job"
+	return name == "peer" || name == "blob" || name == "job" || name == "stage"
 }
 
 // Accept older scripts while presenting a single command tree in help.
@@ -82,7 +82,7 @@ parsed:
 		write := func(s string) { fmt.Fprintln(diag, time.Now().Format("15:04:05.000"), s) }
 		ctx = engine.WithTrace(ctx, write)
 		start := time.Now()
-		write(fmt.Sprintf("Running %q in %s", args, root))
+		write(fmt.Sprintf("Running command in %s", root))
 		defer func() { write(fmt.Sprintf("Elapsed %s", time.Since(start).Round(time.Millisecond))) }()
 	}
 	if len(args) == 0 || args[0] == "help" {
@@ -94,6 +94,9 @@ parsed:
 		return err
 	}
 	args = canonicalArgs(args)
+	if slices.Equal(args, []string{"repo", "stage"}) {
+		args = append(args, "list")
+	}
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
 		fmt.Fprintln(out, "muh-disk", version.Name)
 		return nil
@@ -115,6 +118,11 @@ parsed:
 		if marker := slices.Index(args[parts:], "--"); marker >= 0 {
 			helpArgs = args[:parts+marker]
 			args = append(slices.Clone(helpArgs), args[parts+marker+1:]...)
+		}
+	}
+	if nested && len(args) >= parts && args[1] == "stage" && args[2] == "remove" {
+		if marker := slices.Index(args[parts:], "--"); marker >= 0 {
+			helpArgs = args[:parts+marker]
 		}
 	}
 	for i, arg := range helpArgs {
@@ -240,12 +248,10 @@ parsed:
 		}
 		args = []string{"peer", "pair", invite}
 	}
-	if name == "repo peer remove" && strings.Contains(params[0], "#") {
-		peer, err := content.ParseInvitation(params[0])
-		if err != nil {
-			return err
+	if name == "repo peer remove" {
+		if peer, err := content.ParseInvitation(params[0]); err == nil {
+			args = []string{"peer", "remove", peer.ID}
 		}
-		args = []string{"peer", "remove", peer.ID}
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
@@ -321,7 +327,7 @@ parsed:
 					return err
 				}
 				if port == 0 {
-					reply.Output = "Assigned an available listen port. Run muh-disk whoami for this repo’s new pairing address."
+					reply.Output = "Assigned an available listen port. Run muh-disk whoami --details for this repo’s new pairing address."
 				} else {
 					reply.Output = fmt.Sprintf("Listen port set to %d. Update this device’s address on its peers.", port)
 				}
@@ -356,7 +362,7 @@ parsed:
 
 func confirmPeer(ctx context.Context, address string, diag io.Writer) (string, error) {
 	if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); err != nil {
-		return "", errors.New("pairing by IP needs interactive fingerprint confirmation; paste the full HOST:PORT#ID from the peer's whoami instead")
+		return "", errors.New("pairing by IP needs interactive fingerprint confirmation; paste the full HOST:PORT#ID from the peer's whoami --details instead")
 	}
 	if _, _, err := net.SplitHostPort(address); err != nil {
 		address = net.JoinHostPort(strings.Trim(address, "[]"), strconv.Itoa(engine.DefaultPort))
@@ -365,7 +371,7 @@ func confirmPeer(ctx context.Context, address string, diag io.Writer) (string, e
 	peer, err := content.ProbePeer(probeCtx, address)
 	cancel()
 	if err != nil {
-		return "", fmt.Errorf("read peer identity at %s: %w", address, err)
+		return "", fmt.Errorf("read peer identity: %w", err)
 	}
 	fmt.Fprintf(diag, "Peer %s fingerprint:\n%s\nCompare this with whoami on the other device. Trust this peer? [y/N] ", peer.Label(), peer.ID)
 	reply := make(chan string, 1)
@@ -474,7 +480,11 @@ func checkArgs(cmd usage, params []string) error {
 		if len(params) != 0 {
 			return errors.New("expected no arguments or --all")
 		}
-	case "repo job list", "repo blob list", "repo blob pull":
+	case "whoami", "repo peer list":
+		if len(params) != 0 && !slices.Equal(params, []string{"--details"}) {
+			return errors.New("expected no arguments or --details")
+		}
+	case "repo stage list", "repo stage remove", "repo job list", "repo blob list", "repo blob pull":
 		// Selection is resolved against the committed catalog by the engine.
 		return nil
 	case "repo status":

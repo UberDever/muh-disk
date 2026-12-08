@@ -45,9 +45,12 @@ func displayName(s string) string {
 
 func (p Peer) Label() string {
 	if name := displayName(p.Name); name != "" {
-		return name + " (" + p.Address + ")"
+		return name
 	}
-	return p.Address
+	if p.ID == "" {
+		return "Unknown peer"
+	}
+	return "Unknown peer · " + p.ID[:min(8, len(p.ID))]
 }
 
 // ListEntry keeps the invitation available as a single copyable field.
@@ -280,7 +283,7 @@ func ProbePeer(ctx context.Context, address string) (Peer, error) {
 	}
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return Peer{}, err
+		return Peer{}, networkCause(err)
 	}
 	defer resp.Body.Close()
 	if err := checkFormatHeader(resp.Header); err != nil {

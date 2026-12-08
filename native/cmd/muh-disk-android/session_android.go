@@ -68,6 +68,7 @@ func (v places) remember(selected, remove string) (places, error) {
 }
 
 type outcome struct {
+	stageLoss           []engine.LocalFile
 	removePath          string
 	preparedRemoval     *catalog.LocalRemoval
 	blobTag             string
@@ -497,6 +498,9 @@ func (p *panel) accept(r outcome) {
 	if !fresh || (r.session != nil && !selected && !r.opened && !r.registry) {
 		return
 	}
+	if len(r.stageLoss) > 0 && selected && p.page == "stage" {
+		p.stageReview, p.forceStageRemoval = r.stageLoss, true
+	}
 	if r.foundPeer != "" && selected {
 		p.foundPeer, p.probeText = r.foundPeer, r.probeText
 	}
@@ -574,6 +578,8 @@ func (p *panel) refresh() {
 	if p.page == "blobs" {
 		tag = p.blobTag
 	}
+	lookupNames := p.refreshPeerNames
+	p.refreshPeerNames = false
 	view := p.viewGeneration
 	go func() {
 		defer s.workersDone.Done()
@@ -581,6 +587,9 @@ func (p *panel) refresh() {
 			blobs, err := s.repo.ListBlobs(s.ctx, tag)
 			p.deliver(outcome{session: s, view: view, passive: true, blobTag: tag, blobs: blobs, err: err})
 			return
+		}
+		if lookupNames {
+			s.repo.RefreshPeerNames(s.ctx)
 		}
 		st, err := s.repo.Snapshot()
 		p.deliver(outcome{session: s, passive: true, status: st, refreshed: err == nil, err: err})

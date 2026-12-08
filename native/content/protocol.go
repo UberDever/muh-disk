@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -37,6 +38,19 @@ func (t Tip) valid() bool {
 }
 
 const maxPackBytes = 512 << 20
+
+// A failed TLS handshake has no authenticated device identity. net/http's
+// default message includes the remote socket even when we never learn a name.
+type listenerLog struct{}
+
+func (listenerLog) Write(line []byte) (int, error) {
+	message := strings.TrimSpace(string(line))
+	if strings.HasPrefix(message, "http: TLS handshake error from ") {
+		message = "Peer TLS handshake failed before authentication"
+	}
+	log.Print(message)
+	return len(line), nil
+}
 
 func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 	if h.Allow == nil || h.Head == nil || h.Announce == nil {
@@ -137,7 +151,7 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 	})
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{n.cert}, ClientAuth: tls.RequestClientCert}
 	srv := &http.Server{
-		Handler: guard, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Minute,
+		ErrorLog: log.New(listenerLog{}, "", 0), Handler: guard, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Minute,
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
@@ -148,6 +162,34 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 		return nil
 	}
 	return err
+}
+
+// Keep retry causes useful in normal and verbose logs without exposing socket
+// endpoints, request URLs, or the IP of the DNS resolver.
+func networkCause(err error) error {
+	switch e := err.(type) {
+	case *url.Error:
+		return networkCause(e.Err)
+	case *net.OpError:
+		return networkCause(e.Err)
+	case *net.DNSError:
+		return &lookupError{e}
+	}
+	return err
+}
+
+type lookupError struct{ *net.DNSError }
+
+func (e *lookupError) Error() string { return "peer address lookup failed" }
+func (e *lookupError) Unwrap() error { return e.DNSError }
+
+// RefreshPeerName reads only the response headers from the pinned peer. The
+// usual metadata handler learns its name even before reciprocal pairing.
+func (n *Node) RefreshPeerName(ctx context.Context, p Peer) {
+	resp, err := n.request(ctx, p, http.MethodHead, "/muh-disk/v1/head", nil)
+	if err == nil {
+		resp.Body.Close()
+	}
 }
 
 func (n *Node) request(ctx context.Context, p Peer, method, path string, body io.Reader) (*http.Response, error) {
@@ -166,7 +208,7 @@ func (n *Node) request(ctx context.Context, p Peer, method, path string, body io
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, networkCause(err)
 	}
 	if metadata {
 		n.learnName(p.ID, resp.Header) // The transport already verified the pinned key.
@@ -221,7 +263,7 @@ func (n *Node) fetchBlock(ctx context.Context, p Peer, c cid.Cid, root string) (
 	defer cancel(nil)
 	idle := n.blockIdleTimeout
 	timer := time.AfterFunc(idle, func() {
-		cancel(fmt.Errorf("peer %s sent no block data for %s", p.Label(), idle))
+		cancel(fmt.Errorf("sent no block data for %s", idle))
 	})
 	defer timer.Stop()
 	resp, err := n.request(ctx, p, http.MethodGet, "/ipfs/"+c.String()+"?format=raw&root="+url.QueryEscape(root), nil)
@@ -229,7 +271,7 @@ func (n *Node) fetchBlock(ctx context.Context, p Peer, c cid.Cid, root string) (
 		if cause := context.Cause(ctx); cause != nil {
 			return nil, cause
 		}
-		return nil, err
+		return nil, networkCause(err)
 	}
 	defer resp.Body.Close()
 	timer.Reset(idle)
@@ -239,10 +281,10 @@ func (n *Node) fetchBlock(ctx context.Context, p Peer, c cid.Cid, root string) (
 		if cause := context.Cause(ctx); cause != nil {
 			return nil, cause
 		}
-		return nil, err
+		return nil, networkCause(err)
 	}
 	if err := checked(c, data); err != nil {
-		return nil, err
+		return nil, networkCause(err)
 	}
 	return data, nil
 }
@@ -252,12 +294,12 @@ func (n *Node) Head(ctx context.Context, p Peer) (Tip, error) {
 	defer cancel()
 	resp, err := n.request(ctx, p, http.MethodGet, "/muh-disk/v1/head", nil)
 	if err != nil {
-		return Tip{}, err
+		return Tip{}, networkCause(err)
 	}
 	defer resp.Body.Close()
 	var tip Tip
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&tip); err != nil {
-		return Tip{}, err
+		return Tip{}, networkCause(err)
 	}
 	if tip != (Tip{}) && !tip.valid() {
 		return Tip{}, errors.New("invalid peer tip")

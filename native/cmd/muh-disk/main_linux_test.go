@@ -108,7 +108,10 @@ func TestRemovePeerFromList(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	cmd("repo", "peer", "pair", "Phone #2\t192.168.0.124:4771#"+id)
 	cmd("repo", "peer", "pair", "192.168.0.125:4771#"+id)
-	listed := cmd("repo", "peer", "list")
+	if name := cmd("repo", "peer", "list"); name != "Phone #2" {
+		t.Fatal(name)
+	}
+	listed := cmd("repo", "peer", "list", "--details")
 	if listed != "Phone #2\t192.168.0.125:4771#"+id {
 		t.Fatal(listed)
 	}
@@ -118,7 +121,7 @@ func TestRemovePeerFromList(t *testing.T) {
 		t.Fatal("malformed invitation accepted")
 	}
 	cmd("repo", "peer", "remove", listed)
-	if got := cmd("repo", "peer", "list"); got != "[::1]:4771#"+other {
+	if got := cmd("repo", "peer", "list"); got != "Unknown peer · "+other[:8] {
 		t.Fatal(got)
 	}
 	cmd("repo", "peer", "remove", other)

@@ -62,6 +62,13 @@ type decision struct {
 	selected   widget.Bool
 }
 type panel struct {
+	forceStageRemoval                                        bool
+	stageFilter                                              widget.Editor
+	stageHistory                                             bool
+	stageReview                                              []engine.LocalFile
+	stageChecks                                              map[engine.LocalFile]*widget.Bool
+	peerDetails                                              string
+	localDetails, refreshPeerNames                           bool
 	drawerOpen                                               bool
 	drawerScroll                                             widget.List
 	menuButton, dismissDrawer                                widget.Clickable
@@ -196,6 +203,11 @@ func (p *panel) goTo(page string) {
 		p.jobFilterOpen = false
 	}
 	p.page = page
+	p.peerDetails, p.localDetails = "", false
+	p.refreshPeerNames = page == "peers"
+	if p.refreshPeerNames {
+		p.nextPoll = time.Time{}
+	}
 	p.drawerOpen = false
 	if page == "schedule" {
 		p.scheduleTime.SetText(p.state.Schedule.At)
@@ -206,6 +218,12 @@ func (p *panel) goTo(page string) {
 		p.mimeList, _ = catalog.MIMERules(p.state.Rules.MIME)
 	}
 	p.showPattern = false
+	if page == "stage" || from == "stage" {
+		p.stageFilter.SingleLine = true
+		p.stageFilter.SetText("")
+		p.stageHistory, p.forceStageRemoval = false, false
+		p.stageReview, p.stageChecks = nil, nil
+	}
 	if page == "blobs" || from == "blobs" {
 		p.selectBlobTag("pending")
 	}
@@ -294,6 +312,14 @@ func (p *panel) disclosure(g layout.Context, id, show, hide string, open *bool) 
 	}
 	p.button(g, id, label, false, true, func() { *open = !*open })
 }
+func (p *panel) selectionButtons(g layout.Context, group string, set func(bool)) {
+	selectAll := p.buttonWidget(g, group+"-select-all", "Select all", false, p.busy == "", func() { set(true) })
+	clearAll := p.buttonWidget(g, group+"-clear-all", "Clear all", false, p.busy == "", func() { set(false) })
+	p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
+		return layout.Flex{}.Layout(g, layout.Flexed(1, selectAll), layout.Rigid(layout.Spacer{Width: 8}.Layout), layout.Flexed(1, clearAll))
+	})
+}
+
 func (p *panel) nav(g layout.Context, page, title string) {
 	p.button(g, "nav-"+page, title, false, true, func() { p.enterPage(page, p.page) })
 }
@@ -309,9 +335,9 @@ func (p *panel) repoPage(g layout.Context) {
 	}
 	switch p.page {
 	case "whoami":
-		p.heading("Device ID")
-		p.note(p.state.ID)
-		p.localInvitations(g)
+		p.heading(p.state.Name)
+		p.note("Device ID · " + p.state.ID)
+		p.nav(g, "peers", "Manage peers")
 	case "schedule":
 		p.scheduleControls(g)
 	case "repo":
@@ -320,6 +346,8 @@ func (p *panel) repoPage(g layout.Context) {
 		p.peers(g)
 	case "blobs":
 		p.blobs(g)
+	case "stage":
+		p.stages(g)
 	case "jobs":
 		p.jobs(g)
 	case "review":
@@ -374,17 +402,16 @@ func (p *panel) overview(g layout.Context) {
 	p.act(g, "fetch", "Fetch metadata from peers", false, true, "repo", "fetch")
 	p.act(g, "publish", "Push metadata to peers", false, true, "repo", "push")
 	p.nav(g, "blobs", "Receive files")
+	p.nav(g, "stage", "Staging")
 	p.nav(g, "jobs", "Repository jobs")
 	p.nav(g, "peers", "Manage peers")
-	p.nav(g, "whoami", "Whoami · identity and addresses")
+	p.nav(g, "whoami", "Whoami · this device")
 	p.nav(g, "settings", "Repository settings")
-	for _, task := range p.state.Pending {
-		if id, ok := strings.CutPrefix(task, "resolve "); ok {
-			p.heading("Integration conflict")
-			p.note("Tap Sync metadata with peers to retry. If changes still conflict, choose which version to keep from " + id + ".")
-			p.act(g, "ours-"+id, "Keep local version", false, true, "repo", "resolve", id, "local")
-			p.act(g, "theirs-"+id, "Keep peer version", false, true, "repo", "resolve", id, "peer")
-		}
+	if peer := p.state.ConflictPeer; peer.ID != "" {
+		p.heading("Integration conflict")
+		p.note("Tap Sync metadata with peers to retry. If changes still conflict, choose which version to keep from " + peer.Label() + ".")
+		p.act(g, "ours-"+peer.ID, "Keep local version", false, true, "repo", "resolve", peer.ID, "local")
+		p.act(g, "theirs-"+peer.ID, "Keep peer version", false, true, "repo", "resolve", peer.ID, "peer")
 	}
 }
 func (p *panel) peers(g layout.Context) {
@@ -421,9 +448,13 @@ func (p *panel) peers(g layout.Context) {
 		})
 	}
 	p.heading("This device")
-	p.note("Device ID · " + p.state.ID)
-	if listenerError == "" {
-		p.localInvitations(g)
+	p.note(p.state.Name)
+	p.disclosure(g, "local-details", "Show pairing details", "Hide pairing details", &p.localDetails)
+	if p.localDetails {
+		p.note("Device ID · " + p.state.ID)
+		if listenerError == "" {
+			p.localInvitations(g)
+		}
 	}
 	p.heading("Peers trusted by this repository")
 	if len(p.state.Peers) == 0 {
@@ -431,7 +462,15 @@ func (p *panel) peers(g layout.Context) {
 	}
 	for _, peer := range p.state.Peers {
 		p.label(peer.Label(), 16, textColor, font.Medium)
-		p.note(peer.ID)
+		open := p.peerDetails == peer.ID
+		p.disclosure(g, "details-"+peer.ID, "Show details", "Hide details", &open)
+		if open {
+			p.peerDetails = peer.ID
+			p.note("Address · " + peer.Address)
+			p.note("Device ID · " + peer.ID)
+		} else if p.peerDetails == peer.ID {
+			p.peerDetails = ""
+		}
 		p.button(g, "history-"+peer.ID, "History options", false, p.busy == "", func() {
 			if p.historyPeer == peer.ID {
 				p.historyPeer = ""
@@ -561,17 +600,10 @@ func (p *panel) review(g layout.Context) {
 	}
 	if len(p.choices) > 0 {
 		p.note("Select any missing files to mark deleted and any restored files to add back.")
-		bulk := func(id, label string, selected bool) layout.Widget {
-			return p.buttonWidget(g, id, label, false, p.busy == "", func() {
-				for _, d := range p.choices {
-					d.selected.Value = selected
-				}
-			})
-		}
-		selectAll := bulk("review-select-all", "Select all", true)
-		clearAll := bulk("review-clear-all", "Clear all", false)
-		p.rows = append(p.rows, func(g layout.Context) layout.Dimensions {
-			return layout.Flex{}.Layout(g, layout.Flexed(1, selectAll), layout.Rigid(layout.Spacer{Width: 8}.Layout), layout.Flexed(1, clearAll))
+		p.selectionButtons(g, "review", func(value bool) {
+			for _, d := range p.choices {
+				d.selected.Value = value
+			}
 		})
 	}
 	for _, d := range p.choices {

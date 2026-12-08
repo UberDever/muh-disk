@@ -86,14 +86,15 @@ func TestSlowBlockWithActiveReadsCompletes(t *testing.T) {
 	}
 }
 
-func TestOnlyPeerStalledReportsAddress(t *testing.T) {
+func TestOnlyPeerStalledReportsName(t *testing.T) {
 	n := testNode(t, t.TempDir())
 	n.blockIdleTimeout = 200 * time.Millisecond
 	p := scriptedPeer(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
 	defer stop()
+	p.Name = "Tablet"
 	err := n.Write(ctx, rawCID(t, []byte("missing")).String(), io.Discard, []Peer{p})
-	if err == nil || !strings.Contains(err.Error(), p.Address) || !strings.Contains(err.Error(), "sent no block data") {
+	if err == nil || strings.Contains(err.Error(), p.Address) || !strings.Contains(err.Error(), p.Name) || !strings.Contains(err.Error(), "sent no block data") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if ctx.Err() != nil {

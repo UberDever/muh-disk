@@ -20,7 +20,7 @@ For future login shells, add the export line to `~/.profile` if needed. The exec
 muh-disk --version
 muh-disk repo create "$HOME/disk" --device "$(hostname)"
 cd "$HOME/disk"
-muh-disk whoami
+muh-disk whoami --details
 muh-disk daemon install
 ```
 
@@ -46,9 +46,9 @@ muh-disk daemon run --all
 
 To serve just one repo, run `muh-disk -C ~/work daemon run`. For separate processes, use that command in one terminal and `muh-disk -C ~/disk daemon run` in another. An existing per-repo daemon stays in charge until it exits, then `--all` picks up its repo. Stopping a repo served by `--all` with `daemon stop` pauses that repo until you restart `--all` or re-enroll the repo.
 
-New repos get a port automatically. Use `muh-disk -C ~/work whoami` to get that repo’s full pairing invitation, including its port. Pair each repo separately.
+New repos get a port automatically. Use `muh-disk -C ~/work whoami --details` to get that repo’s full pairing invitation, including its port. Pair each repo separately.
 
-If two older repos use the same port, stop the daemons serving one of them (including `--all` if it would pick up that repo). Run `muh-disk -C ~/work repo update --port auto` to assign a free port. Restart that daemon, then use its updated `whoami` invitation to pair it again on the other devices. The repo keeps its identity.
+If two older repos use the same port, stop the daemons serving one of them (including `--all` if it would pick up that repo). Run `muh-disk -C ~/work repo update --port auto` to assign a free port. Restart that daemon, then use its updated `whoami --details` invitation to pair it again on the other devices. The repo keeps its identity.
 
 ## Android
 
@@ -56,7 +56,7 @@ Install the native arm64 APK. Tap **Set up storage access**. On GrapheneOS grant
 
 Open the app with an enrolled repo to start its LAN peer service. Open **☰ → Daemon settings** to see **Daemon running** or **Daemon stopped**, with a **Stop daemon** or **Start daemon** button. The app offers notification permission when you open it with an enrolled repo. Under **Daemon settings**, tap **Enable daemon notifications** or **Daemon notification settings** to check the Android channel. If the notification is in the shade but its icon is hidden, check Android’s setting for hiding silent notification icons. Allow notifications to see the ongoing **muh-disk** notification. You can leave the app while the service listens and transfers. An explicit stop stays in effect until you start the service again. Android can delay scheduled work during deep sleep. After an Android force-stop, open the app again.
 
-The dashboard lists your repos. Tap a row to enter its repo, or the gear to open its settings. Each repo has **Manage peers**, **Whoami · identity and addresses**, **Receive files**, and **Repository jobs**. Open **Repository settings** for MIME rules, original-file retention, the size threshold, device name, listen port, or daily schedule. The drawer contains the dashboard and device-wide daemon settings.
+The dashboard lists your repos. Tap a row to enter its repo, or the gear to open its settings. Each repo has **Manage peers**, **Whoami · this device**, **Receive files**, **Staging**, and **Repository jobs**. Open **Repository settings** for MIME rules, original-file retention, the size threshold, device name, listen port, or daily schedule. The drawer contains the dashboard and device-wide daemon settings.
 
 **Recent events** stays at the bottom and scrolls independently. The dashboard shows events across repos with their paths. Inside a repo you see its own events. The compact log holds the latest 200 entries in memory while the app process runs. Blue marks information, green completion, amber waiting, and red errors. Each entry has a local timestamp. Scroll to the bottom to follow new events. Tap **Full log** for up to 2,000 recent events, including individual file paths during commit. Android Back or **Collapse** returns to the compact log.
 
@@ -80,17 +80,17 @@ Use **Status and commit** or `muh-disk repo status` for changes the schedule lef
 
 ## Pair and transfer
 
-1. On each device, open the repo. Open **Manage peers → This device** and tap **Copy invitation** beside the reachable LAN address, or run `muh-disk whoami` on Linux. The full invitation includes the IP, port, `#` and device fingerprint.
+1. On each device, open the repo. Open **Manage peers → This device → Show pairing details** and tap **Copy invitation** beside the reachable LAN address, or run `muh-disk whoami --details` on Linux. The full invitation includes the IP, port, `#` and device fingerprint.
 2. On Linux, enter `muh-disk repo peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk repo peer pair 'HOST:PORT#ID'` with the other device’s address. On Android open **Manage peers → Add a peer**, enter the Linux IP, tap **Find peer**, compare the ID, then tap **Trust this peer**. If you paste a full invitation, tap **Trust this pairing address**. Pair both directions for this repo.
 3. Put a photo in the source repo. Run `muh-disk repo commit` or tap **Status and commit → Commit reviewed changes**. This fetches, commits your edits and publishes. Keep the source daemon or serving Android app available.
 4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata with peers** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Receive files → Receive pending** to download the files.
 5. The next **Sync metadata with peers** shares receipts from a full-retention receiver. A receiver with expiry enabled downloads without issuing a receipt.
 
-To unpair a device on Linux, run `muh-disk repo peer list` and paste its line into `muh-disk repo peer remove 'HOST:PORT#ID'`. You can also pass the device ID alone.
+To unpair a device on Linux, run `muh-disk repo peer remove NAME`. Use `muh-disk repo peer list --details` for the address and fingerprint when names coincide. You can also pass the device ID alone.
 
 On both platforms, sync shows the old and new commit IDs when local history changes. A push reports how many peers received it. If local history stayed the same and there was nothing to publish, you see `No metadata changes`. If a peer is unreachable, the daemon waits at least 15 seconds before the second attempt and 30 seconds before the third. The retry budget survives a restart. After the third failure, the exchange stops. Run `muh-disk repo sync` or tap **Sync metadata with peers** when the peer is back.
 
-If the phone publishes successfully but the PC reports `no route to host`, the phone reached the PC. A PC-initiated fetch uses the address saved on the PC. On the phone, open **Manage peers → This device** and compare its LAN address with `muh-disk repo peer list` on the PC. If the address changed, copy the new invitation and run `muh-disk repo peer pair 'HOST:PORT#ID'` on the PC. Pairing the same device ID updates its address. Matching commit IDs mean both repos already have that metadata revision.
+If the phone publishes successfully but the PC reports `no route to host`, the phone reached the PC. A PC-initiated fetch uses the address saved on the PC. On the phone, open **Manage peers → This device → Show pairing details** and compare its LAN address with `muh-disk repo peer list --details` on the PC. If the address changed, copy the new invitation and run `muh-disk repo peer pair 'HOST:PORT#ID'` on the PC. Pairing the same device ID updates its address. Matching commit IDs mean both repos already have that metadata revision.
 
 On Android, open **Receive files** and tap a pending file to queue it. To select a pattern, expand **Receive by filename pattern**, enter the pattern and tap **Receive matching files**. The repo’s **Repository jobs** screen shows bytes received for each active file. You can switch apps during a transfer. If Android stops the process, reopen muh-disk to resume saved jobs.
 
@@ -110,7 +110,7 @@ Exact paths are relative to the worktree root.
 
 Several addresses carrying the same fingerprint are different ways to reach the same device on this repo. Choose one reachable address for that device. **Peers trusted by this repository** lists the distinct devices you have added.
 
-Pair each device that should exchange files directly. For a phone, laptop and tablet, add and verify the other two addresses on each device. `muh-disk repo peer list` shows each trusted peer’s device name and pairing address. Pairing by IP or exchanging metadata learns the name. Older peers show their address until they advertise a name. Change yours with `muh-disk repo update --device NAME`.
+Pair each device that should exchange files directly. For a phone, laptop and tablet, add and verify the other two addresses on each device. `muh-disk repo peer list` and Android **Manage peers** ask reachable devices for their self-chosen names. Both cache those names for offline use. Older peers that have never advertised a name appear as **Unknown peer** with a short fingerprint. In Android **Manage peers → Show details**, or with `repo peer list --details`, you can inspect the address and full fingerprint. Set your own name with `muh-disk repo update --device NAME`.
 
 ## Working offline
 
@@ -226,6 +226,14 @@ You can also act on a peer tip that has already been fetched:
 Reset and rebase require a clean committed worktree and index. Commit any manual conflict edits first. The old branch tip is retained under `refs/muh-disk/recovery/<old-tip>`. A Git installation can inspect it with `git for-each-ref refs/muh-disk/recovery` and name it with `git branch recovered refs/muh-disk/recovery/<old-tip>`.
 
 ## Storage and network
+
+### Manage outgoing stages
+
+`muh-disk repo stage` lists the local copies retained for delivery. Use `repo stage list --all` for ACK releases and manual removals. Add `--filter TEXT` to match part of a filename or folder.
+
+`muh-disk repo stage remove photo.jpg clips/video.mp4` removes the stages for those paths. If the matching original is unavailable and no remote ACK exists, the CLI requires `--force` to discard the possible last copy. Manual removal preserves the worktree and Git metadata. TTL keeps the original until a remote ACK arrives. Other staged paths sharing the same bytes keep their copies.
+
+On Android, open **Staging** inside a repo. Filter by filename, select individual versions or **Select all**, then confirm **Remove selected**. Bulk actions apply to the visible matches. **Show released and removed stages** includes past deliveries.
 
 Each repo fetches full Git history. Outgoing media stages are stored by CID under `.git/muh-disk-native/staging/`. An upgrade starts the TTL clock for eligible older native stages when it migrates them. Stages survive restarts, and partially received blocks can be reused after interruption. Account for both the worktree bytes and the blockstore when choosing free space. Peers connect directly over the LAN using the configured port and mutual TLS. This version exchanges verified IPFS UnixFS blocks over that connection.
 

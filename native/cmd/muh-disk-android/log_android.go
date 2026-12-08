@@ -13,7 +13,7 @@ import (
 
 func (p *panel) logRoot() string {
 	switch p.page {
-	case "repo", "blobs", "jobs", "peers", "whoami", "mime", "schedule", "review", "settings":
+	case "repo", "blobs", "stage", "jobs", "peers", "whoami", "mime", "schedule", "review", "settings":
 		return p.state.Root
 	}
 	return ""
