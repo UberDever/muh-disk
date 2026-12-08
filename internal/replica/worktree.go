@@ -45,16 +45,13 @@ func prepareStore(private, store string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	for _, name := range []string{"registry.git", "blocks", "files"} {
-		src := filepath.Join(private, name)
-		if _, err := os.Stat(src); os.IsNotExist(err) {
-			continue
-		} else if err != nil {
+	if legacyErr == nil {
+		src := filepath.Join(private, "registry.git")
+		if err := os.CopyFS(filepath.Join(tmp, "registry.git"), os.DirFS(src)); err != nil {
 			return err
 		}
-		if err := os.CopyFS(filepath.Join(tmp, name), os.DirFS(src)); err != nil {
-			return err
-		}
+	} else if !os.IsNotExist(legacyErr) {
+		return legacyErr
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "registry.git", "HEAD")); os.IsNotExist(err) {
 		// Android reports a synthetic owner on shared storage. Initialize Git
@@ -175,42 +172,46 @@ func contentID(p string, b []byte) (string, error) {
 // if another process replaces a parent directory during the operation.
 var errFileType = errors.New("path has a different file type")
 
-func diskID(root *os.Root, p string) (string, error) {
+func openRegular(root *os.Root, p string) (*os.File, error) {
 	if !safePath(p) {
-		return "", fmt.Errorf("invalid file path %q", p)
+		return nil, fmt.Errorf("invalid file path %q", p)
 	}
 	for d := path.Dir(p); d != "."; d = path.Dir(d) {
 		info, err := root.Lstat(d)
-		if os.IsNotExist(err) {
-			return "", nil
-		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if !info.IsDir() {
-			return "", fmt.Errorf("%s: %w", d, errFileType)
+			return nil, fmt.Errorf("%s: %w", d, errFileType)
 		}
 	}
 	st, err := root.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", p, errFileType)
+	}
+	return root.Open(p)
+}
+
+func fileDigest(f *os.File) (string, int64, error) {
+	h := sha256.New()
+	size, err := io.Copy(h, f)
+	return hex.EncodeToString(h.Sum(nil)), size, err
+}
+
+func diskID(root *os.Root, p string) (string, error) {
+	f, err := openRegular(root, p)
 	if os.IsNotExist(err) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if !st.Mode().IsRegular() {
-		return "", fmt.Errorf("%s: %w", p, errFileType)
-	}
-	f, err := root.Open(p)
-	if err != nil {
-		return "", err
-	}
 	defer f.Close()
-	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	id, _, err := fileDigest(f)
+	return id, err
 }
 
 type WorkFile struct {
@@ -264,7 +265,7 @@ func (s treeSnapshot) state(p, id string) (string, error) {
 }
 
 func skipDir(name string) bool {
-	return strings.HasPrefix(name, ".muh-disk-init-") || strings.EqualFold(name, ".git") || strings.EqualFold(name, ".muh-disk")
+	return transferTempName(name) || strings.HasPrefix(name, ".muh-disk-init-") || strings.EqualFold(name, ".git") || strings.EqualFold(name, ".muh-disk")
 }
 
 // Browse reads just this directory. Metadata retains entries whose local
@@ -403,7 +404,7 @@ func (f WorkFile) Actions() []string {
 	return actions
 }
 
-// Capture the staged bytes. An edit after staging belongs to the next review.
+// Notes retain their inline bytes. A staged blob retains only its identity.
 func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
 	f, err := root.Open(p)
 	if err != nil {
@@ -411,20 +412,14 @@ func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
 	}
 	defer f.Close()
 	if _, blob := FileType(p); blob {
-		data, err := encodeBlob(r.blocks, p, f)
+		n, raw, err := describeBlob(p, f, "")
 		if err != nil {
 			return nil, err
 		}
-		n, _, err := parseNode(p, data)
-		if err != nil {
+		if err := r.index.record(p, n, raw); err != nil {
 			return nil, err
 		}
-		if _, err := os.Stat(filepath.Join(r.store, "files", n.SHA256)); os.IsNotExist(err) {
-			err = r.assembleLocal(n)
-			return data, err
-		} else {
-			return data, err
-		}
+		return marshalNode(n)
 	}
 	b, err := readLimit(f, noteLimit)
 	if err != nil {
@@ -537,50 +532,6 @@ func (r *Repo) StageAll() error {
 	return err
 }
 
-func (r *Repo) writeEntry(root *os.Root, p string, b []byte, expected string) error {
-	n, blob, err := parseNode(p, b)
-	if err != nil {
-		return err
-	}
-	var src io.Reader = bytes.NewReader(b)
-	if blob {
-		f, err := os.Open(filepath.Join(r.store, "files", n.SHA256))
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		src = f
-	}
-	if err = root.MkdirAll(path.Dir(p), 0755); err != nil {
-		return err
-	}
-	tmp := ".muh-disk/write-" + RandomID()
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer root.Remove(tmp)
-	_, err = io.Copy(f, src)
-	if err == nil {
-		err = f.Sync()
-	}
-	ce := f.Close()
-	if err != nil {
-		return err
-	}
-	if ce != nil {
-		return ce
-	}
-	now, err := diskID(root, p)
-	if err != nil {
-		return err
-	}
-	if now != expected {
-		return fmt.Errorf("%s changed during checkout", p)
-	}
-	return root.Rename(tmp, p)
-}
-
 func (r *Repo) FileAction(p, action string) error {
 	r.treeMu.Lock()
 	defer r.treeMu.Unlock()
@@ -607,6 +558,15 @@ func (r *Repo) FileAction(p, action string) error {
 	switch {
 	case action == "Add" && state == Unstaged && id != "":
 		d.Data, err = r.capture(root, p)
+		if err == nil {
+			captured, e := contentID(p, d.Data)
+			if e != nil {
+				return e
+			}
+			if captured != id {
+				return fmt.Errorf("%s changed during staging", p)
+			}
+		}
 	case action == "Remove" && state == Present:
 		d.Remove = true
 	case action == "Restore" && state == Removed && tracked:
@@ -724,6 +684,8 @@ func (r *Repo) reconcile() error {
 		delete(baseline, p)
 		changed = true
 	}
+	_, checkpoint := r.Heads()
+	blobsReady := true
 	for p, b := range s.entries {
 		if !safePath(p) {
 			return fmt.Errorf("invalid path %q", p)
@@ -733,12 +695,18 @@ func (r *Repo) reconcile() error {
 			return err
 		}
 		old := baseline[p]
-		if n, blob, _ := parseNode(p, b); blob && old != want {
-			if _, err := os.Stat(filepath.Join(r.store, "files", n.SHA256)); os.IsNotExist(err) {
-				continue
-			} else if err != nil {
+		if n, blob, _ := parseNode(p, b); blob {
+			ready, err := r.reconcileBlob(root, p, n, s.head, checkpoint, old)
+			if err != nil {
 				return err
 			}
+			if !ready {
+				blobsReady = false
+			} else if old != want {
+				baseline[p] = want
+				changed = true
+			}
+			continue
 		}
 		if old == want {
 			continue
@@ -775,7 +743,7 @@ func (r *Repo) reconcile() error {
 	if err != nil {
 		return err
 	}
-	if head != s.head || r.target != head {
+	if head != s.head || r.target != head || !blobsReady {
 		return nil
 	}
 	for _, j := range r.jobs {

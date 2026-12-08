@@ -100,9 +100,11 @@ type Repo struct {
 	checkout      chan struct{}
 	replan        chan struct{}
 	checkoutWG    sync.WaitGroup
+	workers       sync.WaitGroup
 	cfg           Config
 	db            gitdb.DB
 	blocks        string
+	index         *blockIndex
 	cert          tls.Certificate
 	ctx           context.Context
 	stop          context.CancelFunc
@@ -165,14 +167,20 @@ func openRepo(root, name, folder string, log *Journal) (*Repo, error) {
 		cfg.Folder = folder
 	}
 	r := &Repo{slots: make(chan struct{}, 2), checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
-	for _, d := range []string{r.blocks, filepath.Join(store, "files")} {
-		if e := os.MkdirAll(d, 0700); e != nil {
-			return nil, e
-		}
-	}
 	if folder == "" {
+		for _, d := range []string{r.blocks, filepath.Join(store, "files")} {
+			if e := os.MkdirAll(d, 0700); e != nil {
+				return nil, e
+			}
+		}
 		if e := r.db.Init(); e != nil {
 			return nil, e
+		}
+	} else {
+		var err error
+		r.index, err = openBlockIndex(root)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if e := readJSON(filepath.Join(root, "review.json"), &r.drafts); e != nil && !os.IsNotExist(e) {
@@ -249,6 +257,10 @@ func (r *Repo) Close() {
 	r.stop()
 	r.listener.Close()
 	r.checkoutWG.Wait()
+	// startLocked checks cancellation under this mutex before adding a worker.
+	r.mu.Lock()
+	r.mu.Unlock()
+	r.workers.Wait()
 	r.event("info", "Repository closed")
 }
 func (r *Repo) Config() Config {
@@ -335,6 +347,9 @@ func (r *Repo) updateDrafts(fn func(map[string]Draft) error) error {
 func (r *Repo) Add(p string, src io.Reader) error {
 	if !safePath(p) {
 		return errors.New("enter a relative repository path")
+	}
+	if r.Folder != "" {
+		return r.addShared(p, src)
 	}
 	var b []byte
 	var e error
@@ -452,11 +467,30 @@ func (r *Repo) commit() error {
 	if err != nil {
 		return err
 	}
+	var root *os.Root
+	if r.Folder != "" {
+		root, err = os.OpenRoot(r.Folder)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+	}
 	changes := map[string]*[]byte{}
 	var applied []string
 	for p, d := range r.drafts {
 		if !d.Staged {
 			continue
+		}
+		if root != nil && !d.Remove {
+			n, blob, err := parseNode(p, d.Data)
+			if err != nil {
+				return err
+			}
+			if blob {
+				if err := r.readShared(root, p, n, io.Discard); err != nil {
+					return fmt.Errorf("%w. Review and stage %s again", err, p)
+				}
+			}
 		}
 		current, exists := entries[p]
 		applied = append(applied, p)
@@ -544,6 +578,14 @@ func (r *Repo) Read(p string, w io.Writer) error {
 	if !blob {
 		_, e = w.Write(b)
 		return e
+	}
+	if r.Folder != "" {
+		root, err := os.OpenRoot(r.Folder)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		return r.readShared(root, p, n, w)
 	}
 	f, e := os.Open(filepath.Join(r.store, "files", n.SHA256))
 	if e != nil {

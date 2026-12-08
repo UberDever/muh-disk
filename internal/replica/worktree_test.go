@@ -156,8 +156,10 @@ func TestMissingTransferAndFailedScanDoNotStageDeletes(t *testing.T) {
 	must(t, b.Peer(pa, false))
 	putFile(t, a, "photo.jpg", "delayed")
 	must(t, a.StageAll())
-	must(t, os.Remove(filepath.Join(a.blocks, blockID([]byte("delayed")))))
-	must(t, a.CommitSync([]Peer{pb}))
+	must(t, a.CommitSync(nil))
+	waitComplete(t, a)
+	must(t, os.Remove(filepath.Join(a.Folder, "photo.jpg")))
+	must(t, a.Sync([]Peer{pb}))
 	b.Control([]string{"photo.jpg"}, false)
 	must(t, b.StageAll())
 	if b.StagedCount() != 0 || fileState(t, b, "photo.jpg") != Waiting {

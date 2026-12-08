@@ -113,14 +113,13 @@ func (r *Repo) serve(ln net.Listener) {
 			http.NotFound(w, q)
 			return
 		}
-		f, e := os.Open(filepath.Join(r.blocks, id))
+		raw, e := r.localBlock(id, manifestLimit)
 		if e != nil {
 			http.NotFound(w, q)
 			return
 		}
-		defer f.Close()
 		w.Header().Set("Content-Type", "application/vnd.ipld.raw")
-		sent, err := io.Copy(w, f)
+		sent, err := w.Write(raw)
 		if err != nil {
 			r.event("waiting", "Interrupted IPFS send: "+err.Error())
 		} else {
@@ -146,6 +145,14 @@ func (r *Repo) serve(ln net.Listener) {
 		r.event("error", e.Error())
 	}
 }
+
+type peerResponseError struct {
+	code    int
+	message string
+}
+
+func (e *peerResponseError) Error() string { return e.message }
+
 func (r *Repo) request(ctx context.Context, p Peer, method, endpoint, id string, body []byte, max int64) ([]byte, string, error) {
 	cfg := &tls.Config{Certificates: []tls.Certificate{r.cert}, MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, VerifyConnection: func(s tls.ConnectionState) error {
 		if len(s.PeerCertificates) != 1 || digest(s.PeerCertificates[0].Raw) != p.ID {
@@ -168,7 +175,7 @@ func (r *Repo) request(ctx context.Context, p Peer, method, endpoint, id string,
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		b, _ := readLimit(resp.Body, 1024)
-		return nil, "", fmt.Errorf("%s: %s %s", p.Address, resp.Status, strings.TrimSpace(string(b)))
+		return nil, "", &peerResponseError{resp.StatusCode, fmt.Sprintf("%s: %s %s", p.Address, resp.Status, strings.TrimSpace(string(b)))}
 	}
 	b, e := readLimit(resp.Body, max)
 	return b, resp.Header.Get("Muh-Head"), e

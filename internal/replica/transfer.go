@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/UberDever/muh-disk/internal/gitdb"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,43 +26,76 @@ type task struct {
 	run    uint64
 }
 
+var errMissingBlock = errors.New("required block is missing")
+
 func (r *Repo) block(ctx context.Context, id string, peers []Peer, max int64) ([]byte, error) {
-	p := filepath.Join(r.blocks, id)
-	if b, e := os.ReadFile(p); e == nil && blockID(b) == id {
+	if b, err := r.localBlock(id, max); err == nil {
 		return b, nil
 	}
-	var last error = errors.New("no peer has the required block")
+	var last error
 	for _, peer := range peers {
 		b, _, e := r.request(ctx, peer, "GET", "/ipfs/"+id+"?format=raw", "", nil, max)
 		if e == nil && blockID(b) != id {
 			e = errors.New("IPFS block hash mismatch")
 		}
 		if e == nil {
-			e = atomicWrite(p, b)
+			if r.Folder == "" {
+				e = atomicWrite(filepath.Join(r.blocks, id), b)
+			}
 			if e == nil {
 				r.event("detail", fmt.Sprintf("Received IPFS block %s from %s", id, peer.Name))
 			}
 			return b, e
 		}
-		last = e
+		var response *peerResponseError
+		if !errors.As(e, &response) || response.code != http.StatusNotFound {
+			last = e
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 	}
-	return nil, last
+	if last != nil {
+		return nil, last
+	}
+	return nil, fmt.Errorf("%w: %s", errMissingBlock, id)
 }
-func (r *Repo) assemble(ctx context.Context, n Node, peers []Peer, progress func(int64)) error {
-	raw, e := r.block(ctx, n.Manifest, peers, 8<<20)
+func (r *Repo) streamBlob(ctx context.Context, n Node, peers []Peer, dst io.Writer, progress func(int64)) ([]byte, error) {
+	raw, e := r.block(ctx, n.Manifest, peers, manifestLimit)
 	if e != nil {
-		return e
+		return nil, e
 	}
-	var ids []string
-	if e = json.Unmarshal(raw, &ids); e != nil {
-		return e
+	ids, e := manifestChunks(raw, n.Size)
+	if e != nil {
+		return nil, e
 	}
-	if int64(len(ids)) != (n.Size/chunkSize)+boolInt(n.Size%chunkSize != 0) {
-		return errors.New("manifest size mismatch")
+	h := sha256.New()
+	w := io.MultiWriter(dst, h)
+	var count int64
+	for _, id := range ids {
+		if e = ctx.Err(); e != nil {
+			return nil, e
+		}
+		b, err := r.block(ctx, id, peers, chunkSize)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(b)) != min(int64(chunkSize), n.Size-count) {
+			return nil, errors.New("invalid block length")
+		}
+		if _, e = w.Write(b); e != nil {
+			return nil, e
+		}
+		count += int64(len(b))
+		progress(count)
 	}
+	if count != n.Size || hex.EncodeToString(h.Sum(nil)) != n.SHA256 {
+		return nil, errors.New("blob verification failed")
+	}
+	return raw, nil
+}
+
+func (r *Repo) assemble(ctx context.Context, n Node, peers []Peer, progress func(int64)) error {
 	dir := filepath.Join(r.store, "files")
 	f, e := os.CreateTemp(dir, "*.tmp")
 	if e != nil {
@@ -70,31 +103,8 @@ func (r *Repo) assemble(ctx context.Context, n Node, peers []Peer, progress func
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	h := sha256.New()
-	w := io.MultiWriter(f, h)
-	var count int64
-	for _, id := range ids {
-		if e = ctx.Err(); e != nil {
-			return e
-		}
-		if !validID(id) {
-			return errors.New("invalid manifest block")
-		}
-		b, err := r.block(ctx, id, peers, chunkSize)
-		if err != nil {
-			return err
-		}
-		if int64(len(b)) != min(int64(chunkSize), n.Size-count) {
-			return errors.New("invalid block length")
-		}
-		if _, e = w.Write(b); e != nil {
-			return e
-		}
-		count += int64(len(b))
-		progress(count)
-	}
-	if count != n.Size || hex.EncodeToString(h.Sum(nil)) != n.SHA256 {
-		return errors.New("blob verification failed")
+	if _, e = r.streamBlob(ctx, n, peers, f, progress); e != nil {
+		return e
 	}
 	if e = f.Sync(); e != nil {
 		return e
@@ -173,6 +183,31 @@ func (r *Repo) planLocked() error {
 	if e != nil {
 		return e
 	}
+	if r.Folder != "" {
+		if r.target != target {
+			entries, err := r.db.Entries(target)
+			if err != nil {
+				return err
+			}
+			for p, j := range r.jobs {
+				if data, ok := entries[p]; !ok || !sameNode(p, data, j.n) {
+					if j.cancel != nil {
+						j.cancel()
+					}
+					delete(r.jobs, p)
+				}
+			}
+			r.target = target
+		}
+		// A new manual sync can retry a transfer that failed or was cancelled.
+		for p, j := range r.jobs {
+			if j.State == "Failed" || j.State == "Cancelled" {
+				delete(r.jobs, p)
+			}
+		}
+		r.requestCheckout()
+		return nil
+	}
 	if old == target {
 		if r.target != target {
 			for p, j := range r.jobs {
@@ -182,9 +217,6 @@ func (r *Repo) planLocked() error {
 				delete(r.jobs, p)
 			}
 			r.target = target
-			if r.Folder != "" {
-				r.requestCheckout()
-			}
 		}
 		return nil
 	}
@@ -193,9 +225,6 @@ func (r *Repo) planLocked() error {
 		return e
 	}
 	r.target = target
-	if r.Folder != "" {
-		r.requestCheckout()
-	}
 	for p, j := range r.jobs {
 		data, ok := entries[p]
 		if !ok || !sameNode(p, data, j.n) {
@@ -281,6 +310,9 @@ func (r *Repo) Control(paths []string, retry bool) {
 	}
 }
 func (r *Repo) startLocked(j *task) {
+	if r.ctx.Err() != nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	j.cancel = cancel
 	j.run++
@@ -290,7 +322,9 @@ func (r *Repo) startLocked(j *task) {
 	j.Error = ""
 	peers := append([]Peer(nil), r.cfg.Peers...)
 	r.event("info", "Queued "+j.Path)
+	r.workers.Add(1)
 	go func() {
+		defer r.workers.Done()
 		defer cancel()
 		select {
 		case r.slots <- struct{}{}:
@@ -309,7 +343,7 @@ func (r *Repo) startLocked(j *task) {
 		var e error
 		for attempt := 0; attempt < 3; attempt++ {
 			last := int64(-1)
-			e = r.assemble(ctx, j.n, peers, func(done int64) {
+			progress := func(done int64) {
 				r.mu.Lock()
 				defer r.mu.Unlock()
 				if j.run != generation {
@@ -321,8 +355,13 @@ func (r *Repo) startLocked(j *task) {
 					last = pct / 25
 					r.event("info", fmt.Sprintf("%s · %d%%", j.Path, pct))
 				}
-			})
-			if e == nil || ctx.Err() != nil {
+			}
+			if r.Folder != "" {
+				e = r.receiveShared(ctx, j, peers, progress)
+			} else {
+				e = r.assemble(ctx, j.n, peers, progress)
+			}
+			if e == nil || ctx.Err() != nil || errors.Is(e, errCheckoutChanged) {
 				break
 			}
 			if attempt < 2 {
@@ -346,9 +385,6 @@ func (r *Repo) startLocked(j *task) {
 			return
 		}
 		j.State = "Complete"
-		if r.Folder != "" {
-			r.requestCheckout()
-		}
 		r.event("done", "Verified "+j.Path)
 		if e = r.finishLocked(); e != nil {
 			r.event("error", e.Error())
