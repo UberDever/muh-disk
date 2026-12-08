@@ -3,8 +3,7 @@ name: Android APK
 on:
   pull_request:
     branches: [v0.3]
-  push:
-    branches: [v0.3]
+    types: [labeled]
   workflow_dispatch:
 
 permissions:
@@ -12,6 +11,7 @@ permissions:
 
 jobs:
   apk:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'build-apk'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
