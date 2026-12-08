@@ -58,6 +58,7 @@ type session struct {
 	serviceMu   sync.Mutex
 	retryStop   context.CancelFunc
 	retryWake   chan struct{}
+	blobRetry   time.Duration
 	workersDone sync.WaitGroup
 	passOnce    sync.Once
 	pass        chan struct{}
@@ -110,6 +111,41 @@ func (s *session) retrying() bool {
 	defer s.serviceMu.Unlock()
 	return s.retryStop != nil
 }
+
+// Keep the metadata retry deadline. Back off when the only work left is
+// waiting for a blob source. A new user request can wake the worker early.
+func (s *session) nextWorkDelay() time.Duration {
+	const first = 15 * time.Second
+	pending := s.repo.HasBackgroundWork()
+	var blobWaiting bool
+	var other time.Duration
+	if pending {
+		for _, j := range s.repo.RepositoryJobs() {
+			switch {
+			case j.Metadata != "" && !j.RetryAt.IsZero():
+				other = sooner(other, max(time.Until(j.RetryAt), time.Second))
+			case j.Scheduled:
+				continue
+			case j.Metadata == "" && j.State == "waiting":
+				blobWaiting = true
+			case j.State == "queued" || j.State == "transferring":
+				other = sooner(other, first)
+			}
+		}
+	}
+	s.serviceMu.Lock()
+	defer s.serviceMu.Unlock()
+	if !blobWaiting {
+		s.blobRetry = 0
+		if pending && other == 0 {
+			return first
+		}
+		return other
+	}
+	s.blobRetry = min(max(first, 2*s.blobRetry), 15*time.Minute)
+	return sooner(other, s.blobRetry)
+}
+
 func (s *session) stopRetries() {
 	s.serviceMu.Lock()
 	defer s.serviceMu.Unlock()
@@ -342,19 +378,20 @@ func (r *repoRuntime) startListener(entry repositoryEntry, ln net.Listener, onLi
 
 // A foreground service wake restores the registry even in a fresh process with
 // no Activity. Work runs independently across repositories and serially per repo.
-func (r *repoRuntime) cycle(ctx context.Context, enrolled func() ([]string, error), now time.Time, lanContext func(context.Context) (context.Context, error), notify func()) ([]engine.ScheduleStatus, error) {
+func (r *repoRuntime) cycle(ctx context.Context, enrolled func() ([]string, error), now time.Time, lanContext func(context.Context) (context.Context, error), notify func()) ([]engine.ScheduleStatus, time.Duration, error) {
 	r.ops.Lock()
 	// Forget and detach update the registry under this lock. Read after acquiring
 	// it so a wake that was already queued cannot reopen a forgotten folder.
 	roots, err := enrolled()
 	if err != nil {
 		r.ops.Unlock()
-		return nil, err
+		return nil, 0, err
 	}
 	r.mu.Lock()
 	r.paused = false
 	r.mu.Unlock()
 	var sessions []*session
+	var retry time.Duration
 	for _, root := range roots {
 		if ctx.Err() != nil {
 			break
@@ -364,6 +401,9 @@ func (r *repoRuntime) cycle(ctx context.Context, enrolled func() ([]string, erro
 		if s == nil || !entry.serving || s.repo.CheckIdentity() != nil {
 			var err error
 			s, _, err = r.open(root, notify)
+			if err != nil || !r.get(root).serving {
+				retry = 15 * time.Minute
+			}
 			if err != nil {
 				continue
 			}
@@ -376,22 +416,40 @@ func (r *repoRuntime) cycle(ctx context.Context, enrolled func() ([]string, erro
 	notify()
 
 	schedules := make([]engine.ScheduleStatus, len(sessions))
+	delays := make([]time.Duration, len(sessions))
 	var passes sync.WaitGroup
 	for i, s := range sessions {
 		passes.Add(1)
 		go func() {
 			defer passes.Done()
 			defer s.workersDone.Done()
+			s.serviceMu.Lock()
+			if s.retryWake != nil && !s.held {
+				select {
+				case s.retryWake <- struct{}{}:
+				default:
+				}
+			}
+			s.serviceMu.Unlock()
 			s.withPass(ctx, func(ctx context.Context) {
 				// Platform errors return a scoped, empty LAN. The engine
 				// records a due schedule as waiting for an eligible peer.
 				var issue error
-				if s.repo.ScheduleStatus().At != "" {
+				if status := s.repo.ScheduleStatus(); status.Due(now) || status.Finishing {
 					local, networkErr := lanContext(ctx)
 					issue = errors.Join(networkErr, s.repo.RunScheduled(local, now))
 				}
-				if ctx.Err() == nil && !s.onHold() {
+				if ctx.Err() == nil && !s.onHold() && !s.retrying() {
 					issue = errors.Join(issue, s.repo.Tick(ctx))
+					delays[i] = s.nextWorkDelay()
+					next, err := s.repo.NextRetentionCheck(time.Now())
+					issue = errors.Join(issue, err)
+					if !next.IsZero() {
+						delays[i] = sooner(delays[i], max(time.Until(next), time.Second))
+					}
+					if issue != nil {
+						delays[i] = sooner(delays[i], 15*time.Minute)
+					}
 				}
 				if ctx.Err() == nil {
 					s.serviceMu.Lock()
@@ -409,7 +467,10 @@ func (r *repoRuntime) cycle(ctx context.Context, enrolled func() ([]string, erro
 	}
 	passes.Wait()
 	notify()
-	return schedules, nil
+	for _, delay := range delays {
+		retry = sooner(retry, delay)
+	}
+	return schedules, retry, nil
 }
 
 func (r *repoRuntime) listenersPaused() bool {

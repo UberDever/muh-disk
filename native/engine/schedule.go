@@ -156,7 +156,8 @@ func (e *Engine) saveSettings(at *string, apply func(*record)) (ScheduleStatus, 
 	return next, nil
 }
 
-func (s ScheduleStatus) due(now time.Time) bool {
+// Due reports whether the daily slot can run at the supplied device time.
+func (s ScheduleStatus) Due(now time.Time) bool {
 	today := now.Format(time.DateOnly)
 	return s.At != "" && (s.NextDay < today || (s.NextDay == today && now.Format("15:04") >= s.At))
 }
@@ -168,7 +169,7 @@ const scheduleRetry = time.Minute
 func (e *Engine) RunScheduled(parent context.Context, now time.Time) error {
 	e.scheduleMu.Lock()
 	s := e.view()
-	finishing := !s.Schedule.due(now)
+	finishing := !s.Schedule.Due(now)
 	slot := s.Schedule.LastSlot
 	if s.Detached || s.Schedule.At == "" || (finishing && !s.hasSameSlotWork()) || e.scheduleCancel != nil || now.Before(e.retrySchedule) {
 		e.scheduleMu.Unlock()

@@ -25,3 +25,11 @@ func nextDaemonAlarm(now time.Time, schedules []engine.ScheduleStatus) time.Time
 	}
 	return next
 }
+
+// Zero means the daemon has no work to revisit.
+func sooner(a, b time.Duration) time.Duration {
+	if a == 0 || (b > 0 && b < a) {
+		return b
+	}
+	return a
+}

@@ -126,6 +126,10 @@ Use `repo job list` to see pending metadata work and file transfer totals. Use `
 
 On Android, tap **Status and commit → Commit and receive missing files**. The app saves the request in the repo, stages your reviewed changes, fetches, commits, pushes and queues missing blobs. You can switch screens or lock the phone. **Fetch**, **Push**, **Sync metadata** and **Receive pending** also run in the background. Recent events shows results, Full log shows individual phases and Repository jobs shows download progress.
 
+The Android daemon keeps the LAN listener open while idle. With no pending work, original TTL or daily schedule, it sets no polling timer. A peer publication wakes the worker. A daily sync can wake the phone on Wi-Fi or Ethernet and catches up when that network returns. TTL cleanup and transfer retries can wait for Android to wake. Unreachable blob transfers back off from 15 seconds to 15 minutes. **Repository jobs → Retry transfer** tries a transfer immediately.
+
+To check battery use on your device, open **Settings → Battery → Battery usage → muh-disk**. For wake-lock durations over an unplugged idle interval, take `adb shell dumpsys batterystats dev.uberdever.muhdisk.nativeapp` readings before and after. Compare the time under `muh-disk:scheduled-peers` and `muh-disk:transfer` with the screen off and the same repos, network and schedule. Android documents how wake locks affect battery life and how alarms behave during sleep. [Wake locks](https://developer.android.com/develop/background-work/background-tasks/awake/wakelock/best-practices) · [Alarms](https://developer.android.com/develop/background-work/services/alarms)
+
 With a running Linux daemon, `muh-disk --async repo commit --receive` requests the same workflow. Use `--async repo fetch`, `--async repo push` or `--async repo blob pull '*.jpg'` for individual steps. The command returns after the daemon saves the request. Use `repo status --summary` for pending work and `repo job list --tag unfinished` for outstanding jobs. Saved requests resume when the daemon runs again. A real integration conflict needs a decision before dependent work continues.
 
 ### Observing transfers
@@ -200,7 +204,7 @@ Review and commit reuse verified file hashes under `.git/muh-disk-native/catalog
 
 In Android’s **Status and commit**, use **Select all** or **Clear all** for the whole list of missing and restored files, including those off screen. You can adjust individual checkboxes before committing.
 
-To delete a local copy, tap an added or modified file, then confirm **Delete from this device**. For a re-added file, tap **Delete local copy…** and confirm. This removes the file immediately from this device and keeps the shared deletion record. To share the re-added file again, select **Restore in repository** and commit.
+To delete a local copy, tap an added or modified file, then confirm **Delete from this device**. For a re-added file, tap **Delete local copy…** and confirm. This removes the file immediately from this device and keeps the shared deletion record. If the filesystem refreshes the timestamp during deletion, the app verifies the bytes again. To share the re-added file again, select **Restore in repository** and commit.
 
 Repeat each flag for each path, e.g. `muh-disk repo commit --delete one.jpg --delete two.jpg --restore notes.md`. These flags approve individual paths in a normal commit, which also includes other eligible local changes. Missing files stay undecided until you approve deletion.
 

@@ -92,6 +92,33 @@ func (e *Engine) migrateStages(ctx context.Context) error {
 	return e.update(func(s *record) { s.StagesMigrated = true })
 }
 
+// NextRetentionCheck returns the first time a local staged original may need
+// expiry. Receipt-driven stage cleanup runs when metadata arrives.
+func (e *Engine) NextRetentionCheck(now time.Time) (time.Time, error) {
+	ttl := e.view().Rules.OriginalTTL
+	if ttl == 0 {
+		return time.Time{}, nil
+	}
+	files, err := catalog.LocalFiles(e.root)
+	var next time.Time
+	for _, f := range files {
+		if f.Pulled || !f.ExpiredAt.IsZero() {
+			continue
+		}
+		due := f.StagedAt.Add(ttl)
+		switch {
+		case f.Expiring:
+			due = now.Add(time.Minute) // follow up after the lease-free verification interval
+		case !due.After(now):
+			due = now.Add(15 * time.Minute) // retry deferred or ineligible originals opportunistically
+		}
+		if next.IsZero() || due.Before(next) {
+			next = due
+		}
+	}
+	return next, err
+}
+
 func (e *Engine) Maintain(ctx context.Context) error {
 	if err := e.lock(ctx); err != nil {
 		return err

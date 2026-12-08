@@ -71,6 +71,16 @@ func beginService(label string) error {
 		return jni.CallStaticVoidMethod(e, cls, method, jni.Value(ctx), jni.Value(jni.JavaString(e, label)))
 	})
 }
+func transferPass(begin bool) error {
+	return withTransferService(func(e jni.Env, cls jni.Class, ctx jni.Object) error {
+		var active jni.Value
+		if begin {
+			active = 1
+		}
+		method := jni.GetStaticMethodID(e, cls, "transferPass", "(Landroid/content/Context;Z)V")
+		return jni.CallStaticVoidMethod(e, cls, method, jni.Value(ctx), active)
+	})
+}
 func serviceActive() (bool, error) {
 	var active bool
 	err := withTransferService(func(e jni.Env, cls jni.Class, ctx jni.Object) error {

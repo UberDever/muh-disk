@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,11 +43,13 @@ func runDaemonCycle(ctx context.Context) {
 		list, err := readPlaces()
 		return list.Folders, err
 	}
-	schedules, err := deviceRepos.cycle(ctx, enrolled, androidLocalNow(), scheduledLANContext, notifyDeviceUI)
+	schedules, retry, err := deviceRepos.cycle(ctx, enrolled, androidLocalNow(), scheduledLANContext, notifyDeviceUI)
 	if ctx.Err() == nil {
-		if err == nil {
-			err = setDaemonAlarm(nextDaemonAlarm(androidLocalNow(), schedules))
+		if err != nil {
+			// Retry an unreadable dashboard without waking a sleeping device.
+			retry = 15 * time.Minute
 		}
+		err = errors.Join(err, setDaemonTimers(nextDaemonAlarm(androidLocalNow(), schedules), retry))
 		recordDaemonIssue(err)
 	}
 }

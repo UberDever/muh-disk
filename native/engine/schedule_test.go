@@ -24,7 +24,7 @@ func TestDailyScheduleUsesLocalClockAndCatchesUp(t *testing.T) {
 	}
 	retentionCommand(t, a, "schedule", "set", "21:30")
 	s := a.view().Schedule
-	if s.NextDay != "2026-12-09" || s.due(now) || s.due(now.AddDate(0, 0, 1).Add(-2*time.Minute)) || !s.due(now.AddDate(0, 0, 1).Add(-time.Minute)) {
+	if s.NextDay != "2026-12-09" || s.Due(now) || s.Due(now.AddDate(0, 0, 1).Add(-2*time.Minute)) || !s.Due(now.AddDate(0, 0, 1).Add(-time.Minute)) {
 		t.Fatalf("wrong first due date %+v", s)
 	}
 	scheduledWrite(t, a, "new.txt", "offline")
@@ -39,11 +39,11 @@ func TestDailyScheduleUsesLocalClockAndCatchesUp(t *testing.T) {
 	}
 	reopened := openTestRepo(t, a.root)
 	defer reopened.Close()
-	if st := reopened.view().Schedule; st != state || !st.due(later) {
+	if st := reopened.view().Schedule; st != state || !st.Due(later) {
 		t.Fatal(st)
 	}
 	retentionCommand(t, reopened, "schedule", "off")
-	if err := reopened.RunScheduled(t.Context(), later); err != nil || reopened.view().Schedule.due(later) {
+	if err := reopened.RunScheduled(t.Context(), later); err != nil || reopened.view().Schedule.Due(later) {
 		t.Fatal(err)
 	}
 }

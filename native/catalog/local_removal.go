@@ -179,6 +179,41 @@ func PrepareLocalRemoval(ctx context.Context, root string, r LocalRemoval) (Loca
 // A crash or failed rollback leaves the original bytes at a predictable path.
 const removalQuarantine = ".git/muh-disk-native/catalog/local-removal"
 
+// Moving the reviewed file can change ctime. If its attributes refresh during
+// the read, require one more complete, stable read of the confirmed bytes.
+func verifyMovedRemoval(ctx context.Context, f *os.File, r LocalRemoval) (fileID, error) {
+	before, err := identify(f)
+	if err != nil {
+		return fileID{}, err
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		expected := r.File
+		expected.Ctime = before.Ctime
+		if before != expected {
+			break
+		}
+		digest, err := removalDigest(ctx, f)
+		if err != nil {
+			return fileID{}, err
+		}
+		if digest != r.SHA256 {
+			break
+		}
+		after, err := identify(f)
+		if err != nil {
+			return fileID{}, err
+		}
+		if after == before {
+			return after, nil
+		}
+		before = after
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return fileID{}, err
+		}
+	}
+	return fileID{}, errRemovalChanged
+}
+
 func RemoveReviewedLocal(ctx context.Context, root string, r LocalRemoval) error {
 	if len(r.SHA256) != sha256.Size*2 {
 		return errors.New("select the file for deletion first")
@@ -229,15 +264,6 @@ func RemoveReviewedLocal(ctx context.Context, root string, r LocalRemoval) error
 		return restore(err)
 	}
 	defer f.Close()
-	id, err := identify(f)
-	if err != nil {
-		return restore(err)
-	}
-	expected := r.File
-	expected.Ctime = id.Ctime // A rename can update change time.
-	if id != expected {
-		return restore(errRemovalChanged)
-	}
 	// A read lease catches writers that opened the file before the move.
 	// Shared Android storage can decline leases, so byte and identity checks
 	// are still required on every filesystem.
@@ -247,12 +273,9 @@ func RemoveReviewedLocal(ctx context.Context, root string, r LocalRemoval) error
 	} else if !errors.Is(leaseErr, unix.EPERM) && !errors.Is(leaseErr, unix.EACCES) && !errors.Is(leaseErr, unix.ENOSYS) && !errors.Is(leaseErr, unix.ENOTTY) && !errors.Is(leaseErr, unix.EINVAL) && !errors.Is(leaseErr, unix.EOPNOTSUPP) {
 		return restore(leaseErr)
 	}
-	digest, err := removalDigest(ctx, f)
+	verified, err := verifyMovedRemoval(ctx, f, r)
 	if err != nil {
 		return restore(err)
-	}
-	if digest != r.SHA256 {
-		return restore(errRemovalChanged)
 	}
 	current, err := openDir(root, dir, false)
 	if err != nil {
@@ -275,8 +298,19 @@ func RemoveReviewedLocal(ctx context.Context, root string, r LocalRemoval) error
 			return restore(errRemovalChanged)
 		}
 	}
-	if err = unchanged(f, q, base, id); err != nil {
+	// Reopen without following symlinks so the final check refers to the
+	// current directory entry, even on storage with cached lookup attributes.
+	named, err := openRegular(q, base)
+	if err != nil {
 		return restore(err)
+	}
+	defer named.Close()
+	final, err := identify(named)
+	if err != nil {
+		return restore(err)
+	}
+	if final != verified {
+		return restore(errRemovalChanged)
 	}
 	if err = ctx.Err(); err != nil {
 		return restore(err)

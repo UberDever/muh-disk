@@ -90,14 +90,14 @@ func daemonWake() error {
 	})
 }
 
-func setDaemonAlarm(next time.Time) error {
+func setDaemonTimers(next time.Time, retry time.Duration) error {
 	var millis int64
 	if !next.IsZero() {
 		millis = next.UnixMilli()
 	}
 	return withTransferService(func(e jni.Env, cls jni.Class, _ jni.Object) error {
-		method := jni.GetStaticMethodID(e, cls, "setAlarm", "(J)V")
-		return jni.CallStaticVoidMethod(e, cls, method, jni.Value(millis))
+		method := jni.GetStaticMethodID(e, cls, "setTimers", "(JJ)V")
+		return jni.CallStaticVoidMethod(e, cls, method, jni.Value(millis), jni.Value(retry.Milliseconds()))
 	})
 }
 

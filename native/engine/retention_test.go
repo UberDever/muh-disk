@@ -504,3 +504,26 @@ func TestTTLRechecksStagedPointerAfterArchiveVerification(t *testing.T) {
 		original(t, e, "photo.jpg", nil)
 	}
 }
+
+func TestNextRetentionCheckUsesStagingDeadline(t *testing.T) {
+	e := testRepo(t, "phone")
+	now := time.Now()
+	retentionCommand(t, e, "repo", "rules", "--original-ttl", "7d")
+	next, err := e.NextRetentionCheck(now)
+	if err != nil || !next.IsZero() {
+		t.Fatalf("empty repository has deadline %v (%v)", next, err)
+	}
+	scheduledWrite(t, e, "photo.jpg", "photo")
+	retentionCommand(t, e, "repo", "commit")
+	files, err := catalog.LocalFiles(e.root)
+	check(t, err)
+	next, err = e.NextRetentionCheck(now)
+	if err != nil || len(files) != 1 || !next.Equal(files[0].StagedAt.Add(7*24*time.Hour)) {
+		t.Fatalf("unexpected expiry %v for %+v (%v)", next, files, err)
+	}
+	maintenanceAt(t, e, next.Add(time.Second))
+	next, err = e.NextRetentionCheck(next.Add(time.Minute))
+	if err != nil || !next.IsZero() {
+		t.Fatalf("expired original requested another wake at %v (%v)", next, err)
+	}
+}

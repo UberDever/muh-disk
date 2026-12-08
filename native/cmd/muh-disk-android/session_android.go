@@ -370,7 +370,7 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 			return
 		} else {
 			msg, err = s.repo.Do(s.traced(ctx), args...)
-			if err == nil && args[0] == "schedule" && args[1] != "show" {
+			if err == nil && ((args[0] == "schedule" && args[1] != "show") || (args[0] == "repo" && args[1] == "update")) {
 				err = daemonWake()
 			}
 		}
@@ -636,6 +636,9 @@ func (p *panel) resumeWork() {
 
 func continueWork(s *session, immediate bool) {
 	s.serviceMu.Lock()
+	if immediate {
+		s.blobRetry = 0
+	}
 	if s.retryStop != nil || s.ctx.Err() != nil {
 		if immediate && s.retryWake != nil {
 			select {
@@ -662,11 +665,10 @@ func continueWork(s *session, immediate bool) {
 	go func() {
 		defer s.workersDone.Done()
 		defer notifyDeviceUI()
+		defer daemonWake()
 		defer s.releaseService()
 		defer cancel()
-		go watchService(ctx, cancel)
-		const interval = 15 * time.Second
-		delay := interval
+		delay := 15 * time.Second
 		if immediate {
 			delay = 0
 		}
@@ -678,9 +680,14 @@ func continueWork(s *session, immediate bool) {
 			case <-timer.C:
 			case <-wake:
 			}
-			remaining := false
+			delay = 0
 			if ctx.Err() == nil {
 				s.withPass(ctx, func(ctx context.Context) {
+					if err := transferPass(true); err == nil {
+						defer transferPass(false)
+					} else {
+						s.events.add(s.root, logError, "Could not keep transfer awake: "+err.Error())
+					}
 					if err := s.repo.Tick(ctx); err != nil && ctx.Err() == nil {
 						s.serviceMu.Lock()
 						if err.Error() != s.workIssue {
@@ -694,19 +701,19 @@ func continueWork(s *session, immediate bool) {
 						s.serviceMu.Unlock()
 					}
 				})
-				remaining = s.repo.HasBackgroundWork()
+				delay = s.nextWorkDelay()
 				notifyDeviceUI()
 			}
 			// A new enqueue can wake this worker while its last snapshot is finishing.
 			// Check the buffered wake and clear ownership under the same lock as enqueue.
 			s.serviceMu.Lock()
-			if ctx.Err() != nil || (!remaining && len(wake) == 0) {
+			if ctx.Err() != nil || (delay == 0 && len(wake) == 0) {
 				s.retryStop, s.retryWake = nil, nil
 				s.serviceMu.Unlock()
 				return
 			}
 			s.serviceMu.Unlock()
-			timer.Reset(interval)
+			timer.Reset(delay)
 		}
 	}()
 }

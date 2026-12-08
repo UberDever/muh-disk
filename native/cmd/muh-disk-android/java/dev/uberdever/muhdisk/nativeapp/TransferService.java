@@ -27,6 +27,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.View;
 import java.net.InetAddress;
@@ -44,9 +45,12 @@ public final class TransferService extends Service {
     private static boolean starting;
     private static boolean manualTransfer;
     private static long ticket;
+    private static int activePasses;
+    private static PowerManager.WakeLock transferLock;
     private boolean persistent;
     private boolean stopping;
     private long nextAlarm;
+    private final LinkedHashSet<Network> localNetworks = new LinkedHashSet<>();
     private PowerManager.WakeLock wakeLock;
     private ConnectivityManager.NetworkCallback networks;
     private BroadcastReceiver clockChanges;
@@ -117,6 +121,7 @@ public final class TransferService extends Service {
             start(c);
         } else {
             starting = false;
+            if (manualTransfer && (running == null || !running.persistent)) daemonSignal(false, ++ticket);
             manualTransfer = false;
             cancelAlarm(c);
             if (running != null) {
@@ -159,6 +164,22 @@ public final class TransferService extends Service {
         if (running != null && !enabled(running)) {
             running.stopping = true;
             running.stopSelf();
+        }
+    }
+
+    // More than one repo can transfer at once. Release on the last completed
+    // pass; a worker sleeping between attempts does not own this lock.
+    public static synchronized void transferPass(Context c, boolean begin) {
+        if (begin) {
+            if (transferLock == null) {
+                transferLock = c.getSystemService(PowerManager.class).newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK, "muh-disk:transfer");
+                transferLock.setReferenceCounted(false);
+            }
+            transferLock.acquire(10 * MINUTE);
+            activePasses++;
+        } else if (activePasses > 0 && --activePasses == 0 && transferLock.isHeld()) {
+            transferLock.release();
         }
     }
 
@@ -240,7 +261,18 @@ public final class TransferService extends Service {
         wakeLock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "muh-disk:scheduled-peers");
         wakeLock.setReferenceCounted(false);
         networks = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network n) { pulseIfRunning(); }
+            @Override public void onAvailable(Network n) {
+                synchronized (TransferService.class) {
+                    if (persistent && localNetworks.add(n)) pulseIfRunning();
+                }
+            }
+            @Override public void onLost(Network n) {
+                synchronized (TransferService.class) {
+                    if (persistent && localNetworks.remove(n) && localNetworks.isEmpty()) {
+                        setScheduleAlarm(0);
+                    }
+                }
+            }
         };
         NetworkRequest request = new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -252,19 +284,12 @@ public final class TransferService extends Service {
         IntentFilter filter = new IntentFilter(Intent.ACTION_TIME_CHANGED);
         filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         registerReceiver(clockChanges, filter);
-        MAIN.postDelayed(minuteTick, MINUTE);
         pulseIfRunning();
     }
 
-    private final Runnable minuteTick = new Runnable() {
-        @Override public void run() {
-            synchronized (TransferService.class) {
-                if (!persistent) return;
-                pulseIfRunning();
-                MAIN.postDelayed(this, MINUTE);
-            }
-        }
-    };
+    // Handler time stops during deep sleep. Only the user's daily schedule
+    // uses a wakeup alarm; retries and retention can wait until the CPU runs.
+    private final Runnable retryWork = TransferService::pulseIfRunning;
 
     public static synchronized void pulseIfRunning() {
         if (running == null || !running.persistent) return;
@@ -279,26 +304,44 @@ public final class TransferService extends Service {
         }
     }
 
-    private static PendingIntent alarm(Context c) {
-        return PendingIntent.getBroadcast(c, 2, new Intent(c, DaemonAlarm.class).setAction(DaemonAlarm.WAKE), PendingIntent.FLAG_IMMUTABLE);
+    private static PendingIntent alarm(Context c, String action) {
+        return PendingIntent.getBroadcast(c, 2, new Intent(c, DaemonAlarm.class).setAction(action), PendingIntent.FLAG_IMMUTABLE);
     }
 
-    public static synchronized void setAlarm(long epochMillis) {
-        if (running == null || !running.persistent || running.nextAlarm == epochMillis) return;
-        if (epochMillis == 0) {
-            cancelAlarm(running);
+    public static synchronized void setTimers(long epochMillis, long retryMillis) {
+        if (running == null || !running.persistent) return;
+        AlarmManager alarms = running.getSystemService(AlarmManager.class);
+        PendingIntent retry = alarm(running, DaemonAlarm.RETRY);
+        MAIN.removeCallbacks(running.retryWork);
+        if (retryMillis > MINUTE) {
+            // Include time asleep in TTL and long retry deadlines. Delivery
+            // waits until Android is awake and can batch it with other work.
+            alarms.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + retryMillis, retry);
         } else {
-            running.getSystemService(AlarmManager.class).setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP, epochMillis, alarm(running));
+            alarms.cancel(retry);
+            if (retryMillis > 0) MAIN.postDelayed(running.retryWork, retryMillis);
         }
-        running.nextAlarm = epochMillis;
+        running.setScheduleAlarm(running.localNetworks.isEmpty() ? 0 : epochMillis);
     }
 
-    private static void cancelAlarm(Context c) { c.getSystemService(AlarmManager.class).cancel(alarm(c)); }
+    private void setScheduleAlarm(long epochMillis) {
+        if (nextAlarm == epochMillis) return;
+        AlarmManager alarms = getSystemService(AlarmManager.class);
+        PendingIntent wake = alarm(this, DaemonAlarm.WAKE);
+        if (epochMillis == 0) alarms.cancel(wake);
+        else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, epochMillis, wake);
+        nextAlarm = epochMillis;
+    }
 
-    static synchronized void alarmFired(Context c) {
+    private static void cancelAlarm(Context c) {
+        AlarmManager alarms = c.getSystemService(AlarmManager.class);
+        alarms.cancel(alarm(c, DaemonAlarm.WAKE));
+        alarms.cancel(alarm(c, DaemonAlarm.RETRY));
+    }
+
+    static synchronized void alarmFired(Context c, String action) {
         if (running != null && running.persistent && enabled(c)) {
-            running.nextAlarm = 0;
+            if (DaemonAlarm.WAKE.equals(action)) running.nextAlarm = 0;
             pulseIfRunning();
         }
     }
@@ -306,7 +349,8 @@ public final class TransferService extends Service {
     private void deactivate() {
         if (!persistent) return;
         persistent = false;
-        MAIN.removeCallbacks(minuteTick);
+        MAIN.removeCallbacks(retryWork);
+        localNetworks.clear();
         cancelAlarm(this);
         nextAlarm = 0;
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networks);
@@ -318,6 +362,7 @@ public final class TransferService extends Service {
     @Override public void onDestroy() {
         synchronized (TransferService.class) {
             if (running == this) {
+                if (manualTransfer && !persistent) daemonSignal(false, ++ticket);
                 deactivate();
                 running = null;
                 if (!starting) manualTransfer = false;

@@ -7,9 +7,10 @@ import android.util.Log;
 
 public final class DaemonAlarm extends BroadcastReceiver {
     static final String WAKE = "dev.uberdever.muhdisk.RECHECK";
+    static final String RETRY = "dev.uberdever.muhdisk.RETRY";
     @Override public void onReceive(Context context, Intent intent) {
-        if (WAKE.equals(intent.getAction())) {
-            TransferService.alarmFired(context);
+        if (WAKE.equals(intent.getAction()) || RETRY.equals(intent.getAction())) {
+            TransferService.alarmFired(context, intent.getAction());
         } else if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
             try {
                 TransferService.startSaved(context);

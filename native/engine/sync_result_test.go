@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -92,4 +95,45 @@ func TestSyncResultReportsPartialProgressAndPendingWork(t *testing.T) {
 	if got := retentionCommand(t, a, "repo", "commit"); !strings.HasSuffix(got, "Published to 2 peers.") {
 		t.Fatalf("new tip should publish to both peers: %s", got)
 	}
+}
+
+func TestPublishedGitDeletionUpdatesCleanReceivers(t *testing.T) {
+	pc, phone := onlinePair(t)
+	tablet := testRepo(t, "tablet")
+	for _, pair := range [][2]*Engine{{pc, tablet}, {tablet, pc}} {
+		other := pair[1]
+		retentionCommand(t, pair[0], "peer", "pair", fmt.Sprintf("127.0.0.1:%d#%s", other.view().Port, other.node.ID()))
+	}
+	startServer(t, tablet, t.Context())
+	const path = "notes/old.txt"
+	for _, dst := range []*Engine{pc, tablet} {
+		scheduledWrite(t, dst, path, "original")
+	}
+	retentionCommand(t, pc, "repo", "commit")
+	for _, dst := range []*Engine{phone, tablet} {
+		_, err := dst.ReceivePublished(t.Context())
+		check(t, err)
+		original(t, dst, path, []byte("original"))
+	}
+	// The tablet already had an identical file when it first received the commit.
+	// An unrelated matching addition also exercises the adjusted checkout index.
+	for _, dst := range []*Engine{pc, tablet} {
+		scheduledWrite(t, dst, "other.txt", "same")
+	}
+	check(t, os.Remove(filepath.Join(pc.root, path)))
+	retentionCommand(t, pc, "repo", "commit", "--delete", path)
+	for _, dst := range []*Engine{phone, tablet} {
+		_, err := dst.ReceivePublished(t.Context())
+		check(t, err)
+		original(t, dst, path, nil)
+		original(t, dst, "other.txt", []byte("same"))
+	}
+	scheduledWrite(t, tablet, "other.txt", "local edit")
+	check(t, os.Remove(filepath.Join(pc.root, "other.txt")))
+	retentionCommand(t, pc, "repo", "commit", "--delete", "other.txt")
+	_, err := tablet.ReceivePublished(t.Context())
+	if !errors.Is(err, gitstore.ErrNeedsReview) {
+		t.Fatalf("want review for local edit, got %v", err)
+	}
+	original(t, tablet, "other.txt", []byte("local edit"))
 }

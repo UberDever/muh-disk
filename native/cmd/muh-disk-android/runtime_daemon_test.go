@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -36,9 +37,9 @@ func TestColdDaemonRunsSchedulesAndReleasesListenersOnStop(t *testing.T) {
 		return engine.WithLAN(ctx), nil
 	}
 	run := func() []engine.ScheduleStatus {
-		schedules, err := r.cycle(t.Context(), func() ([]string, error) { return roots, nil }, now, offline, func() {})
-		if err != nil {
-			t.Fatal(err)
+		schedules, retry, err := r.cycle(t.Context(), func() ([]string, error) { return roots, nil }, now, offline, func() {})
+		if err != nil || retry != 0 {
+			t.Fatalf("unexpected idle retry %v or error %v", retry, err)
 		}
 		return schedules
 	}
@@ -88,7 +89,10 @@ func TestDaemonSkipsMissingFolderAndReadsCurrentEnrollments(t *testing.T) {
 	roots := []string{missing, good}
 	cycle := func() {
 		t.Helper()
-		schedules, err := r.cycle(t.Context(), func() ([]string, error) { return roots, nil }, time.Now(), nil, func() {})
+		schedules, retry, err := r.cycle(t.Context(), func() ([]string, error) { return roots, nil }, time.Now(), nil, func() {})
+		if (len(roots) == 1) != (retry == 0) {
+			t.Fatalf("unexpected listener retry %v for %v", retry, roots)
+		}
 		if err != nil || len(schedules) != 1 {
 			t.Fatalf("healthy repository unavailable: %v, %v", schedules, err)
 		}
@@ -159,5 +163,40 @@ func TestAndroidReceivesPublishedDeletionWhileTransferPassOccupied(t *testing.T)
 	wait(func() bool { return !strings.Contains(list(), "sunny.jpg") })
 	if _, err := os.Stat(filepath.Join(dst.root, "sunny.jpg")); err != nil {
 		t.Fatal("lost local media", err)
+	}
+}
+
+func TestPersistedTransferBackoffResetsWhenPaused(t *testing.T) {
+	root := runtimeRepo(t, availablePort(t))
+	name := filepath.Join(root, ".git/muh-disk-native/state.json")
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	state["Jobs"] = json.RawMessage(`[{"Path":"photo.jpg","State":"waiting"}]`)
+	raw, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var r repoRuntime
+	defer r.stopAll()
+	s, _ := activate(t, &r, root)
+	for _, seconds := range []int{15, 30, 60, 120, 240, 480, 900, 900} {
+		if got := s.nextWorkDelay(); got != time.Duration(seconds)*time.Second {
+			t.Fatalf("waiting transfer delay %v, want %ds", got, seconds)
+		}
+	}
+	if _, err := s.repo.QueueJob(t.Context(), "pause", "photo.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.nextWorkDelay(); got != 0 {
+		t.Fatalf("paused transfer still polls after %v", got)
 	}
 }
