@@ -4,6 +4,7 @@ import csv
 import io
 import os
 from pathlib import Path
+import struct
 import subprocess
 import time
 
@@ -53,6 +54,20 @@ def wait_for(label):
     raise RuntimeError(f"Screen did not show {label!r}")
 
 
+def check_dark_background():
+    raw = adb("exec-out", "screencap")
+    width, height, pixel_format = struct.unpack_from("<III", raw)
+    if pixel_format != 1:
+        raise RuntimeError(f"Expected RGBA screenshot, got format {pixel_format}")
+    pixels = memoryview(raw)[-4 * width * height:]
+    samples = [4 * (y * width + x)
+               for y in range(height // 8, 7 * height // 8, max(1, height // 40))
+               for x in range(width // 8, 7 * width // 8, max(1, width // 40))]
+    dark = sum(max(pixels[i:i+3]) < 80 for i in samples)
+    if dark < 0.6 * len(samples):
+        raise RuntimeError("The app background is light")
+
+
 def tap(label):
     x, y = wait_for(label)
     shell("input", "tap", str(x), str(y))
@@ -62,6 +77,7 @@ if __name__ == "__main__":
     shell("am", "force-stop", PACKAGE)
     shell("am", "start", "-W", "-n", ACTIVITY)
     wait_for("Create repository")
+    check_dark_background()
     pid = shell("pidof", PACKAGE)
     if not pid:
         raise RuntimeError("App stopped after launch")
@@ -74,6 +90,7 @@ if __name__ == "__main__":
         raise RuntimeError("Android restarted the process during the reattachment check")
     tap("Full log")
     wait_for("Collapse")
+    check_dark_background()
     tap("Collapse")
     wait_for("Create repository")
     print("Recreated the Activity in the same process and operated the log", flush=True)

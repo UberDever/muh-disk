@@ -29,6 +29,15 @@ import (
 
 type G = layout.Context
 type D = layout.Dimensions
+
+// Use the native 0.2 colors on every screen, including the first frame.
+var diskPalette = material.Palette{
+	Bg:         color.NRGBA{R: 16, G: 25, B: 29, A: 255},
+	Fg:         color.NRGBA{R: 235, G: 244, B: 242, A: 255},
+	ContrastBg: color.NRGBA{R: 132, G: 223, B: 204, A: 255},
+	ContrastFg: color.NRGBA{R: 11, G: 45, B: 41, A: 255},
+}
+
 type panel struct {
 	mergeEditors                                       map[string]*widget.Editor
 	mergePeer                                          map[string]string
@@ -58,7 +67,7 @@ type panel struct {
 func main() {
 	go func() {
 		w := new(app.Window)
-		w.Option(app.Title("muh-disk"))
+		w.Option(app.Title("muh-disk"), app.StatusColor(diskPalette.Bg), app.NavigationColor(diskPalette.Bg))
 		if err := run(w); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
@@ -74,8 +83,7 @@ func run(w *app.Window) error {
 		completed: make(chan func(), 4), journal: &replica.Journal{Notify: w.Invalidate},
 	}
 	p.th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
-	p.th.Palette.Fg = color.NRGBA{R: 29, G: 44, B: 51, A: 255}
-	p.th.Palette.ContrastBg = color.NRGBA{R: 14, G: 100, B: 91, A: 255}
+	p.th.Palette = diskPalette
 	for _, ed := range []*widget.Editor{&p.name, &p.device, &p.invitation, &p.peerName, &p.filePath} {
 		ed.SingleLine = true
 	}
@@ -104,7 +112,7 @@ func run(w *app.Window) error {
 				}
 			}
 			g := app.NewContext(&ops, ev)
-			paint.Fill(g.Ops, color.NRGBA{R: 249, G: 250, B: 247, A: 255})
+			paint.Fill(g.Ops, p.th.Bg)
 			layout.UniformInset(12).Layout(g, p.draw)
 			ev.Frame(g.Ops)
 			if firstFrame {
@@ -257,7 +265,7 @@ func (p *panel) addButton(id, text string, fn func()) {
 func (p *panel) label(text string) { p.rows = append(p.rows, material.Body1(p.th, text).Layout) }
 func (p *panel) input(ed *widget.Editor, hint string) {
 	p.rows = append(p.rows, func(g G) D {
-		return widget.Border{Color: color.NRGBA{R: 142, G: 163, B: 157, A: 255}, Width: 1, CornerRadius: 4}.Layout(g, func(g G) D { return layout.UniformInset(8).Layout(g, material.Editor(p.th, ed, hint).Layout) })
+		return widget.Border{Color: color.NRGBA{R: 100, G: 127, B: 124, A: 255}, Width: 1, CornerRadius: 4}.Layout(g, func(g G) D { return layout.UniformInset(8).Layout(g, material.Editor(p.th, ed, hint).Layout) })
 	})
 }
 func (p *panel) check(id, text string) {
@@ -359,13 +367,13 @@ func (p *panel) logPane(g G) D {
 			s := material.Label(p.th, unit.Sp(13), e.At.Format(clock)+repo+" · "+e.Message)
 			switch e.Level {
 			case "error":
-				s.Color = color.NRGBA{R: 165, G: 39, B: 38, A: 255}
+				s.Color = color.NRGBA{R: 255, G: 181, B: 167, A: 255}
 			case "waiting":
-				s.Color = color.NRGBA{R: 140, G: 87, B: 12, A: 255}
+				s.Color = color.NRGBA{R: 245, G: 202, B: 128, A: 255}
 			case "done":
 				s.Color = p.th.Palette.ContrastBg
 			default:
-				s.Color = color.NRGBA{R: 45, G: 89, B: 138, A: 255}
+				s.Color = color.NRGBA{R: 156, G: 205, B: 242, A: 255}
 			}
 			return layout.Inset{Top: 3}.Layout(g, s.Layout)
 		})
