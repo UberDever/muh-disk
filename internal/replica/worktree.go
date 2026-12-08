@@ -153,7 +153,7 @@ func recordStaged(baseline map[string]string, entries map[string][]byte, drafts 
 		if d.Remove && !ok {
 			delete(baseline, p)
 		} else if !d.Remove && ok && bytes.Equal(b, d.Data) {
-			id, err := contentID(b)
+			id, err := contentID(p, b)
 			if err != nil {
 				return err
 			}
@@ -163,8 +163,8 @@ func recordStaged(baseline map[string]string, entries map[string][]byte, drafts 
 	return nil
 }
 
-func contentID(b []byte) (string, error) {
-	n, blob, err := parseNode(b)
+func contentID(p string, b []byte) (string, error) {
+	n, blob, err := parseNode(p, b)
 	if blob {
 		return n.SHA256, err
 	}
@@ -233,7 +233,7 @@ func (s treeSnapshot) state(p, id string) (string, error) {
 		if d.Remove {
 			return Removed, nil
 		}
-		staged, err := contentID(d.Data)
+		staged, err := contentID(p, d.Data)
 		if err != nil {
 			return "", err
 		}
@@ -244,7 +244,7 @@ func (s treeSnapshot) state(p, id string) (string, error) {
 	if !tracked {
 		return Unstaged, nil
 	}
-	want, err := contentID(b)
+	want, err := contentID(p, b)
 	if err != nil {
 		return "", err
 	}
@@ -415,7 +415,7 @@ func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		n, _, err := parseNode(data)
+		n, _, err := parseNode(p, data)
 		if err != nil {
 			return nil, err
 		}
@@ -430,7 +430,7 @@ func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, is, err := parseNode(b); is || err != nil {
+	if _, is, err := parseNode(p, b); is || err != nil {
 		return nil, fmt.Errorf("%s must contain UTF-8 text", p)
 	}
 	return b, nil
@@ -494,7 +494,7 @@ func (r *Repo) StageAll() error {
 			return err
 		}
 		if b, ok := s.entries[p]; ok {
-			want, err := contentID(b)
+			want, err := contentID(p, b)
 			if err != nil {
 				return err
 			}
@@ -506,7 +506,7 @@ func (r *Repo) StageAll() error {
 		if err != nil {
 			return err
 		}
-		captured, err := contentID(b)
+		captured, err := contentID(p, b)
 		if err != nil {
 			return err
 		}
@@ -538,7 +538,7 @@ func (r *Repo) StageAll() error {
 }
 
 func (r *Repo) writeEntry(root *os.Root, p string, b []byte, expected string) error {
-	n, blob, err := parseNode(b)
+	n, blob, err := parseNode(p, b)
 	if err != nil {
 		return err
 	}
@@ -728,12 +728,12 @@ func (r *Repo) reconcile() error {
 		if !safePath(p) {
 			return fmt.Errorf("invalid path %q", p)
 		}
-		want, err := contentID(b)
+		want, err := contentID(p, b)
 		if err != nil {
 			return err
 		}
 		old := baseline[p]
-		if n, blob, _ := parseNode(b); blob && old != want {
+		if n, blob, _ := parseNode(p, b); blob && old != want {
 			if _, err := os.Stat(filepath.Join(r.store, "files", n.SHA256)); os.IsNotExist(err) {
 				continue
 			} else if err != nil {

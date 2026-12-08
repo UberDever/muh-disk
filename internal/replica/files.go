@@ -1,7 +1,6 @@
 package replica
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +17,6 @@ import (
 	mh "github.com/multiformats/go-multihash"
 )
 
-const nodePrefix = "\x00muh-disk/blob/1\n"
 const chunkSize = 256 << 10
 const noteLimit = 1 << 20
 
@@ -83,20 +81,6 @@ func putBlock(dir string, b []byte) (string, error) {
 	}
 	return id, atomicWrite(p, b)
 }
-func parseNode(b []byte) (Node, bool, error) {
-	var n Node
-	if !bytes.HasPrefix(b, []byte(nodePrefix)) {
-		if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 || len(b) > noteLimit {
-			return n, false, errors.New("invalid inline note")
-		}
-		return n, false, nil
-	}
-	e := json.Unmarshal(b[len(nodePrefix):], &n)
-	if _, err := hex.DecodeString(n.SHA256); err != nil || len(n.SHA256) != 64 || n.Size < 0 || !validID(n.Manifest) {
-		return n, true, errors.New("invalid file node")
-	}
-	return n, true, e
-}
 func encodeBlob(dir, p string, src io.Reader) ([]byte, error) {
 	h := sha256.New()
 	reader := io.TeeReader(src, h)
@@ -133,8 +117,7 @@ func encodeBlob(dir, p string, src io.Reader) ([]byte, error) {
 		return nil, e
 	}
 	n.SHA256 = hex.EncodeToString(h.Sum(nil))
-	b, e := json.Marshal(n)
-	return append([]byte(nodePrefix), b...), e
+	return marshalNode(n)
 }
 func readLimit(r io.Reader, max int64) ([]byte, error) {
 	b, e := io.ReadAll(io.LimitReader(r, max+1))

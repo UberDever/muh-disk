@@ -1,6 +1,6 @@
 module github.com/UberDever/muh-disk
 
-go 1.25.0
+go 1.27.4
 
 require (
 	gioui.org v0.10.3
@@ -12,6 +12,7 @@ require (
 
 require (
 	gioui.org/shader v1.0.9 // indirect
+	github.com/UberDever/muh-sexpr v0.1.1-0.20261206050309-568f962e1601
 	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect

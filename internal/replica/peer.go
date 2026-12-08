@@ -185,7 +185,7 @@ func (r *Repo) importChecked(id string, pack []byte) error {
 		if !safePath(p) {
 			return errors.New("invalid peer path")
 		}
-		n, blob, err := parseNode(b)
+		n, blob, err := parseNode(p, b)
 		if err != nil {
 			return err
 		}
@@ -378,7 +378,7 @@ func (r *Repo) ResolveEdited(side int, edits map[string][]byte) error {
 		if blob || !slices.Contains(r.ConflictFiles(), path) {
 			return errors.New("edit a conflicting note")
 		}
-		if _, ptr, e := parseNode(data); ptr || e != nil {
+		if _, ptr, e := parseNode(path, data); ptr || e != nil {
 			return errors.New("invalid merged note")
 		}
 	}

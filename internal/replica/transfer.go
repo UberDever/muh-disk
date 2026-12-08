@@ -198,7 +198,7 @@ func (r *Repo) planLocked() error {
 	}
 	for p, j := range r.jobs {
 		data, ok := entries[p]
-		if !ok || !sameNode(data, j.n) {
+		if !ok || !sameNode(p, data, j.n) {
 			if j.cancel != nil {
 				j.cancel()
 			}
@@ -206,7 +206,7 @@ func (r *Repo) planLocked() error {
 		}
 	}
 	for p, b := range entries {
-		n, blob, e := parseNode(b)
+		n, blob, e := parseNode(p, b)
 		if e != nil {
 			return e
 		}
@@ -235,8 +235,8 @@ func (r *Repo) planLocked() error {
 	}
 	return r.finishLocked()
 }
-func sameNode(b []byte, n Node) bool {
-	other, ok, e := parseNode(b)
+func sameNode(p string, b []byte, n Node) bool {
+	other, ok, e := parseNode(p, b)
 	return ok && e == nil && other == n
 }
 func (r *Repo) finishLocked() error {

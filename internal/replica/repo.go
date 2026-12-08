@@ -344,7 +344,7 @@ func (r *Repo) Add(p string, src io.Reader) error {
 	} else {
 		b, e = readLimit(src, noteLimit)
 		if e == nil {
-			_, is, err := parseNode(b)
+			_, is, err := parseNode(p, b)
 			if err != nil || is {
 				return errors.New("notes must contain UTF-8 text")
 			}
@@ -354,7 +354,7 @@ func (r *Repo) Add(p string, src io.Reader) error {
 		return e
 	}
 	if blob {
-		n, _, _ := parseNode(b)
+		n, _, _ := parseNode(p, b)
 		if e = r.assembleLocal(n); e != nil {
 			return e
 		}
@@ -380,7 +380,7 @@ func (r *Repo) Review() (out []File, err error) {
 		}
 	}
 	for p, b := range entries {
-		n, blob, e := parseNode(b)
+		n, blob, e := parseNode(p, b)
 		if e != nil {
 			return nil, e
 		}
@@ -537,7 +537,7 @@ func (r *Repo) Read(p string, w io.Writer) error {
 	if !ok {
 		return errors.New("file not found")
 	}
-	n, blob, e := parseNode(b)
+	n, blob, e := parseNode(p, b)
 	if e != nil {
 		return e
 	}
