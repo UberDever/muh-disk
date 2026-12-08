@@ -111,7 +111,7 @@ func (p *panel) showFolder(dir string) {
 
 func (p *panel) browser(r *replica.Repo) {
 	rev := r.Revision()
-	if !p.busy && (p.refresh || p.seenRevision != rev) {
+	if p.refresh || p.seenRevision != rev {
 		p.refresh = false
 		p.seenRevision = rev
 		p.browseSeq++

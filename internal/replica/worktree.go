@@ -788,6 +788,7 @@ func (r *Repo) reconcile() error {
 		return err
 	}
 	if err = r.db.SetRef(gitdb.Checkpoint, head); err == nil {
+		r.checkpoint.Store(&head)
 		r.revision.Add(1)
 		r.event("done", "Updated shared folder")
 	}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gioui.org/app"
 	"gioui.org/font/gofont"
@@ -16,6 +17,8 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+	"gioui.org/x/explorer"
+	"time"
 
 	"github.com/UberDever/muh-disk/internal/replica"
 	"image/color"
@@ -39,6 +42,10 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
+	picker                               *explorer.Explorer
+	exporting                            bool
+	syncStatus                           map[*replica.Repo]string
+	transferView                         []replica.Transfer
 	mergeEditors                         map[string]*widget.Editor
 	mergePeer                            map[string]string
 	detached                             map[string]string
@@ -84,8 +91,28 @@ func run(w *app.Window) error {
 		win: w, th: material.NewTheme(),
 		page: "Repositories", loading: true,
 		btn: make(map[string]*widget.Clickable), selects: make(map[string]*widget.Bool),
-		completed: make(chan func(), 4), journal: &replica.Journal{Notify: w.Invalidate},
+		completed: make(chan func(), 4), journal: &replica.Journal{}, picker: explorer.NewExplorer(w), syncStatus: make(map[*replica.Repo]string),
 	}
+	// Batch log redraws without calling into Android while a replica holds a lock.
+	wake, stop := make(chan struct{}, 1), make(chan struct{})
+	defer close(stop)
+	p.journal.Notify = func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-wake:
+				w.Invalidate()
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+	}()
 	p.th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
 	p.th.Palette = diskPalette
 	for _, ed := range []*widget.Editor{&p.folder, &p.device, &p.invitation, &p.peerName} {
@@ -98,13 +125,14 @@ func run(w *app.Window) error {
 	var ops op.Ops
 	for {
 		ev := w.Event()
+		p.picker.ListenEvents(ev)
 
 		switch ev := ev.(type) {
 		case app.DestroyEvent:
 			for _, r := range p.repos {
 				r.Close()
 			}
-			return ev.Err
+			return errors.Join(ev.Err, p.journal.CloseDisk())
 		case app.FrameEvent:
 		drain:
 			for {
@@ -155,6 +183,11 @@ func readRepositories(journal *replica.Journal) (string, map[string]*replica.Rep
 	dir, err := app.DataDir()
 	if err != nil {
 		return "", nil, nil, err
+	}
+	if err := journal.StartDisk(filepath.Join(dir, "logs")); err != nil {
+		journal.Add("", "error", "Could not open device logs: "+err.Error())
+	} else {
+		journal.Add("", "info", "muh disk 0.3.0.4 · opened device logs")
 	}
 	dir = filepath.Join(dir, "repositories")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -219,6 +252,7 @@ func (p *panel) goTo(page string) {
 	prior := p.page
 	p.page = page
 	p.browseSeq++
+	p.transferView = nil
 	if page == "Peers" {
 		p.inviteHost = localIP()
 	}
@@ -279,10 +313,16 @@ func (p *panel) click(id string) *widget.Clickable {
 	return p.btn[id]
 }
 func (p *panel) button(g G, id, text string, fn func()) D {
-	b := p.click(id)
 	if p.busy {
 		g = g.Disabled()
 	}
+	return p.activeButton(g, id, text, fn)
+}
+func (p *panel) navButton(id, text string, fn func()) {
+	p.rows = append(p.rows, func(g G) D { return p.activeButton(g, id, text, fn) })
+}
+func (p *panel) activeButton(g G, id, text string, fn func()) D {
+	b := p.click(id)
 	if b.Clicked(g) {
 		fn()
 		// Rows for this frame already exist. Request a frame for the new page.
@@ -354,7 +394,7 @@ func (p *panel) draw(g G) D {
 		return material.H5(p.th, title).Layout(g)
 	}), layout.Flexed(1, func(g G) D {
 		p.rows = nil
-		p.pageRows()
+		p.pageRows(g)
 		rows := append([]layout.Widget(nil), p.rows...)
 		return material.List(p.th, &p.list).Layout(g, len(rows), func(g G, i int) D { return layout.Inset{Top: 5, Bottom: 3}.Layout(g, rows[i]) })
 	}), layout.Rigid(func(g G) D {
@@ -374,6 +414,11 @@ func (p *panel) logPane(g G) D {
 	events := p.journal.Events(p.scope(), limit)
 	return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(func(g G) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(g, layout.Flexed(1, material.Body1(p.th, title).Layout), layout.Rigid(func(g G) D {
+			if p.exporting {
+				g = g.Disabled()
+			}
+			return p.activeButton(g, "export-logs", "Export logs", p.exportLogs)
+		}), layout.Rigid(func(g G) D {
 			b := p.click("togglelog")
 			if b.Clicked(g) {
 				p.full = !p.full
@@ -410,7 +455,27 @@ func (p *panel) logPane(g G) D {
 		})
 	}))
 }
-func (p *panel) pageRows() {
+func (p *panel) exportLogs() {
+	p.exporting = true
+	scope := p.scope()
+	name := "muh-disk-logs-" + time.Now().Format("20060102-150405") + ".zip"
+	go func() {
+		dst, err := p.picker.CreateFile(name)
+		if err == nil {
+			err = errors.Join(p.journal.ExportLogs(dst), dst.Close())
+		}
+		switch {
+		case err == nil:
+			p.journal.Add(scope, "done", "Saved log archive · "+name)
+		case !errors.Is(err, explorer.ErrUserDecline):
+			p.journal.Add(scope, "error", "Export logs: "+err.Error())
+		}
+		p.completed <- func() { p.exporting = false }
+		p.win.Invalidate()
+	}()
+}
+
+func (p *panel) pageRows(g G) {
 	r := p.current
 	switch p.page {
 	case "Repositories":
@@ -432,7 +497,7 @@ func (p *panel) pageRows() {
 		sort.Slice(roots, func(i, j int) bool { return p.repos[roots[i]].Config().Name < p.repos[roots[j]].Config().Name })
 		for _, k := range roots {
 			repo := p.repos[k]
-			p.addButton(k, repo.Config().Name, func() { p.current = repo; p.goTo("Repository") })
+			p.navButton(k, repo.Config().Name, func() { p.current = repo; p.goTo("Repository") })
 		}
 		for root, name := range p.detached {
 			p.addButton("attach"+root, "Open "+name, func() { p.chooseFolder(root, name) })
@@ -452,7 +517,7 @@ func (p *panel) pageRows() {
 
 	case "Repository":
 		for _, page := range []string{"Peers", "Commit + sync", "Transfers", "Repository info"} {
-			p.addButton(page, page, func() {
+			p.navButton(page, page, func() {
 				if page == "Repository info" {
 					p.device.SetText(r.Config().Device)
 				}
@@ -530,7 +595,7 @@ func (p *panel) pageRows() {
 	case "Browse":
 		p.browser(r)
 	case "Transfers":
-		p.transferRows(r)
+		p.transferRows(g, r)
 	}
 }
 func localIP() string {

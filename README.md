@@ -1,6 +1,6 @@
 # muh-disk 0.3 for Android
 
-[Download the ARM64 preview APK](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.3/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.3/SHA256SUMS)
+[Download the ARM64 preview APK](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.4/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.4/SHA256SUMS)
 
 Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a preview 2 repository, tap **Open** beside its name and choose its shared folder.
 
@@ -19,7 +19,7 @@ The file extension selects a fixed MIME type. UTF-8 notes up to 1 MiB use `.txt`
 
 The app uses libgit2 to integrate commits. A blob node stores its MIME type, size, SHA-256, and the CID of a chunk manifest. Replicas exchange raw IPFS blocks over a pinned TLS connection. Each receiver verifies the block CIDs and the complete file before it advances its local Git checkpoint.
 
-The app listens while its process runs. It checks the last selected group when peers return. After a restart, it rebuilds pending transfers from Git and reuses verified blocks. Recent events stay in memory. Detach stops the replica and leaves its folder in place.
+The app listens while its process runs. Tap **Sync selected peers** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git and reuses verified blocks. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place.
 
 ### Build
 

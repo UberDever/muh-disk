@@ -4,6 +4,7 @@ go 1.25.0
 
 require (
 	gioui.org v0.10.3
+	gioui.org/x v0.10.3
 	git.wow.st/gmp/jni v0.0.0-20210610011705-34026c7e22d0
 	github.com/ipfs/go-cid v0.5.0
 	github.com/multiformats/go-multihash v0.2.3

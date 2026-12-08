@@ -117,12 +117,52 @@ func (r *Repo) assembleLocal(n Node) error { return r.assemble(r.ctx, n, nil, fu
 func (r *Repo) Transfers() []Transfer {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.transfersLocked()
+}
+
+// TryTransfers lets a frame reuse its last snapshot during Git or disk work.
+func (r *Repo) TryTransfers() ([]Transfer, bool) {
+	if !r.mu.TryLock() {
+		return nil, false
+	}
+	defer r.mu.Unlock()
+	return r.transfersLocked(), true
+}
+func (r *Repo) transfersLocked() []Transfer {
 	var out []Transfer
 	for _, j := range r.jobs {
 		out = append(out, j.Transfer)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
+}
+
+// An equal-HEAD sync can finish while this device checks any pending blobs.
+func (r *Repo) requestPlan() {
+	head, old := r.Heads()
+	if head == old {
+		return
+	}
+	select {
+	case r.replan <- struct{}{}:
+	default:
+	}
+}
+func (r *Repo) planLoop() {
+	defer r.checkoutWG.Done()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-r.replan:
+			r.mu.Lock()
+			err := r.planLocked()
+			r.mu.Unlock()
+			if err != nil {
+				r.event("error", "Plan blob transfers: "+err.Error())
+			}
+		}
+	}
 }
 func (r *Repo) planLocked() error {
 	target, e := r.db.Ref("HEAD")
@@ -215,6 +255,8 @@ func (r *Repo) finishLocked() error {
 	if e := r.db.SetRef(gitdb.Checkpoint, r.target); e != nil {
 		return e
 	}
+	old := r.target
+	r.checkpoint.Store(&old)
 	r.event("done", fmt.Sprintf("Blob sync complete · %.8s", r.target))
 	return nil
 }

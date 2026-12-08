@@ -17,7 +17,7 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 
 ### UC2 · Sync replicas
 
-**Actors and trigger.** A commit, a peer connection, or an owner request starts a sync.
+**Actors and trigger.** The owner taps **Commit staged files + sync** or **Sync selected peers** on one device.
 
 **Main flow**
 
@@ -43,6 +43,6 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 
 1. The job copies each eligible photo to the plain directory `photos-history` outside the repository.
 2. The job verifies each archive copy against its file node. The job commits a removal only if the node still refers to the verified photo.
-3. The tablet publishes this commit through UC2. The phone receives it when it reconnects. UC3 can then reclaim its local space.
+3. The tablet publishes this commit through UC2. The phone receives it at the next manual sync. UC3 can then reclaim its local space.
 
 **Alternative.** If the source is missing or verification fails, the job keeps the file node. A later run can reuse a verified archive copy.

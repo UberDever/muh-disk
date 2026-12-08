@@ -39,6 +39,7 @@ type Event struct {
 	Repo, Level, Message string
 }
 type Journal struct {
+	disk   *diskLogs
 	mu     sync.Mutex
 	events []Event
 	recent []Event
@@ -51,6 +52,9 @@ func (j *Journal) Add(repo, level, msg string) {
 	j.events = appendBounded(j.events, e, 2000)
 	if level != "detail" {
 		j.recent = appendBounded(j.recent, e, 200)
+	}
+	if j.disk != nil {
+		j.disk.add(e)
 	}
 	j.mu.Unlock()
 	if j.Notify != nil {
@@ -83,12 +87,18 @@ func (j *Journal) Events(repo string, limit int) []Event {
 type Repo struct {
 	mu            sync.Mutex
 	revision      atomic.Uint64
+	configView    atomic.Pointer[Config]
+	staged        atomic.Int64
+	conflicts     atomic.Pointer[gitdb.ConflictPaths]
+	registryHead  atomic.Pointer[string]
+	checkpoint    atomic.Pointer[string]
 	session       sync.Mutex
 	slots         chan struct{}
 	Root, ID      string
 	Folder, store string
 	treeMu        sync.Mutex
 	checkout      chan struct{}
+	replan        chan struct{}
 	checkoutWG    sync.WaitGroup
 	cfg           Config
 	db            gitdb.DB
@@ -101,7 +111,6 @@ type Repo struct {
 	jobs          map[string]*task
 	target        string
 	conflict      string
-	conflictPaths []string
 	log           *Journal
 }
 
@@ -169,6 +178,7 @@ func openRepo(root, name, folder string, log *Journal) (*Repo, error) {
 	if e := readJSON(filepath.Join(root, "review.json"), &r.drafts); e != nil && !os.IsNotExist(e) {
 		return nil, e
 	}
+	r.countStaged()
 	if migrating {
 		if err := r.restoreReviewFiles(); err != nil {
 			return nil, err
@@ -188,10 +198,24 @@ func openRepo(root, name, folder string, log *Journal) (*Repo, error) {
 		ln.Close()
 		return nil, e
 	}
+	head, err := r.db.Ref("HEAD")
+	if err != nil {
+		ln.Close()
+		return nil, err
+	}
+	old, err := r.db.Ref(gitdb.Checkpoint)
+	if err != nil {
+		ln.Close()
+		return nil, err
+	}
+	r.registryHead.Store(&head)
+	r.checkpoint.Store(&old)
 	r.ctx, r.stop = context.WithCancel(context.Background())
 	r.listener = ln
+	r.replan = make(chan struct{}, 1)
+	r.checkoutWG.Add(1)
+	go r.planLoop()
 	go r.serve(ln)
-	go r.watchConnections()
 	if folder != "" {
 		r.checkoutWG.Add(1)
 		go r.checkoutLoop()
@@ -228,9 +252,7 @@ func (r *Repo) Close() {
 	r.event("info", "Repository closed")
 }
 func (r *Repo) Config() Config {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	c := r.cfg
+	c := *r.configView.Load()
 	c.Peers = append([]Peer(nil), c.Peers...)
 	c.Session = append([]string(nil), c.Session...)
 	return c
@@ -240,6 +262,7 @@ func (r *Repo) saveCfg(c Config) error {
 		return e
 	}
 	r.cfg = c
+	r.configView.Store(&c)
 	return nil
 }
 func (r *Repo) Rename(s string) error {
@@ -291,11 +314,7 @@ func (r *Repo) Peer(p Peer, remove bool) error {
 	return nil
 }
 func (r *Repo) Heads() (string, string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	h, _ := r.db.Ref("HEAD")
-	old, _ := r.db.Ref(gitdb.Checkpoint)
-	return h, old
+	return *r.registryHead.Load(), *r.checkpoint.Load()
 }
 func (r *Repo) updateDrafts(fn func(map[string]Draft) error) error {
 	m := map[string]Draft{}
@@ -309,6 +328,7 @@ func (r *Repo) updateDrafts(fn func(map[string]Draft) error) error {
 		return e
 	}
 	r.drafts = m
+	r.countStaged()
 	r.revision.Add(1)
 	return nil
 }
@@ -472,6 +492,11 @@ func (r *Repo) commit() error {
 	if e := r.db.Commit(changes, r.cfg.Device); e != nil {
 		return e
 	}
+	h, e := r.db.Ref("HEAD")
+	if e != nil {
+		return e
+	}
+	r.registryHead.Store(&h)
 	if r.Folder != "" {
 		baseline, err := r.checkoutBaseline()
 		if err != nil {
@@ -494,12 +519,8 @@ func (r *Repo) commit() error {
 	}); e != nil {
 		return e
 	}
-	h, e := r.db.Ref("HEAD")
-	if e == nil {
-		r.event("done", fmt.Sprintf("Committed %d paths · %.8s", len(changes), h))
-		return r.planLocked()
-	}
-	return e
+	r.event("done", fmt.Sprintf("Committed %d paths · %.8s", len(changes), h))
+	return r.planLocked()
 }
 func (r *Repo) Read(p string, w io.Writer) error {
 	r.mu.Lock()
@@ -543,14 +564,14 @@ func entryID(files map[string][]byte, p string) string {
 }
 func (r *Repo) Revision() uint64 { return r.revision.Load() }
 
-func (r *Repo) StagedCount() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var n int
+func (r *Repo) StagedCount() int { return int(r.staged.Load()) }
+
+func (r *Repo) countStaged() {
+	var n int64
 	for _, d := range r.drafts {
 		if d.Staged {
 			n++
 		}
 	}
-	return n
+	r.staged.Store(n)
 }

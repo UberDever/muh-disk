@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -56,20 +57,26 @@ func (r *Repo) serve(ln net.Listener) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v3/tip", func(w http.ResponseWriter, q *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /v3/head", func(w http.ResponseWriter, q *http.Request) {
-		r.mu.Lock()
-		id, e := r.db.Ref("HEAD")
+		id, _ := r.Heads()
 		var pack []byte
-		if e == nil && id != "" && id != q.Header.Get("Muh-Head") {
+		var e error
+		if id != "" && id != q.Header.Get("Muh-Head") {
+			r.mu.Lock()
 			id, pack, e = r.db.Pack()
+			r.mu.Unlock()
 		}
-		r.mu.Unlock()
 		if e != nil {
 			http.Error(w, e.Error(), 500)
 			return
 		}
+		if id != "" && id == q.Header.Get("Muh-Head") {
+			r.requestPlan()
+		}
 		w.Header().Set("Muh-Head", id)
 		r.event("info", fmt.Sprintf("Serving Git HEAD %.8s", id))
-		w.Write(pack)
+		if _, err := w.Write(pack); err != nil {
+			r.event("waiting", "Git send interrupted: "+err.Error())
+		}
 	})
 	mux.HandleFunc("POST /v3/head", func(w http.ResponseWriter, q *http.Request) {
 		id := q.Header.Get("Muh-Head")
@@ -83,17 +90,22 @@ func (r *Repo) serve(ln net.Listener) {
 		if e = r.importChecked(id, pack); e == nil {
 			e = r.db.Merge(id, r.cfg.Device, 0, true)
 		}
-		if e == nil {
-			r.revision.Add(1)
-			e = r.planLocked()
-		}
 		if e != nil {
 			r.event("error", e.Error())
 			http.Error(w, e.Error(), 409)
 			return
 		}
+		r.registryHead.Store(&id)
+		r.revision.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+		// HEAD is durable. Release the sender before local blob work starts.
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			r.event("waiting", "Git acknowledgement interrupted: "+err.Error())
+		}
 		r.event("done", fmt.Sprintf("Accepted peer HEAD %.8s", id))
-		w.WriteHeader(204)
+		if err := r.planLocked(); err != nil {
+			r.event("error", "Plan blob transfers: "+err.Error())
+		}
 	})
 	mux.HandleFunc("GET /ipfs/{cid}", func(w http.ResponseWriter, q *http.Request) {
 		id := q.PathValue("cid")
@@ -207,25 +219,63 @@ func (r *Repo) Sync(peers []Peer) error {
 	}
 	return r.sync(peers)
 }
+func interrupted(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+func (r *Repo) fetchHead(p Peer, current string) ([]byte, string, error) {
+	pack, id, err := r.request(r.ctx, p, "GET", "/v3/head", current, nil, 128<<20)
+	if interrupted(err) && r.ctx.Err() == nil {
+		r.event("waiting", "Fetch interrupted · retrying "+p.Name)
+		return r.request(r.ctx, p, "GET", "/v3/head", current, nil, 128<<20)
+	}
+	return pack, id, err
+}
+
+func (r *Repo) publishHead(p Peer, id string, pack []byte) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		_, _, err := r.request(r.ctx, p, "POST", "/v3/head", id, pack, 1024)
+		if !interrupted(err) || r.ctx.Err() != nil {
+			return err
+		}
+		r.event("waiting", "Publish interrupted · checking HEAD on "+p.Name)
+		_, remote, checkErr := r.fetchHead(p, id)
+		if checkErr != nil {
+			return fmt.Errorf("confirm HEAD on %s: %w", p.Name, checkErr)
+		}
+		if remote == id {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s did not confirm HEAD %.8s", p.Name, id)
+}
+
 func (r *Repo) sync(peers []Peer) (err error) {
 	r.event("info", fmt.Sprintf("Sync with %d selected peers", len(peers)))
+	start := time.Now()
 	defer func() {
-		if err != nil {
-			r.event("error", err.Error())
+		if err == nil {
+			r.event("done", fmt.Sprintf("Git sync complete · %d peers · %s", len(peers), time.Since(start).Round(time.Millisecond)))
 		}
 	}()
 	seen := map[string]string{}
 	for _, p := range peers {
 		r.event("info", "Fetching from "+p.Address)
 		current, _ := r.Heads()
-		pack, id, e := r.request(r.ctx, p, "GET", "/v3/head", current, nil, 128<<20)
+		pack, id, e := r.fetchHead(p, current)
 		if e != nil {
 			return e
 		}
 		seen[p.ID] = id
-		if id == "" || id == current {
+		if id == "" {
+			r.event("info", p.Name+" has no commits")
 			continue
 		}
+		if id == current {
+			r.event("done", fmt.Sprintf("%s up to date · %.8s", p.Name, id))
+			continue
+		}
+		r.event("info", fmt.Sprintf("Fetched %.8s from %s · %d metadata bytes", id, p.Name, len(pack)))
 		r.mu.Lock()
 		e = r.importChecked(id, pack)
 		if e == nil {
@@ -233,14 +283,35 @@ func (r *Repo) sync(peers []Peer) (err error) {
 		}
 		var conflicts *gitdb.ConflictPaths
 		if errors.As(e, &conflicts) {
-			r.conflictPaths = conflicts.Paths
+			r.conflicts.Store(conflicts)
 			r.conflict = id
+		}
+		if e == nil {
+			var merged string
+			merged, e = r.db.Ref("HEAD")
+			if e == nil {
+				r.registryHead.Store(&merged)
+			}
 		}
 		r.mu.Unlock()
 		if e != nil {
 			return e
 		}
 	}
+	// Every selected peer already reported this commit. No pack or Git scan is needed.
+	current, _ := r.Heads()
+	matches := true
+	for _, p := range peers {
+		if seen[p.ID] != current {
+			matches = false
+			break
+		}
+	}
+	if matches {
+		r.requestPlan()
+		return nil
+	}
+
 	r.mu.Lock()
 	id, e := r.db.Ref("HEAD")
 	var pack []byte
@@ -264,23 +335,25 @@ func (r *Repo) sync(peers []Peer) (err error) {
 		return nil
 	}
 	for _, p := range publish {
-		if _, _, e = r.request(r.ctx, p, "POST", "/v3/head", id, pack, 1024); e != nil {
-			return e
+		r.event("info", fmt.Sprintf("Publishing %.8s to %s · %d metadata bytes", id, p.Name, len(pack)))
+		if e = r.publishHead(p, id, pack); e != nil {
+			return fmt.Errorf("local HEAD %.8s, publish to %s: %w", id, p.Name, e)
 		}
 		r.event("done", "Published to "+p.Address)
 	}
 	return nil
 }
-func (r *Repo) Conflict() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.conflict != "" }
+func (r *Repo) Conflict() bool { return r.conflicts.Load() != nil }
 func (r *Repo) ConflictFiles() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.conflictPaths...)
+	if c := r.conflicts.Load(); c != nil {
+		return slices.Clone(c.Paths)
+	}
+	return nil
 }
 func (r *Repo) NoteVersions(p string) (string, string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !slices.Contains(r.conflictPaths, p) {
+	if !slices.Contains(r.ConflictFiles(), p) {
 		return "", "", errors.New("select a conflicting path")
 	}
 	if _, blob := FileType(p); blob {
@@ -302,7 +375,7 @@ func (r *Repo) ResolveEdited(side int, edits map[string][]byte) error {
 	}
 	for path, data := range edits {
 		_, blob := FileType(path)
-		if blob || !slices.Contains(r.conflictPaths, path) {
+		if blob || !slices.Contains(r.ConflictFiles(), path) {
 			return errors.New("edit a conflicting note")
 		}
 		if _, ptr, e := parseNode(data); ptr || e != nil {
@@ -313,14 +386,23 @@ func (r *Repo) ResolveEdited(side int, edits map[string][]byte) error {
 		return e
 	}
 	r.conflict = ""
-	r.conflictPaths = nil
+	r.conflicts.Store(nil)
+	head, err := r.db.Ref("HEAD")
+	if err != nil {
+		return err
+	}
+	r.registryHead.Store(&head)
 	r.revision.Add(1)
 	r.event("done", "Resolved Git conflict")
 	return r.planLocked()
 }
 
-// Remember the most recent explicit selection. Reconnects use this group only.
+// Keep the owner’s peer selection for the next manual sync.
 func (r *Repo) remember(group []Peer) error {
+	cfg := r.Config()
+	if slices.EqualFunc(cfg.Session, group, func(id string, p Peer) bool { return id == p.ID && slices.Contains(cfg.Peers, p) }) {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := r.cfg
@@ -339,64 +421,4 @@ func (r *Repo) remember(group []Peer) error {
 		c.Session = append(c.Session, p.ID)
 	}
 	return r.saveCfg(c)
-}
-func (r *Repo) watchConnections() {
-	ticker := time.NewTicker(20 * time.Second)
-	defer ticker.Stop()
-	previous := ""
-	online := false
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		c := r.Config()
-		key := strings.Join(c.Session, ",")
-		if key != previous {
-			online = false
-			previous = key
-		}
-		if len(c.Session) == 0 {
-			continue
-		}
-		var group []Peer
-		for _, id := range c.Session {
-			for _, p := range c.Peers {
-				if p.ID == id {
-					group = append(group, p)
-					break
-				}
-			}
-		}
-		if len(group) != len(c.Session) {
-			continue
-		}
-		ready := true
-		for _, p := range group {
-			ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
-			_, _, e := r.request(ctx, p, "GET", "/v3/tip", "", nil, 0)
-			cancel()
-			if e != nil {
-				ready = false
-				break
-			}
-		}
-		if !ready {
-			if online {
-				r.event("waiting", "Session peer disconnected")
-			}
-			online = false
-			continue
-		}
-		if online || !r.session.TryLock() {
-			continue
-		}
-		if strings.Join(r.Config().Session, ",") == key && !r.Conflict() {
-			r.event("info", "Session peers reachable")
-			_ = r.sync(group)
-		}
-		online = true
-		r.session.Unlock()
-	}
 }

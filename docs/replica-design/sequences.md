@@ -34,7 +34,7 @@ sequenceDiagram
     P-->>T: Send part of a blob, then disconnect
     T->>T: Retry with backoff, then stop at the retry limit
     Note over T: OLD_HEAD still points to the last complete sync
-    P->>T: Reconnect and exchange Git changes
+    P->>T: Request Git changes on manual sync
     T->>T: Compare OLD_HEAD with the new target
     T->>T: Reuse completed blobs and fetch missing blobs
     T->>T: Save the target as OLD_HEAD after verification
@@ -53,7 +53,7 @@ sequenceDiagram
     A-->>T: Read back the archive bytes
     T->>T: Verify the archive against the file node
     T->>T: Remove the node in Git if its hash still matches
-    P->>T: Reconnect and request Git changes
+    P->>T: Request Git changes on manual sync
     T-->>P: Send the removal commit
     P->>P: Integrate the removal and finish sync
     Note over P: The photo has left the repo. Its local bytes can remain.
