@@ -1,0 +1,30 @@
+name: Publish Android preview 1
+on:
+  push:
+    branches: [ci/v0.3-android-apk]
+    paths: [.github/workflows/publish-preview-1.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_REPO: UberDever/muh-disk
+      GH_TOKEN: ${{ github.token }}
+      APK_OBJECT: 0a5a487b775f7a0c938986074a386fdd45bcd92ae3a7cd30cb81c9336106ad5b
+      SOURCE_COMMIT: f302189761b0fc30db47f18d0ba00e6fd1559032f16bc180eb4141a72299917f
+      RELEASE_TAG: v0.3.0-preview.1
+    steps:
+      - name: Verify the local APK and publish it as a prerelease
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/blobs/$APK_OBJECT" --jq .content | base64 --decode > muh-disk.apk
+          echo '595409534e36789396e946f30eb43fe28eb703989b0f18ec0d4f90ce0df5fcc2  muh-disk.apk' > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release create "$RELEASE_TAG" --target "$SOURCE_COMMIT" \
+            --prerelease --latest=false --title 'muh-disk 0.3 Android preview 1' \
+            --notes "ARM64 development build for Android 11 or later. Built locally from $SOURCE_COMMIT." \
+            muh-disk.apk SHA256SUMS
