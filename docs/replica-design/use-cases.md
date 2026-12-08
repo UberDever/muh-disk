@@ -8,9 +8,10 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 
 **Main flow**
 
-1. The app stores each new blob before it creates the file node.
-2. The owner confirms additions and removals. The app commits the notes and file nodes.
-3. The app starts a sync with the available peers (UC2).
+1. The owner edits ordinary files in the shared repository folder.
+2. **Stage all** stages new, changed, and missing files. In **Browse**, the owner can change that selection by path.
+3. The app stores each staged blob and its file node. On commit, the app publishes the staged notes and file nodes to the local Git history.
+4. The app starts a sync with the selected peers (UC2).
 
 **Alternative.** The owner can commit offline. An empty commit requests another sync, including another attempt to fetch missing blobs.
 

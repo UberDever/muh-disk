@@ -44,17 +44,30 @@ def label_position(shot, label, page_mode):
     return None
 
 
+def rendered_text(raw):
+    width, height, pixel_format = struct.unpack_from("<III", raw)
+    if pixel_format != 1:
+        raise RuntimeError(f"Expected RGBA screenshot, got format {pixel_format}")
+    pixels = memoryview(raw)[-4 * width * height:]
+    # Both dark text on aqua buttons and light text on the dark surface
+    # become black on white. Keep screen coordinates unchanged for taps.
+    mask = bytes(0 if (32 < g < 172 and 100 * r < 68 * g)
+                 or (r > 145 and g - r < 58) else 255
+                 for r, g in zip(pixels[::4], pixels[1::4]))
+    return f"P5\n{width} {height}\n255\n".encode() + mask
+
+
 def wait_for(label):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        shot = adb("exec-out", "screencap", "-p")
+        shot = rendered_text(adb("exec-out", "screencap"))
         # A filled button and a plain heading can need different segmentation.
         for mode in ("3", "6", "11"):
             point = label_position(shot, label, mode)
             if point:
                 return point
         time.sleep(1)
-    Path(os.getenv("TMPDIR", "/tmp"), "muh-disk-launch.png").write_bytes(shot)
+    Path(os.getenv("TMPDIR", "/tmp"), "muh-disk-launch.png").write_bytes(adb("exec-out", "screencap", "-p"))
     raise RuntimeError(f"Screen did not show {label!r}")
 
 

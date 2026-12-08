@@ -173,6 +173,8 @@ func contentID(b []byte) (string, error) {
 
 // Keep links out of the virtual tree. os.Root also confines each operation
 // if another process replaces a parent directory during the operation.
+var errFileType = errors.New("path has a different file type")
+
 func diskID(root *os.Root, p string) (string, error) {
 	if !safePath(p) {
 		return "", fmt.Errorf("invalid file path %q", p)
@@ -186,7 +188,7 @@ func diskID(root *os.Root, p string) (string, error) {
 			return "", err
 		}
 		if !info.IsDir() {
-			return "", fmt.Errorf("%s is not a directory", d)
+			return "", fmt.Errorf("%s: %w", d, errFileType)
 		}
 	}
 	st, err := root.Lstat(p)
@@ -197,7 +199,7 @@ func diskID(root *os.Root, p string) (string, error) {
 		return "", err
 	}
 	if !st.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", p)
+		return "", fmt.Errorf("%s: %w", p, errFileType)
 	}
 	f, err := root.Open(p)
 	if err != nil {
@@ -608,16 +610,12 @@ func (r *Repo) FileAction(p, action string) error {
 	case action == "Remove" && state == Present:
 		d.Remove = true
 	case action == "Restore" && state == Removed && tracked:
-		if id == "" {
-			err = r.writeEntry(root, p, b, "")
-		}
+
 		keep = false
 	case action == "Unstage" && (s.drafts[p].Staged && !s.drafts[p].Remove):
 		keep = false
 	case action == "Delete" && (state == Removed || state == Unstaged):
-		if id != "" {
-			err = root.Remove(p)
-		}
+
 		d.Remove = true
 		keep = tracked
 	default:
@@ -627,6 +625,24 @@ func (r *Repo) FileAction(p, action string) error {
 		return err
 	}
 	err = r.saveReview(s.head, func(m map[string]Draft) error {
+		// Check HEAD before applying an action to the user's file.
+		switch {
+		case action == "Restore" && id == "":
+			if err := r.writeEntry(root, p, b, ""); err != nil {
+				return err
+			}
+		case action == "Delete" && id != "":
+			now, err := diskID(root, p)
+			if err != nil {
+				return err
+			}
+			if now != id {
+				return fmt.Errorf("%s changed before deletion", p)
+			}
+			if err := root.Remove(p); err != nil {
+				return err
+			}
+		}
 		if keep {
 			m[p] = d
 		} else {
@@ -692,6 +708,9 @@ func (r *Repo) reconcile() error {
 			continue
 		}
 		current, err := diskID(root, p)
+		if err != nil && !errors.Is(err, errFileType) {
+			return err
+		}
 		if err == nil && current == old {
 			if err = root.Remove(p); err != nil {
 				return err
@@ -725,6 +744,12 @@ func (r *Repo) reconcile() error {
 			continue
 		}
 		current, err := diskID(root, p)
+		if errors.Is(err, errFileType) {
+			r.event("waiting", "Kept local file type · "+p)
+			baseline[p] = want
+			changed = true
+			continue
+		}
 		if err != nil {
 			return err
 		}

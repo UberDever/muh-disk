@@ -37,6 +37,7 @@ def locate(text, editor=False):
 
 
 def click(text, editor=False):
+    print(f"Tap {text}", flush=True)
     x, y = locate(text, editor)
     shell("input", "tap", str(x), str(y))
 
