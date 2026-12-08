@@ -1,0 +1,22 @@
+name: Upload signed Android preview 6
+on:
+  push:
+    branches: [ci/v0.3-android-apk]
+    paths: [.github/workflows/publish-preview-6.yml]
+permissions:
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      GH_REPO: UberDever/muh-disk
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify and upload the locally built APK
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/blobs/c9070bc9be4fa0835ee33be533fb52b22e4ffeaae4cb37c3ff234382b03c0814" --jq .content | base64 --decode > muh-disk.apk
+          echo "c82937d260f26365cbba644346bf9e78ebcadbe327414c57702e61a75c471aa2  muh-disk.apk" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release upload v0.3.0-preview.6 muh-disk.apk SHA256SUMS
