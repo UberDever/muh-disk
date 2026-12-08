@@ -299,6 +299,7 @@ func Open(root string) (*Engine, error) {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	e := &Engine{root: root, statePath: path, identity: identity, node: n, state: s, serial: make(chan struct{}, 1), activeJobs: map[string]*transferAttempt{}, pulls: map[*pullBatch]struct{}{}, progress: map[string]transferProgress{}, serviceCtx: ctx, stop: stop}
+	n.SetPeerNames(func() string { return e.view().Name }, e.rememberPeerName)
 	if err = e.CheckIdentity(); err != nil {
 		e.Close()
 		return nil, err
@@ -353,6 +354,24 @@ func (e *Engine) update(fn func(*record)) error {
 	e.state = s
 	e.mu.Unlock()
 	return nil
+}
+
+// Names are optional display hints. Only an existing pairing may be updated.
+func (e *Engine) rememberPeerName(id, name string) {
+	for _, p := range e.view().Peers {
+		if p.ID == id && p.Name != name {
+			// A later metadata contact retries a failed cache write.
+			_ = e.update(func(s *record) {
+				for i := range s.Peers {
+					if s.Peers[i].ID == id {
+						s.Peers[i].Name = name
+						break
+					}
+				}
+			})
+			return
+		}
+	}
 }
 
 // State records are immutable after publication by update.
@@ -418,9 +437,9 @@ func (e *Engine) snapshot(includeReceipts bool) (Status, error) {
 	for _, peer := range s.Peers {
 		if tip := s.Incoming[peer.ID]; tip.Commit != "" && tip.Commit != s.Applied[peer.ID] {
 			if s.ReviewIncoming[peer.ID] == tip.Commit {
-				v.Pending = append(v.Pending, "review incoming metadata from "+peer.Address+" with repo fetch")
+				v.Pending = append(v.Pending, "review incoming metadata from "+peer.Label()+" with repo fetch")
 			} else {
-				v.Pending = append(v.Pending, "incoming metadata from "+peer.Address)
+				v.Pending = append(v.Pending, "incoming metadata from "+peer.Label())
 			}
 		}
 	}

@@ -106,10 +106,10 @@ func TestRemovePeerFromList(t *testing.T) {
 	}
 	cmd("repo", "create", "--port", availableTestPort(t))
 	id := strings.Repeat("a", 64)
-	cmd("repo", "peer", "pair", "192.168.0.124:4771#"+id)
+	cmd("repo", "peer", "pair", "Phone #2\t192.168.0.124:4771#"+id)
 	cmd("repo", "peer", "pair", "192.168.0.125:4771#"+id)
 	listed := cmd("repo", "peer", "list")
-	if listed != "192.168.0.125:4771#"+id {
+	if listed != "Phone #2\t192.168.0.125:4771#"+id {
 		t.Fatal(listed)
 	}
 	other := strings.Repeat("b", 64)

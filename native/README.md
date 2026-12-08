@@ -110,7 +110,7 @@ Exact paths are relative to the worktree root.
 
 Several addresses carrying the same fingerprint are different ways to reach the same device on this repo. Choose one reachable address for that device. **Peers trusted by this repository** lists the distinct devices you have added.
 
-Pair each device that should exchange files directly. For a phone, laptop and tablet, add and verify the other two addresses on each device. `muh-disk repo peer list` shows the directly trusted peers for the current repo.
+Pair each device that should exchange files directly. For a phone, laptop and tablet, add and verify the other two addresses on each device. `muh-disk repo peer list` shows each trusted peer’s device name and pairing address. Pairing by IP or exchanging metadata learns the name. Older peers show their address until they advertise a name. Change yours with `muh-disk repo update --device NAME`.
 
 ## Working offline
 

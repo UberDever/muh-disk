@@ -311,9 +311,9 @@ func (e *Engine) runAutomatic(ctx context.Context, available []content.Peer, slo
 	for _, peer := range sources {
 		if err := e.fetchScheduled(ctx, peer, slot, finishing); err != nil {
 			if errors.Is(err, gitstore.ErrNeedsReview) {
-				result.review = append(result.review, fmt.Sprintf("%s: %v", peer.Address, err))
+				result.review = append(result.review, fmt.Sprintf("%s: %v", peer.Label(), err))
 			} else {
-				failures = append(failures, fmt.Errorf("%s: %w", peer.Address, err))
+				failures = append(failures, fmt.Errorf("%s: %w", peer.Label(), err))
 			}
 		}
 	}

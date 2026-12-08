@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"gioui.org/font"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op/paint"
@@ -204,7 +203,6 @@ func (p *panel) repositoryRow(g layout.Context, root string) {
 	if problem == "" {
 		return
 	}
-	p.label(problem, 14, errorColor, font.Normal)
 	if port > 0 {
 		p.button(g, "port-"+root, "Assign a free port", false, enabled, func() { p.repairPort(root, 0) })
 	} else {

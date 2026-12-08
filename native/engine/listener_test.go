@@ -89,3 +89,31 @@ func TestCancelledServeReleasesPreboundListener(t *testing.T) {
 		t.Fatalf("Listen with cancelled context: %v", err)
 	}
 }
+
+func TestPeerNamesFollowAuthenticatedMetadata(t *testing.T) {
+	a, b := onlinePair(t)
+	ctx := t.Context()
+	stored := a.view().Peers[0]
+	probe, err := content.ProbePeer(ctx, stored.Address)
+	check(t, err)
+	if probe.Name != "pixel" || probe.ID != b.node.ID() || a.view().Peers[0].Name != "" {
+		t.Fatalf("unexpected discovery or changed pairing: %+v", probe)
+	}
+	for _, name := range []string{"pixel", "Pixel #2 📱"} {
+		testCommand(t, ctx, b, "repo", "update", "--device", name)
+		_, err := a.node.Head(ctx, stored)
+		check(t, err)
+		got := testCommand(t, ctx, a, "peer", "list")
+		parsed, err := content.ParseInvitation(got)
+		check(t, err)
+		if parsed.Name != name || parsed.Address != stored.Address || parsed.ID != stored.ID || b.view().Peers[0].Name != "laptop" {
+			t.Fatalf("peer list %q, receiver cached %+v", got, b.view().Peers)
+		}
+	}
+	testCommand(t, ctx, a, "peer", "pair", stored.ListEntry())
+	onDisk, err := readRecord(a.statePath)
+	check(t, err)
+	if got := onDisk.Peers[0].Name; got != "Pixel #2 📱" {
+		t.Fatalf("saved name after re-pair: %q", got)
+	}
+}

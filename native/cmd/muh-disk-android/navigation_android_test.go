@@ -52,7 +52,7 @@ func TestDashboardAndScopedLinks(t *testing.T) {
 func TestReceiveFilesKeepsOnlySelectedRepoAndFilter(t *testing.T) {
 	a := &session{ctx: context.Background(), root: "/a"}
 	b := &session{ctx: context.Background(), root: "/b"}
-	p := &panel{page: "repo", current: a, window: new(app.Window), hold: true}
+	p := &panel{runtime: &repoRuntime{}, page: "repo", current: a, window: new(app.Window), hold: true}
 	p.goTo("blobs")
 	if p.blobTag != "pending" || p.blobsLoaded {
 		t.Fatal("wanted a fresh pending view")
@@ -69,6 +69,12 @@ func TestReceiveFilesKeepsOnlySelectedRepoAndFilter(t *testing.T) {
 		t.Fatal("old result replaced the all filter")
 	}
 	result.blobTag = "all"
+	result.err = errors.New("list failed")
+	p.accept(result)
+	p.accept(result)
+	if events := p.runtime.events.list(a.root); len(events) != 1 || events[0].text != "list failed" {
+		t.Fatalf("refresh errors in bottom log: %+v", events)
+	}
 	result.err = nil
 	p.accept(result)
 	if !p.blobsLoaded {
@@ -121,5 +127,21 @@ func TestLocalRemovalReviewPreservesOtherChoices(t *testing.T) {
 	p.goTo("repo")
 	if p.preparedRemoval != nil || p.removeArmed != "" || p.reviewed {
 		t.Fatal("removal survived leaving review")
+	}
+}
+
+func TestScopedRepositoryActions(t *testing.T) {
+	p := &panel{current: &session{}, theme: material.NewTheme(), buttons: make(map[string]*widget.Clickable)}
+	p.blobs(layout.Context{})
+	if p.buttons["receive-bulk"] == nil || p.buttons["nav-jobs"] != nil {
+		t.Fatal("unexpected actions on Receive files")
+	}
+	p.settings(layout.Context{})
+	if p.buttons["close"] != nil || p.buttons["detach"] == nil {
+		t.Fatal("unexpected repository settings actions")
+	}
+	p.overview(layout.Context{})
+	if p.buttons["nav-jobs"] == nil {
+		t.Fatal("repository jobs disappeared from the repository")
 	}
 }

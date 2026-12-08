@@ -110,8 +110,6 @@ func (r outcome) logResult(history *eventHistory, root string) {
 			kind, msg = logDetail, "Ready to confirm local removal · "+r.removePath
 		case r.review:
 			msg = counted(len(r.changes), "local change")
-		case r.closed:
-			kind, msg = logDetail, "Repository deselected"
 		default:
 			kind, msg = logDetail, "Completed"
 		}
@@ -196,19 +194,6 @@ func (p *panel) open(root, name string, port int, create bool, destination, pare
 			msg = "Created repository"
 		}
 		return outcome{session: s, opened: true, status: st, locations: v, registry: true, destination: destination, parent: parent, text: msg, err: startErr}
-	})
-}
-
-// Deselecting or navigating to another repository never cancels its worker.
-func (p *panel) closeRepo() {
-	s := p.current
-	if s == nil || p.busy != "" {
-		return
-	}
-	p.busy = "Deselecting repository…"
-	p.changePlaces(s.root, func(v places) outcome {
-		v, err := v.remember("", "")
-		return outcome{closed: err == nil, session: s, locations: v, registry: err == nil, err: err}
 	})
 }
 
@@ -453,9 +438,11 @@ func (p *panel) accept(r outcome) {
 			p.nextPoll = time.Time{}
 			return
 		}
-		p.refreshError = ""
-		if r.err != nil && !errors.Is(r.err, context.Canceled) {
+		if r.err == nil {
+			p.refreshError = ""
+		} else if !errors.Is(r.err, context.Canceled) && p.refreshError != r.err.Error() {
 			p.refreshError = r.err.Error()
+			p.repos().events.add(r.session.root, logError, p.refreshError)
 		}
 		if r.blobTag != "" {
 			p.listedBlobs = r.blobs

@@ -362,12 +362,12 @@ func confirmPeer(ctx context.Context, address string, diag io.Writer) (string, e
 		address = net.JoinHostPort(strings.Trim(address, "[]"), strconv.Itoa(engine.DefaultPort))
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	id, err := content.Probe(probeCtx, address)
+	peer, err := content.ProbePeer(probeCtx, address)
 	cancel()
 	if err != nil {
 		return "", fmt.Errorf("read peer identity at %s: %w", address, err)
 	}
-	fmt.Fprintf(diag, "Peer %s fingerprint:\n%s\nCompare this with whoami on the other device. Trust this peer? [y/N] ", address, id)
+	fmt.Fprintf(diag, "Peer %s fingerprint:\n%s\nCompare this with whoami on the other device. Trust this peer? [y/N] ", peer.Label(), peer.ID)
 	reply := make(chan string, 1)
 	go func() {
 		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -381,7 +381,7 @@ func confirmPeer(ctx context.Context, address string, diag io.Writer) (string, e
 			return "", errors.New("pairing cancelled")
 		}
 	}
-	return address + "#" + id, nil
+	return peer.ListEntry(), nil
 }
 
 func joinRoot(root, path string) string {

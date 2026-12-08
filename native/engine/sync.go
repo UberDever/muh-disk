@@ -79,7 +79,7 @@ func (e *Engine) fetch(ctx context.Context) error {
 	var failures []error
 	for _, p := range e.view().Peers {
 		if log := TraceSink(ctx); log != nil {
-			log("Fetching from " + p.Address)
+			log("Fetching from " + p.Label())
 		}
 		// A push deposits the pack at this receiver. It can be integrated after its sender goes offline.
 		s := e.view()
@@ -104,12 +104,12 @@ func (e *Engine) fetch(ctx context.Context) error {
 		done()
 		if err != nil {
 			if !hadNew {
-				failures = append(failures, peerIOError{fmt.Errorf("fetch from %s: %w", p.Address, err)})
+				failures = append(failures, peerIOError{fmt.Errorf("fetch from %s: %w", p.Label(), err)})
 			}
 			continue
 		}
 		if err = e.integrate(ctx, p.ID, tip, []content.Peer{p}, false); err != nil {
-			return fmt.Errorf("integrate metadata from %s: %w", p.Address, err)
+			return fmt.Errorf("integrate metadata from %s: %w", p.Label(), err)
 		}
 	}
 	return errors.Join(failures...)
@@ -147,13 +147,13 @@ func (e *Engine) publishTo(ctx context.Context, peers []content.Peer, slot int64
 			continue
 		}
 		if log := TraceSink(ctx); log != nil {
-			log("Publishing " + head + " to " + p.Address)
+			log("Publishing " + head + " to " + p.Label())
 		}
 		call, done := context.WithTimeout(ctx, 90*time.Second)
 		err = e.node.Announce(call, p, tip)
 		done()
 		if err != nil {
-			failures = append(failures, peerIOError{fmt.Errorf("publish to %s: %w", p.Address, err)})
+			failures = append(failures, peerIOError{fmt.Errorf("publish to %s: %w", p.Label(), err)})
 			continue
 		}
 		if err = e.update(func(s *record) {
@@ -299,11 +299,11 @@ func (e *Engine) receivePublished(ctx context.Context, s record) error {
 			return err
 		}
 		if log := TraceSink(ctx); log != nil {
-			log("Integrating incoming " + tip.Commit + " from " + peer.Address)
+			log("Integrating incoming " + tip.Commit + " from " + peer.Label())
 		}
 		err := e.integrate(ctx, peer.ID, tip, nil, true)
 		if err != nil && !errors.Is(err, gitstore.ErrNeedsReview) {
-			failures = append(failures, fmt.Errorf("receive metadata from %s: %w", peer.Address, err))
+			failures = append(failures, fmt.Errorf("receive metadata from %s: %w", peer.Label(), err))
 			continue
 		}
 		save := e.update(func(next *record) {

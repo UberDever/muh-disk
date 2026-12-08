@@ -34,7 +34,7 @@ var commands = []usage{
 	{"repo resolve", "ID local|peer", "Resolve the indicated integration conflict by choosing the local or peer version. See repo status for conflicts."},
 	{"whoami", "", "Show this repo's device identity and LAN pairing addresses. Give one reachable address to a peer."},
 	{"repo peer pair", "IP[:PORT] | HOST:PORT#ID", "Enter an IP (default port 4771) or HOST:PORT and compare fingerprints. For a device with multiple repos, copy the full invitation from whoami in the matching repo. Pair both directions and keep the peer's daemon or Android app available."},
-	{"repo peer list", "", "List trusted peers as HOST:PORT#ID. Copy a line to use with repo peer remove."},
+	{"repo peer list", "", "List trusted peers with their device names and HOST:PORT#ID. Names appear after pairing by IP or exchanging metadata."},
 	{"repo peer remove", "ID | HOST:PORT#ID", "Remove trust for this device ID. Paste its full line from repo peer list or just the fingerprint after #. To update a peer's address, use repo peer pair with its current invitation."},
 	{"repo update mime list", "", "List this repo’s file types routed to blob storage. New repos select images, video, audio and application/octet-stream. The size threshold also applies."},
 	{"repo update mime set-defaults", "", "Restore the built-in blob MIME rules for this repo. Your size threshold and retention setting stay in place. Commit on the device holding the files to apply the new rules."},

@@ -77,14 +77,12 @@ func (p *panel) daemonControls(g layout.Context) {
 	now := time.Now()
 	if !now.Before(p.daemonNext) {
 		state, err := daemonState()
-		p.daemonStatus, p.daemonDetail = state, ""
-		daemonIssue.Lock()
-		if err == nil && state == "running" {
-			err = daemonIssue.err
-		}
-		daemonIssue.Unlock()
-		if err != nil {
+		p.daemonStatus = state
+		if err == nil {
+			p.daemonDetail = ""
+		} else if p.daemonDetail != err.Error() {
 			p.daemonDetail = err.Error()
+			p.repos().events.add("", logError, p.daemonDetail)
 		}
 		if state == "running" || state == "starting" {
 			allowed, checkErr := daemonNotificationsEnabled()
@@ -108,9 +106,6 @@ func (p *panel) daemonControls(g layout.Context) {
 		status, action, enable = "Daemon inactive", "Start daemon", true
 	}
 	p.note(status)
-	if p.daemonDetail != "" {
-		p.label(p.daemonDetail, 14, errorColor, 0)
-	}
 	if p.notificationsBlocked {
 		p.note("Android is hiding the daemon notification.")
 	}
@@ -157,9 +152,6 @@ func (p *panel) scheduleControls(g layout.Context) {
 				stamp = last.Format("2 Jan 2006, 15:04 -07:00")
 			}
 			p.note("Last run · " + stamp)
-		}
-		if schedule.Detail != "" {
-			p.note(schedule.Detail)
 		}
 	}
 	p.field("Local time (24 hour)", "03:00", &p.scheduleTime)

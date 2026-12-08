@@ -229,7 +229,8 @@ func (routes lanRoutes) candidates(ctx context.Context, p content.Peer) []conten
 	for _, ip := range ips {
 		ip = ip.Unmap()
 		if slices.ContainsFunc(routes, func(r lanRoute) bool { return r.accepts(ip) }) {
-			out = append(out, content.Peer{ID: p.ID, Address: net.JoinHostPort(ip.String(), port)})
+			p.Address = net.JoinHostPort(ip.String(), port)
+			out = append(out, p)
 		}
 	}
 	return out

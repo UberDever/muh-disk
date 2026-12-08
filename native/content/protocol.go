@@ -43,12 +43,12 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 		ln.Close()
 		return errors.New("incomplete peer handlers")
 	}
-	allowed := func(r *http.Request) bool {
+	trustedPeer := func(r *http.Request) (string, bool) {
 		if r.TLS == nil || len(r.TLS.PeerCertificates) != 1 {
-			return false
+			return "", false
 		}
 		id, err := certID(r.TLS.PeerCertificates[0])
-		return err == nil && h.Allow(id)
+		return id, err == nil && h.Allow(id)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ipfs/{cid}", func(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +68,7 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 		}
 		// Reading a retained block can take time. Check again before sending
 		// the bytes in case the worktree or its peer list changed meanwhile.
-		if !allowed(r) {
+		if _, ok := trustedPeer(r); !ok {
 			http.Error(w, "repository or pairing changed", http.StatusForbidden)
 			return
 		}
@@ -118,15 +118,17 @@ func (n *Node) Serve(ctx context.Context, ln net.Listener, h Hooks) error {
 	})
 	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if metadataEndpoint(r.URL.Path) {
-			// Discovery can check the format before either user grants trust.
+			// Discovery shows the name and format before the user grants trust.
+			n.advertiseName(w.Header())
 			w.Header().Set(metadataformat.HTTPHeader, metadataformat.Current)
 		}
-		if allowed(r) {
+		if id, ok := trustedPeer(r); ok {
 			if metadataEndpoint(r.URL.Path) {
 				if err := checkFormatHeader(r.Header); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
 				}
+				n.learnName(id, r.Header)
 			}
 			mux.ServeHTTP(w, r)
 			return
@@ -159,16 +161,20 @@ func (n *Node) request(ctx context.Context, p Peer, method, path string, body io
 	}
 	metadata := metadataEndpoint(req.URL.Path)
 	if metadata {
+		n.advertiseName(req.Header)
 		req.Header.Set(metadataformat.HTTPHeader, metadataformat.Current)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
+	if metadata {
+		n.learnName(p.ID, resp.Header) // The transport already verified the pinned key.
+	}
 	if resp.StatusCode/100 != 2 {
 		defer resp.Body.Close()
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("peer %s: %s: %s", p.Address, resp.Status, strings.TrimSpace(string(detail)))
+		return nil, fmt.Errorf("peer %s: %s: %s", p.Label(), resp.Status, strings.TrimSpace(string(detail)))
 	}
 	if metadata {
 		if err := checkFormatHeader(resp.Header); err != nil {
@@ -215,7 +221,7 @@ func (n *Node) fetchBlock(ctx context.Context, p Peer, c cid.Cid, root string) (
 	defer cancel(nil)
 	idle := n.blockIdleTimeout
 	timer := time.AfterFunc(idle, func() {
-		cancel(fmt.Errorf("peer %s sent no block data for %s", p.Address, idle))
+		cancel(fmt.Errorf("peer %s sent no block data for %s", p.Label(), idle))
 	})
 	defer timer.Stop()
 	resp, err := n.request(ctx, p, http.MethodGet, "/ipfs/"+c.String()+"?format=raw&root="+url.QueryEscape(root), nil)

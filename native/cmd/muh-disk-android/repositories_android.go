@@ -16,9 +16,6 @@ func (p *panel) home(g layout.Context) {
 	case "open":
 		p.title("Open existing folder")
 	}
-	if p.busy != "" && p.viewGeneration == p.busyView {
-		p.note(p.busy)
-	}
 	if p.page == "create" || p.page == "open" {
 		p.repositoryForm(g)
 		return

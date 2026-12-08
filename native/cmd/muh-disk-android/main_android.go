@@ -83,7 +83,7 @@ type panel struct {
 	viewDone                                                 chan struct{}
 	startOnFrame                                             bool
 	defaultFolder                                            string
-	showPattern, showStorage                                 bool
+	showPattern                                              bool
 	blobTag                                                  string
 	listedBlobs                                              []catalog.Blob
 	blobsLoaded                                              bool
@@ -205,7 +205,7 @@ func (p *panel) goTo(page string) {
 		p.mime.SetText("")
 		p.mimeList, _ = catalog.MIMERules(p.state.Rules.MIME)
 	}
-	p.showPattern, p.showStorage = false, false
+	p.showPattern = false
 	if page == "blobs" || from == "blobs" {
 		p.selectBlobTag("pending")
 	}
@@ -301,17 +301,11 @@ func (p *panel) nav(g layout.Context, page, title string) {
 func (p *panel) repoPage(g layout.Context) {
 	p.title(pageTitle(p.page))
 	p.note(p.state.Root)
-	if p.busy != "" && p.busyView == p.viewGeneration {
-		p.label(p.busy, 15, accentColor, font.Medium)
-		if p.interrupt != nil {
-			p.button(g, "stop", "Stop this operation", false, true, func() {
-				p.interrupt()
-				p.hold = true
-			})
-		}
-	}
-	if p.refreshError != "" && (p.page == "repo" || p.page == "settings") {
-		p.label("Could not refresh repository status. "+p.refreshError, 14, errorColor, font.Normal)
+	if p.busy != "" && p.busyView == p.viewGeneration && p.interrupt != nil {
+		p.button(g, "stop", "Stop this operation", false, true, func() {
+			p.interrupt()
+			p.hold = true
+		})
 	}
 	switch p.page {
 	case "whoami":
@@ -366,9 +360,6 @@ func counted(n int, noun string) string {
 func (p *panel) overview(g layout.Context) {
 	p.note(strings.Join([]string{p.state.Name, counted(len(p.state.Peers), "peer"), counted(len(p.state.Blobs), "media file")}, "  ·  "))
 
-	if len(p.state.Pending) > 0 {
-		p.note("Pending: " + strings.Join(p.state.Pending, ", "))
-	}
 	if p.current.retrying() {
 		p.button(g, "stop-retries", "Stop background retries", false, true, func() {
 			p.hold = true
@@ -377,11 +368,6 @@ func (p *panel) overview(g layout.Context) {
 		})
 	} else if p.hold && p.current.repo.HasBackgroundWork() {
 		p.button(g, "start-retries", "Resume queued work", false, p.busy == "", p.resumeWork)
-	}
-	if issue := p.current.backgroundIssue(); issue != "" {
-		p.label(issue, 14, errorColor, font.Normal)
-	} else if p.state.LastError != "" {
-		p.label(p.state.LastError, 14, errorColor, font.Normal)
 	}
 	p.button(g, "review", "Status and commit", true, p.busy == "", func() { p.enterPage("review", "repo"); p.run("Checking local changes…", false, "repo", "review") })
 	p.act(g, "sync", "Sync metadata with peers", false, true, "repo", "sync")
@@ -404,7 +390,6 @@ func (p *panel) overview(g layout.Context) {
 func (p *panel) peers(g layout.Context) {
 	_, listenerError, _ := p.repos().info(p.state.Root)
 	if listenerError != "" {
-		p.label(listenerError, 14, errorColor, font.Normal)
 		p.note("Open Manage repos to see listener options for this folder.")
 	}
 	p.heading("Add a peer")
@@ -414,10 +399,10 @@ func (p *panel) peers(g layout.Context) {
 	if p.probeText != input {
 		p.foundPeer = ""
 	}
-	if p.foundPeer != "" {
-		_, id, _ := strings.Cut(p.foundPeer, "#")
+	if peer, err := content.ParseInvitation(p.foundPeer); err == nil {
+		p.note(peer.Label())
 		p.note("Compare this ID with the device ID on the peer’s screen.")
-		p.note(id)
+		p.note(peer.ID)
 		p.button(g, "trust", "Trust this peer", true, p.busy == "", func() {
 			p.run("Pairing peer…", true, "peer", "pair", p.foundPeer)
 		})
@@ -445,7 +430,7 @@ func (p *panel) peers(g layout.Context) {
 		p.note("No peers paired with this repository yet.")
 	}
 	for _, peer := range p.state.Peers {
-		p.label(peer.Address, 16, textColor, font.Medium)
+		p.label(peer.Label(), 16, textColor, font.Medium)
 		p.note(peer.ID)
 		p.button(g, "history-"+peer.ID, "History options", false, p.busy == "", func() {
 			if p.historyPeer == peer.ID {
@@ -459,7 +444,7 @@ func (p *panel) peers(g layout.Context) {
 			p.note("Use this peer’s most recently fetched history.")
 			p.act(g, "rebase-"+peer.ID, "Rebase local commits onto peer", false, true, "repo", "rebase", peer.ID)
 			if p.resetPeer == peer.ID {
-				p.note("Reset this repository to the fetched history from " + peer.Address + "? This changes the checked-out files and branch. The current commit is saved under a recovery ref.")
+				p.note("Reset this repository to the fetched history from " + peer.Label() + "? This changes the checked-out files and branch. The current commit is saved under a recovery ref.")
 				p.button(g, "reset-confirm-"+peer.ID, "Confirm reset", false, p.busy == "", func() {
 					p.resetPeer = ""
 					p.run("Resetting to peer history…", true, "repo", "reset", peer.ID)
@@ -469,7 +454,7 @@ func (p *panel) peers(g layout.Context) {
 				p.button(g, "reset-"+peer.ID, "Reset to peer history…", false, p.busy == "", func() { p.resetPeer = peer.ID })
 			}
 		}
-		p.act(g, "rm-"+peer.ID, "Remove "+peer.Address, false, false, "peer", "remove", peer.ID)
+		p.act(g, "rm-"+peer.ID, "Remove "+peer.Label(), false, false, "peer", "remove", peer.ID)
 	}
 }
 func (p *panel) localInvitations(g layout.Context) {
@@ -509,11 +494,11 @@ func (p *panel) findPeer(input string) {
 	deliver := p.foregroundResult(s.root)
 	go func() {
 		defer cancel()
-		id, err := content.Probe(ctx, address)
+		peer, err := content.ProbePeer(ctx, address)
 		r := outcome{session: s, err: err}
 		if err == nil {
-			r.foundPeer, r.probeText = address+"#"+id, input
-			r.text = "Peer found at " + address
+			r.foundPeer, r.probeText = peer.ListEntry(), input
+			r.text = "Found peer · " + peer.Label()
 		}
 		deliver(r)
 	}()
@@ -644,7 +629,6 @@ func (p *panel) blobs(g layout.Context) {
 	}
 	p.button(g, "receive-bulk", label, true, p.busy == "" && len(p.listedBlobs) > 0, func() { queue(label) })
 	p.button(g, "blob-filter", toggle, false, true, func() { p.selectBlobTag(next) })
-	p.nav(g, "jobs", "Repository jobs")
 	p.disclosure(g, "pattern", "Receive by filename pattern", "Hide filename pattern", &p.showPattern)
 	if p.showPattern {
 		p.field("Filename pattern", "*.jpg", &p.receivePattern)
@@ -659,7 +643,7 @@ func (p *panel) blobs(g layout.Context) {
 	p.heading(heading)
 	switch {
 	case p.refreshError != "":
-		p.label(p.refreshError, 14, errorColor, font.Normal)
+		return
 	case !p.blobsLoaded:
 		p.note("Checking files…")
 	case len(p.listedBlobs) == 0 && pending:
@@ -673,34 +657,6 @@ func (p *panel) blobs(g layout.Context) {
 	}
 }
 
-func (p *panel) localStorage(g layout.Context) {
-	if len(p.state.LocalFiles) > 0 {
-		p.disclosure(g, "local-storage", "Show local storage", "Hide local storage", &p.showStorage)
-		if !p.showStorage {
-			return
-		}
-		for _, file := range p.state.LocalFiles {
-			p.label(file.Path, 16, textColor, font.Medium)
-			p.note(file.CID)
-			if !file.ExpiredAt.IsZero() {
-				p.note("Local copy removed · " + formatLocalTime(file.ExpiredAt))
-			}
-			if !file.Pulled && file.ExpiredAt.IsZero() && !file.StagedAt.IsZero() {
-				switch ttl := p.state.Rules.OriginalTTL; {
-				case ttl < 0:
-					p.note("Local retention · eligible for immediate cleanup")
-				case ttl > 0:
-					p.note("Local retention deadline · " + formatLocalTime(file.StagedAt.Add(ttl)))
-				}
-			}
-			if file.Released {
-				p.note("Staged copy released")
-			} else if !file.StagedAt.IsZero() {
-				p.note("Staged for delivery · " + formatLocalTime(file.StagedAt))
-			}
-		}
-	}
-}
 func (p *panel) jobs(g layout.Context) {
 	now := time.Now()
 	if !now.Before(p.nextJobPoll) {
@@ -731,8 +687,8 @@ func (p *panel) jobs(g layout.Context) {
 		found = true
 		if j.Metadata != "" {
 			p.label(j.Name()+" · "+j.State, 16, textColor, font.Medium)
-			if detail := j.Detail(); detail != "" {
-				p.note(detail)
+			if !j.RetryAt.IsZero() {
+				p.note("Next retry · " + formatLocalTime(j.RetryAt))
 			}
 		} else {
 			p.transferRow(g, p.current, j)
@@ -783,9 +739,6 @@ func (p *panel) transferRow(g layout.Context, s *session, j engine.Job) {
 		p.note("Cancelled")
 	default:
 		p.note(j.State)
-	}
-	if j.Error != "" {
-		p.label(j.Error, 14, errorColor, font.Normal)
 	}
 	control := func(action, label string, background bool) {
 		id := action + "-" + s.root + "\x00" + j.Path
@@ -853,9 +806,7 @@ func (p *panel) settings(g layout.Context) {
 		}
 		p.repairPort(p.state.Root, port)
 	})
-	p.localStorage(g)
 	p.heading("Repository")
-	p.button(g, "close", "Deselect repository", false, p.busy == "", func() { p.closeRepo() })
 	if p.deleteArmed {
 		p.note("Detach this folder from muh-disk? Files and Git history stay in the folder.")
 		p.act(g, "detach-confirm", "Confirm detach", false, false, "repo", "delete")

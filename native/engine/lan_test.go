@@ -74,6 +74,7 @@ func TestScheduledPeersRequireReversePairingAndBoundTransport(t *testing.T) {
 	var binds atomic.Int32
 	bound := WithLAN(ctx, LANLink{Prefixes: prefix, Bind: func(uintptr) error { binds.Add(1); return nil }})
 	cycle, peers, err := a.scheduledPeers(bound)
+	trusted.Name = "paired" // The earlier authenticated HEAD learned its name.
 	if err != nil || !slices.Equal(peers, []content.Peer{trusted}) || binds.Load() == 0 {
 		t.Fatalf("reachable pinned subset %v, binds %d, error %v", peers, binds.Load(), err)
 	}

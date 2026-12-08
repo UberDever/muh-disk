@@ -161,12 +161,6 @@ func (s *session) onHold() bool {
 	return s.held
 }
 
-func (s *session) backgroundIssue() string {
-	s.serviceMu.Lock()
-	defer s.serviceMu.Unlock()
-	return s.workIssue
-}
-
 type repositoryEntry struct {
 	session        *session
 	serving        bool
@@ -210,6 +204,9 @@ func (r *repoRuntime) put(root string, v repositoryEntry) {
 	if r.entries == nil {
 		r.entries = make(map[string]repositoryEntry)
 	}
+	if old := r.entries[root].err; v.err != nil && (old == nil || old.Error() != v.err.Error()) {
+		r.events.add(root, logError, v.err.Error())
+	}
 	r.entries[root] = v
 }
 func (r *repoRuntime) info(root string) (int, string, bool) {
@@ -240,8 +237,9 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 	if err != nil {
 		// Workers and listeners refer to this filesystem path. Drain the old
 		// owner before keeping only the error in the visible registry.
-		closeErr := r.remove(absolute)
-		err = errors.Join(err, closeErr)
+		if r.get(absolute).session != nil {
+			err = errors.Join(err, r.remove(absolute))
+		}
 		r.put(root, repositoryEntry{err: err})
 		return nil, engine.Status{}, err
 	}
@@ -366,6 +364,7 @@ func (r *repoRuntime) startListener(entry repositoryEntry, ln net.Listener, onLi
 			last.cancelListener, last.listenerDone = nil, nil
 			if err != nil {
 				last.err = fmt.Errorf("peer listener: %w", err)
+				r.events.add(s.root, logError, last.err.Error())
 			}
 			r.entries[s.root] = last
 		}

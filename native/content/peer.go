@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 	"golang.org/x/sys/unix"
@@ -27,6 +29,34 @@ import (
 type Peer struct {
 	Address string
 	ID      string
+	Name    string `json:",omitempty"`
+}
+
+const deviceNameHeader = "Muh-Disk-Device-Name"
+
+// A peer label is shown verbatim in terminals, logs and Android text.
+func displayName(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 256 || !utf8.ValidString(s) || strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return ""
+	}
+	return s
+}
+
+func (p Peer) Label() string {
+	if name := displayName(p.Name); name != "" {
+		return name + " (" + p.Address + ")"
+	}
+	return p.Address
+}
+
+// ListEntry keeps the invitation available as a single copyable field.
+func (p Peer) ListEntry() string {
+	invite := p.Address + "#" + p.ID
+	if name := displayName(p.Name); name != "" {
+		return name + "\t" + invite
+	}
+	return invite
 }
 
 // Limit silence during each block request. A transfer can run as long as it
@@ -42,9 +72,30 @@ type Node struct {
 	mu               sync.Mutex
 	clients          map[Peer]*http.Client
 	blockIdleTimeout time.Duration
+	deviceName       func() string
+	observeName      func(string, string)
 }
 
 func (n *Node) ID() string { return n.id }
+
+// SetPeerNames attaches repository labels before the node starts serving or dialing.
+func (n *Node) SetPeerNames(local func() string, observed func(id, name string)) {
+	n.deviceName, n.observeName = local, observed
+}
+
+func (n *Node) advertiseName(h http.Header) {
+	if n.deviceName != nil {
+		if name := displayName(n.deviceName()); name != "" {
+			h.Set(deviceNameHeader, name)
+		}
+	}
+}
+
+func (n *Node) learnName(id string, h http.Header) {
+	if name := displayName(h.Get(deviceNameHeader)); name != "" && n.observeName != nil {
+		n.observeName(id, name)
+	}
+}
 
 // Open creates one stable identity per state directory. Concurrent CLI and
 // daemon opens cannot publish different keys.
@@ -174,11 +225,16 @@ func ValidatePeer(p Peer) error {
 
 // ParseInvitation reads the address and fingerprint printed by whoami and peer list.
 func ParseInvitation(invitation string) (Peer, error) {
-	addr, id, found := strings.Cut(strings.TrimSpace(invitation), "#")
+	invitation = strings.TrimSpace(invitation)
+	var name string
+	if label, address, ok := strings.Cut(invitation, "\t"); ok {
+		name, invitation = displayName(label), address
+	}
+	addr, id, found := strings.Cut(invitation, "#")
 	if !found {
 		return Peer{}, errors.New("paste the address#ID from the other device’s whoami")
 	}
-	p := Peer{Address: addr, ID: id}
+	p := Peer{Address: addr, ID: id, Name: name}
 	return p, ValidatePeer(p)
 }
 
@@ -204,8 +260,14 @@ func peerConfig(verify func(string) error) *tls.Config {
 // Probe retrieves the fingerprint the other device shows in its pairing UI.
 // The caller compares this with the other device before trusting it.
 func Probe(ctx context.Context, address string) (string, error) {
+	peer, err := ProbePeer(ctx, address)
+	return peer.ID, err
+}
+
+// ProbePeer reads the displayed name and TLS fingerprint in the same handshake.
+func ProbePeer(ctx context.Context, address string) (Peer, error) {
 	if err := validateAddr(address); err != nil {
-		return "", err
+		return Peer{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -214,20 +276,20 @@ func Probe(ctx context.Context, address string) (string, error) {
 	defer tr.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+address+"/muh-disk/v1/head", nil)
 	if err != nil {
-		return "", err
+		return Peer{}, err
 	}
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return "", err
+		return Peer{}, err
 	}
 	defer resp.Body.Close()
 	if err := checkFormatHeader(resp.Header); err != nil {
-		return "", err
+		return Peer{}, err
 	}
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("pairing probe: %s", resp.Status)
+		return Peer{}, fmt.Errorf("pairing probe: %s", resp.Status)
 	}
-	return id, nil
+	return Peer{Address: address, ID: id, Name: displayName(resp.Header.Get(deviceNameHeader))}, nil
 }
 
 type peerDialer func(context.Context, string, string) (net.Conn, error)
@@ -269,6 +331,7 @@ func (n *Node) client(ctx context.Context, p Peer) (*http.Client, error) {
 		}
 		clients, dial = scoped.clients, scoped.dial
 	}
+	p.Name = "" // Transport identity is the endpoint and pinned key.
 	if client := clients[p]; client != nil {
 		return client, nil
 	}

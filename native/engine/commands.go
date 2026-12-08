@@ -210,6 +210,9 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 			if i < 0 {
 				s.Peers = append(s.Peers, p)
 			} else {
+				if p.Name == "" {
+					p.Name = s.Peers[i].Name
+				}
 				s.Peers[i] = p
 			}
 			s.Fetch = true
@@ -218,7 +221,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		}); err != nil {
 			return "", err
 		}
-		return "Paired " + p.Address + ". Add this device on the other peer. Metadata sync queued.", nil
+		return "Paired " + p.Label() + ". Add this device on the other peer. Metadata sync queued.", nil
 	case "peer remove":
 		if len(params) != 1 {
 			break
@@ -464,7 +467,7 @@ func (e *Engine) describe(ctx context.Context, action string) (string, error) {
 	switch action {
 	case "peer list":
 		for _, p := range s.Peers {
-			out = append(out, p.Address+"#"+p.ID)
+			out = append(out, p.ListEntry())
 		}
 		if len(out) == 0 {
 			return "No peers paired", nil
