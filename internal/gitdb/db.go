@@ -47,7 +47,7 @@ func (d DB) with(create bool, fn func(*C.git_repository) error) error {
 	if create {
 		rc = C.git_repository_init(&r, p, 1)
 	} else {
-		rc = C.git_repository_open(&r, p)
+		rc = C.git_repository_open_bare(&r, p)
 	}
 	if err := check(rc); err != nil {
 		return err
@@ -137,15 +137,25 @@ func (d DB) Commit(changes map[string]*[]byte, name string) error {
 		if e = check(C.md_index(&idx, r, head)); e != nil {
 			return e
 		}
+		// Remove old paths first when a file replaces a directory or vice versa.
 		for path, data := range changes {
-			p, f := str(path)
-			var rc C.int
-			if data == nil {
-				rc = C.git_index_remove_bypath(idx, p)
-			} else {
-				rc = C.md_put(idx, r, p, unsafe.Pointer(unsafe.SliceData(*data)), C.size_t(len(*data)))
+			if data != nil {
+				continue
 			}
-			f()
+			p, free := str(path)
+			rc := C.git_index_remove_bypath(idx, p)
+			free()
+			if e = check(rc); e != nil {
+				return e
+			}
+		}
+		for path, data := range changes {
+			if data == nil {
+				continue
+			}
+			p, free := str(path)
+			rc := C.md_put(idx, r, p, unsafe.Pointer(unsafe.SliceData(*data)), C.size_t(len(*data)))
+			free()
 			if e = check(rc); e != nil {
 				return e
 			}

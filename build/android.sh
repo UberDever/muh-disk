@@ -8,7 +8,7 @@ gio=$(go list -m -f '{{.Dir}}' gioui.org)
 tmp=$(mktemp -d)
 trap 'chmod -R u+w "$tmp" && rm -rf -- "$tmp"' EXIT
 cp -R "$gio" "$tmp/gio"
-chmod u+w "$tmp/gio/app" "$tmp/gio/app/os_android.go"
+chmod u+w "$tmp/gio/app" "$tmp/gio/app/os_android.go" "$tmp/gio/app/GioActivity.java"
 patch --batch --fuzz=0 -s -d "$tmp/gio" -p1 < build/gio-android-lifecycle.patch
 (cd "$tmp" && GOWORK=off go work init "$root")
 # The packager embeds the splash theme. Build it with our window colors.
@@ -25,5 +25,5 @@ go work edit -replace="gioui.org=$tmp/gio"
 
 "$tmp/gogio" -signkey build/cache/android-debug.p12 -signpass android \
   -target android -arch arm64 -minsdk 30 -targetsdk 35 \
-  -appid dev.uberdever.muhdisk.v03 -name muh-disk -version 0.3.0.2 \
+  -appid dev.uberdever.muhdisk.v03 -name "muh disk" -version 0.3.0.3 \
   -o build/out/muh-disk.apk ./cmd/android

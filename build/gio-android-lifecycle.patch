@@ -71,3 +71,24 @@
  	runInJVM(javaVM(), func(env *C.JNIEnv) {
  		setCursor(env, w.view, cursor)
  	})
+--- a/app/GioActivity.java
++++ b/app/GioActivity.java
+@@ -33,0 +34,3 @@
++            if (android.os.Build.VERSION.SDK_INT >= 33) {
++                SystemBack.register(this);
++            }
+@@ -70,0 +74,9 @@
++	private static final class SystemBack {
++		static void register(GioActivity activity) {
++			activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
++				android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, new android.window.OnBackInvokedCallback() {
++					@Override public void onBackInvoked() { activity.onBackPressed(); }
++				});
++		}
++	}
++
+@@ -72 +84 @@
+-		if (!view.backPressed())
++		if (!view.backPressed() && !moveTaskToBack(true)) {
+@@ -73,0 +86 @@
++		}

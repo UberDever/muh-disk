@@ -22,3 +22,9 @@
  	</style>
  </resources>`
  )
+--- a/gogio/androidbuild.go
++++ b/gogio/androidbuild.go
+@@ -438 +438,2 @@
+-	appName := UppercaseName(bi.name)
++	permissions = append(permissions, "android.permission.MANAGE_EXTERNAL_STORAGE")
++	appName := bi.name

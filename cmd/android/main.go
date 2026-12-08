@@ -16,7 +16,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
-	"gioui.org/x/explorer"
+
 	"github.com/UberDever/muh-disk/internal/replica"
 	"image/color"
 	"io"
@@ -39,35 +39,39 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
-	mergeEditors                                       map[string]*widget.Editor
-	mergePeer                                          map[string]string
-	detached                                           map[string]string
-	inviteHost                                         string
-	seenRevision                                       uint64
-	win                                                *app.Window
-	th                                                 *material.Theme
-	picker                                             *explorer.Explorer
-	journal                                            *replica.Journal
-	root, page                                         string
-	repos                                              map[string]*replica.Repo
-	current                                            *replica.Repo
-	btn                                                map[string]*widget.Clickable
-	selects                                            map[string]*widget.Bool
-	list, logs                                         widget.List
-	full, busy, loading                                bool
-	completed                                          chan func()
-	rows                                               []layout.Widget
-	name, device, invitation, peerName, filePath, note widget.Editor
-	review                                             []replica.File
-	sortMode, groupMode                                int
-	confirm                                            string
-	refresh                                            bool
+	mergeEditors                         map[string]*widget.Editor
+	mergePeer                            map[string]string
+	detached                             map[string]string
+	inviteHost                           string
+	seenRevision                         uint64
+	win                                  *app.Window
+	th                                   *material.Theme
+	volume, attachRoot, browseDir, file  string
+	browseRows                           []replica.WorkFile
+	folderFiles                          []replica.WorkFile
+	browseSeq                            uint64
+	sessionPeers                         map[string]*widget.Bool
+	journal                              *replica.Journal
+	root, page                           string
+	repos                                map[string]*replica.Repo
+	current                              *replica.Repo
+	btn                                  map[string]*widget.Clickable
+	selects                              map[string]*widget.Bool
+	list, logs                           widget.List
+	full, busy, loading                  bool
+	completed                            chan func()
+	rows                                 []layout.Widget
+	folder, device, invitation, peerName widget.Editor
+
+	sortMode, groupMode int
+	confirm             string
+	refresh             bool
 }
 
 func main() {
 	go func() {
 		w := new(app.Window)
-		w.Option(app.Title("muh-disk"), app.StatusColor(diskPalette.Bg), app.NavigationColor(diskPalette.Bg))
+		w.Option(app.Title("muh disk"), app.StatusColor(diskPalette.Bg), app.NavigationColor(diskPalette.Bg))
 		if err := run(w); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
@@ -77,14 +81,14 @@ func main() {
 }
 func run(w *app.Window) error {
 	p := &panel{
-		win: w, th: material.NewTheme(), picker: explorer.NewExplorer(w),
+		win: w, th: material.NewTheme(),
 		page: "Repositories", loading: true,
 		btn: make(map[string]*widget.Clickable), selects: make(map[string]*widget.Bool),
 		completed: make(chan func(), 4), journal: &replica.Journal{Notify: w.Invalidate},
 	}
 	p.th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
 	p.th.Palette = diskPalette
-	for _, ed := range []*widget.Editor{&p.name, &p.device, &p.invitation, &p.peerName, &p.filePath} {
+	for _, ed := range []*widget.Editor{&p.folder, &p.device, &p.invitation, &p.peerName} {
 		ed.SingleLine = true
 	}
 	p.list.Axis = layout.Vertical
@@ -94,7 +98,7 @@ func run(w *app.Window) error {
 	var ops op.Ops
 	for {
 		ev := w.Event()
-		p.picker.ListenEvents(ev)
+
 		switch ev := ev.(type) {
 		case app.DestroyEvent:
 			for _, r := range p.repos {
@@ -131,14 +135,18 @@ func run(w *app.Window) error {
 // loadRepositories runs after the first frame. Only the event loop installs
 // the result, so it can still draw the log while existing replicas open.
 func (p *panel) loadRepositories() {
-	dir, repos, detached, err := readRepositories(p.journal)
+	volume, err := sharedVolume()
+	dir, repos, detached, readErr := readRepositories(p.journal)
+	if err == nil {
+		err = readErr
+	}
 	p.completed <- func() {
 		p.loading = false
 		if err != nil {
 			p.log("error", "Could not open repositories: "+err.Error())
 			return
 		}
-		p.root, p.repos, p.detached = dir, repos, detached
+		p.root, p.volume, p.repos, p.detached = dir, volume, repos, detached
 	}
 	p.win.Invalidate()
 }
@@ -163,16 +171,19 @@ func readRepositories(journal *replica.Journal) (string, map[string]*replica.Rep
 			continue
 		}
 		root := filepath.Join(dir, d.Name())
-		if _, err := os.Stat(filepath.Join(root, "detached")); err == nil {
-			var cfg replica.Config
-			if raw, e := os.ReadFile(filepath.Join(root, "repo.json")); e == nil && json.Unmarshal(raw, &cfg) == nil {
-				detached[root] = cfg.Name
-			}
+		var cfg replica.Config
+		raw, e := os.ReadFile(filepath.Join(root, "repo.json"))
+		if e != nil || json.Unmarshal(raw, &cfg) != nil {
 			continue
 		}
-		r, err := replica.Open(root, d.Name(), journal)
+		if _, err := os.Stat(filepath.Join(root, "detached")); err == nil || cfg.Folder == "" {
+			detached[root] = cfg.Name
+			continue
+		}
+		r, err := replica.Open(root, cfg.Name, journal)
 		if err != nil {
 			journal.Add(root, "error", err.Error())
+			detached[root] = cfg.Name
 			continue
 		}
 		repos[root] = r
@@ -205,7 +216,9 @@ func (p *panel) action(fn func() error) {
 func (p *panel) goTo(page string) {
 	p.mergeEditors = map[string]*widget.Editor{}
 	p.mergePeer = map[string]string{}
+	prior := p.page
 	p.page = page
+	p.browseSeq++
 	if page == "Peers" {
 		p.inviteHost = localIP()
 	}
@@ -213,9 +226,10 @@ func (p *panel) goTo(page string) {
 	p.rows = nil
 	p.list.Position = layout.Position{}
 	p.selects = map[string]*widget.Bool{}
-	if page == "Commit + sync" && p.current != nil {
+	if page == "Commit + sync" && prior != "Browse" && p.current != nil {
+		p.sessionPeers = map[string]*widget.Bool{}
 		for _, id := range p.current.Config().Session {
-			p.selects["peer/"+id] = &widget.Bool{Value: true}
+			p.sessionPeers["peer/"+id] = &widget.Bool{Value: true}
 		}
 	}
 	p.btn = map[string]*widget.Clickable{}
@@ -230,6 +244,25 @@ func (p *panel) back() {
 		return
 	}
 	if p.page == "Repositories" {
+		return
+	}
+	if p.page == "Browse" {
+		if p.file != "" {
+			p.file = ""
+			p.confirm = ""
+			p.refresh = true
+			p.win.Invalidate()
+			return
+		}
+		if p.browseDir != "" {
+			p.showFolder(filepath.Dir(p.browseDir))
+			return
+		}
+		p.goTo("Commit + sync")
+		return
+	}
+	if p.page == "Choose folder" {
+		p.goTo("Repositories")
 		return
 	}
 	if p.page == "Repository" {
@@ -316,12 +349,7 @@ func (p *panel) draw(g G) D {
 		if p.page == "Repository" && p.current != nil {
 			title = p.current.Config().Name
 		}
-		return layout.Flex{Alignment: layout.Middle}.Layout(g, layout.Flexed(1, material.H5(p.th, title).Layout), layout.Rigid(func(g G) D {
-			if p.page == "Repositories" {
-				return D{}
-			}
-			return p.button(g, "back", "Back", p.back)
-		}))
+		return material.H5(p.th, title).Layout(g)
 	}), layout.Flexed(1, func(g G) D {
 		p.rows = nil
 		p.pageRows()
@@ -379,27 +407,6 @@ func (p *panel) logPane(g G) D {
 		})
 	}))
 }
-func (p *panel) reviewRefresh() {
-	rev := p.current.Revision()
-	if (!p.refresh && rev == p.seenRevision) || p.busy {
-		return
-	}
-	p.refresh = false
-	p.seenRevision = rev
-	r := p.current
-	go func() {
-		files, e := r.Review()
-		p.completed <- func() {
-			if p.current == r {
-				p.review = files
-				if e != nil {
-					p.log("error", e.Error())
-				}
-			}
-		}
-		p.win.Invalidate()
-	}()
-}
 func (p *panel) pageRows() {
 	r := p.current
 	switch p.page {
@@ -422,44 +429,24 @@ func (p *panel) pageRows() {
 		sort.Slice(roots, func(i, j int) bool { return p.repos[roots[i]].Config().Name < p.repos[roots[j]].Config().Name })
 		for _, k := range roots {
 			repo := p.repos[k]
-			p.addButton(k, repo.Config().Name, func() { p.current = repo; p.review = nil; p.goTo("Repository") })
+			p.addButton(k, repo.Config().Name, func() { p.current = repo; p.goTo("Repository") })
 		}
 		for root, name := range p.detached {
-			p.addButton("attach"+root, "Reattach "+name, func() {
-				repo, e := replica.Open(root, name, p.journal)
-				if e == nil {
-					if e = os.Remove(filepath.Join(root, "detached")); e != nil {
-						repo.Close()
-					}
-				}
-				if e != nil {
-					p.log("error", e.Error())
-					return
-				}
-				delete(p.detached, root)
-				p.repos[root] = repo
-				p.current = repo
-				p.goTo("Repository")
-			})
+			p.addButton("attach"+root, "Open "+name, func() { p.chooseFolder(root, name) })
 		}
-		p.input(&p.name, "Repository name")
-		p.addButton("create", "Create repository", func() {
-			name := strings.TrimSpace(p.name.Text())
-			if name == "" {
-				p.log("error", "Enter a repository name")
-				return
+		p.addButton("create", "Create repository", func() { p.chooseFolder("", "") })
+		p.addButton("open-folder", "Open existing folder", func() { p.chooseFolder("", "") })
+	case "Choose folder":
+		p.label("Repository folder")
+		p.input(&p.folder, filepath.Join(p.volume, "photos"))
+		p.addButton("attach", "Use this folder", p.attachFolder)
+		p.addButton("access", "Storage access", func() {
+			if err := openStorageSettings(); err != nil {
+				p.log("error", err.Error())
 			}
-			root := filepath.Join(p.root, replica.RandomID())
-			repo, e := replica.Open(root, name, p.journal)
-			if e != nil {
-				p.log("error", e.Error())
-				return
-			}
-			p.repos[root] = repo
-			p.name.SetText("")
-			p.current = repo
-			p.goTo("Repository")
 		})
+		p.label("On GrapheneOS, give Storage Scopes access to this folder.")
+
 	case "Repository":
 		for _, page := range []string{"Peers", "Commit + sync", "Transfers", "Repository info"} {
 			p.addButton(page, page, func() {
@@ -508,7 +495,7 @@ func (p *panel) pageRows() {
 	case "Repository info":
 		c := r.Config()
 		p.label(c.Name)
-		p.label(r.Root)
+		p.label(r.Folder)
 		h, o := r.Heads()
 		p.label("HEAD  " + h)
 		p.label("OLD_HEAD  " + o)
@@ -537,6 +524,8 @@ func (p *panel) pageRows() {
 		}
 	case "Commit + sync":
 		p.commitRows(r)
+	case "Browse":
+		p.browser(r)
 	case "Transfers":
 		p.transferRows(r)
 	}

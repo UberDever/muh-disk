@@ -32,7 +32,7 @@ type File struct {
 }
 
 func safePath(p string) bool {
-	return p != "" && p != "." && p != ".." && utf8.ValidString(p) && len(p) <= 2048 && path.Clean(p) == p && !path.IsAbs(p) && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00\r\n") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.git/")
+	return p != "" && p != "." && p != ".." && utf8.ValidString(p) && len(p) <= 2048 && path.Clean(p) == p && !path.IsAbs(p) && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00\r\n") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.git/") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.muh-disk/")
 }
 func atomicWrite(p string, b []byte) error {
 	f, e := os.CreateTemp(filepath.Dir(p), ".write-*")

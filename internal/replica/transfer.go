@@ -63,7 +63,7 @@ func (r *Repo) assemble(ctx context.Context, n Node, peers []Peer, progress func
 	if int64(len(ids)) != (n.Size/chunkSize)+boolInt(n.Size%chunkSize != 0) {
 		return errors.New("manifest size mismatch")
 	}
-	dir := filepath.Join(r.Root, "files")
+	dir := filepath.Join(r.store, "files")
 	f, e := os.CreateTemp(dir, "*.tmp")
 	if e != nil {
 		return e
@@ -142,6 +142,9 @@ func (r *Repo) planLocked() error {
 				delete(r.jobs, p)
 			}
 			r.target = target
+			if r.Folder != "" {
+				r.requestCheckout()
+			}
 		}
 		return nil
 	}
@@ -150,6 +153,9 @@ func (r *Repo) planLocked() error {
 		return e
 	}
 	r.target = target
+	if r.Folder != "" {
+		r.requestCheckout()
+	}
 	for p, j := range r.jobs {
 		data, ok := entries[p]
 		if !ok || !sameNode(data, j.n) {
@@ -167,7 +173,7 @@ func (r *Repo) planLocked() error {
 		if !blob {
 			continue
 		}
-		if st, e := os.Stat(filepath.Join(r.Root, "files", n.SHA256)); e == nil && st.Size() == n.Size {
+		if st, e := os.Stat(filepath.Join(r.store, "files", n.SHA256)); e == nil && st.Size() == n.Size {
 			if j := r.jobs[p]; j != nil && j.State != "Complete" {
 				if j.cancel != nil {
 					j.cancel()
@@ -200,6 +206,10 @@ func (r *Repo) finishLocked() error {
 		}
 	}
 	if r.target == "" {
+		return nil
+	}
+	if r.Folder != "" {
+		r.requestCheckout()
 		return nil
 	}
 	if e := r.db.SetRef(gitdb.Checkpoint, r.target); e != nil {
@@ -294,6 +304,9 @@ func (r *Repo) startLocked(j *task) {
 			return
 		}
 		j.State = "Complete"
+		if r.Folder != "" {
+			r.requestCheckout()
+		}
 		r.event("done", "Verified "+j.Path)
 		if e = r.finishLocked(); e != nil {
 			r.event("error", e.Error())

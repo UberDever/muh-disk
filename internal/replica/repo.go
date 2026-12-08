@@ -23,6 +23,7 @@ import (
 
 type Peer struct{ Address, ID, Name string }
 type Config struct {
+	Folder       string `json:",omitempty"`
 	Session      []string
 	Name, Device string
 	Port         int
@@ -85,6 +86,10 @@ type Repo struct {
 	session       sync.Mutex
 	slots         chan struct{}
 	Root, ID      string
+	Folder, store string
+	treeMu        sync.Mutex
+	checkout      chan struct{}
+	checkoutWG    sync.WaitGroup
 	cfg           Config
 	db            gitdb.DB
 	blocks        string
@@ -104,21 +109,70 @@ func Open(root, name string, log *Journal) (*Repo, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("enter a repository name")
 	}
-	r := &Repo{slots: make(chan struct{}, 2), Root: root, blocks: filepath.Join(root, "blocks"), db: gitdb.DB(filepath.Join(root, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
-	for _, d := range []string{r.blocks, filepath.Join(root, "files")} {
+	return openRepo(root, name, "", log)
+}
+
+// OpenFolder attaches ordinary files in folder to a replica. Only the device
+// identity, preferences and local checkout bookkeeping live in private storage.
+func OpenFolder(root, folder string, log *Journal) (*Repo, error) {
+	return openRepo(root, filepath.Base(folder), folder, log)
+}
+
+func openRepo(root, name, folder string, log *Journal) (*Repo, error) {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+	cfg := Config{Name: name, Device: "Android"}
+	if err := readJSON(filepath.Join(root, "repo.json"), &cfg); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if folder != "" && cfg.Folder != "" && folder != cfg.Folder {
+		return nil, errors.New("replica already has a folder")
+	}
+	if folder == "" {
+		folder = cfg.Folder
+	}
+	migrating := folder != "" && cfg.Folder == ""
+	store := root
+	if folder != "" {
+		if !filepath.IsAbs(folder) || filepath.Clean(folder) != folder {
+			return nil, errors.New("select an absolute folder path")
+		}
+		if cfg.Folder != "" {
+			if _, err := os.Stat(filepath.Join(folder, ".muh-disk", "registry.git", "HEAD")); err != nil {
+				return nil, fmt.Errorf("open shared repository %s: %w", folder, err)
+			}
+		} else if err := os.MkdirAll(folder, 0755); err != nil {
+			return nil, err
+		}
+		actual, err := filepath.EvalSymlinks(folder)
+		if err != nil || actual != folder {
+			return nil, errors.New("select a real folder")
+		}
+		store = filepath.Join(folder, ".muh-disk")
+		if err := prepareStore(root, store); err != nil {
+			return nil, err
+		}
+		cfg.Folder = folder
+	}
+	r := &Repo{slots: make(chan struct{}, 2), checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
+	for _, d := range []string{r.blocks, filepath.Join(store, "files")} {
 		if e := os.MkdirAll(d, 0700); e != nil {
 			return nil, e
 		}
 	}
-	if e := r.db.Init(); e != nil {
-		return nil, e
-	}
-	r.cfg = Config{Name: name, Device: "Android"}
-	if e := readJSON(filepath.Join(root, "repo.json"), &r.cfg); e != nil && !os.IsNotExist(e) {
-		return nil, e
+	if folder == "" {
+		if e := r.db.Init(); e != nil {
+			return nil, e
+		}
 	}
 	if e := readJSON(filepath.Join(root, "review.json"), &r.drafts); e != nil && !os.IsNotExist(e) {
 		return nil, e
+	}
+	if migrating {
+		if err := r.restoreReviewFiles(); err != nil {
+			return nil, err
+		}
 	}
 	var e error
 	r.cert, r.ID, e = identity(root)
@@ -138,6 +192,10 @@ func Open(root, name string, log *Journal) (*Repo, error) {
 	r.listener = ln
 	go r.serve(ln)
 	go r.watchConnections()
+	if folder != "" {
+		r.checkoutWG.Add(1)
+		go r.checkoutLoop()
+	}
 	r.event("done", "Repository open")
 	r.mu.Lock()
 	e = r.planLocked()
@@ -163,7 +221,12 @@ func writeJSON(p string, v any) error {
 	return atomicWrite(p, b)
 }
 func (r *Repo) event(level, msg string) { r.log.Add(r.Root, level, msg) }
-func (r *Repo) Close()                  { r.stop(); r.listener.Close(); r.event("info", "Repository closed") }
+func (r *Repo) Close() {
+	r.stop()
+	r.listener.Close()
+	r.checkoutWG.Wait()
+	r.event("info", "Repository closed")
+}
 func (r *Repo) Config() Config {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -361,6 +424,8 @@ func (r *Repo) Mark(paths []string, action string) error {
 	return e
 }
 func (r *Repo) commit() error {
+	r.treeMu.Lock()
+	defer r.treeMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entries, err := r.db.Entries("HEAD")
@@ -407,6 +472,20 @@ func (r *Repo) commit() error {
 	if e := r.db.Commit(changes, r.cfg.Device); e != nil {
 		return e
 	}
+	if r.Folder != "" {
+		baseline, err := r.checkoutBaseline()
+		if err != nil {
+			return err
+		}
+		// The user already owns the working bytes. A local commit only changes
+		// the index, even if an external editor changed the file after staging.
+		if err = recordStaged(baseline, entries, r.drafts); err != nil {
+			return err
+		}
+		if err = writeJSON(filepath.Join(r.Root, "checkout.json"), baseline); err != nil {
+			return err
+		}
+	}
 	if e := r.updateDrafts(func(m map[string]Draft) error {
 		for _, p := range applied {
 			delete(m, p)
@@ -445,7 +524,7 @@ func (r *Repo) Read(p string, w io.Writer) error {
 		_, e = w.Write(b)
 		return e
 	}
-	f, e := os.Open(filepath.Join(r.Root, "files", n.SHA256))
+	f, e := os.Open(filepath.Join(r.store, "files", n.SHA256))
 	if e != nil {
 		return e
 	}
@@ -463,3 +542,15 @@ func entryID(files map[string][]byte, p string) string {
 	return digest(b)
 }
 func (r *Repo) Revision() uint64 { return r.revision.Load() }
+
+func (r *Repo) StagedCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n int
+	for _, d := range r.drafts {
+		if d.Staged {
+			n++
+		}
+	}
+	return n
+}

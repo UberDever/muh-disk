@@ -1,0 +1,46 @@
+package main
+
+import (
+	"fmt"
+	"gioui.org/app"
+	"git.wow.st/gmp/jni"
+)
+
+func sharedVolume() (string, error) {
+	var path string
+	err := jni.Do(jni.JVMFor(app.JavaVM()), func(e jni.Env) error {
+		env := jni.FindClass(e, "android/os/Environment")
+		method := jni.GetStaticMethodID(e, env, "getExternalStorageDirectory", "()Ljava/io/File;")
+		f, err := jni.CallStaticObjectMethod(e, env, method)
+		if err != nil {
+			return err
+		}
+		get := jni.GetMethodID(e, jni.GetObjectClass(e, f), "getAbsolutePath", "()Ljava/lang/String;")
+		s, err := jni.CallObjectMethod(e, f, get)
+		if err == nil {
+			path = jni.GoString(e, jni.String(s))
+		}
+		return err
+	})
+	if err == nil && path == "" {
+		err = fmt.Errorf("Android returned an empty shared-storage path")
+	}
+	return path, err
+}
+
+// parseUri constructs the Intent inside Android. The pinned JNI module's
+// NewObject wrapper calls the variadic constructor with a jvalue array.
+func openStorageSettings() error {
+	return jni.Do(jni.JVMFor(app.JavaVM()), func(e jni.Env) error {
+		const target = "intent:dev.uberdever.muhdisk.v03#Intent;scheme=package;action=android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION;launchFlags=0x10000000;end"
+		intentClass := jni.FindClass(e, "android/content/Intent")
+		parse := jni.GetStaticMethodID(e, intentClass, "parseUri", "(Ljava/lang/String;I)Landroid/content/Intent;")
+		intent, err := jni.CallStaticObjectMethod(e, intentClass, parse, jni.Value(jni.JavaString(e, target)), 1) // URI_INTENT_SCHEME
+		if err != nil {
+			return err
+		}
+		ctx := jni.Object(app.AppContext())
+		start := jni.GetMethodID(e, jni.GetObjectClass(e, ctx), "startActivity", "(Landroid/content/Intent;)V")
+		return jni.CallVoidMethod(e, ctx, start, jni.Value(intent))
+	})
+}

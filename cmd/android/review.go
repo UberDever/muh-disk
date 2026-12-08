@@ -3,23 +3,25 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
-	"gioui.org/x/explorer"
 	"github.com/UberDever/muh-disk/internal/replica"
-	"mime"
 	"sort"
-	"strings"
 )
 
 func (p *panel) commitRows(r *replica.Repo) {
-	p.reviewRefresh()
+	p.addButton("stage-all", "Stage all", func() { p.action(r.StageAll) })
+	p.addButton("browse", "Browse", func() { p.goTo("Browse"); p.showFolder("") })
+	p.label(fmt.Sprintf("%d staged", r.StagedCount()))
 	cfg := r.Config()
 	p.label("Session peers")
 	for _, peer := range cfg.Peers {
-		p.check("peer/"+peer.ID, peer.Name+" · "+peer.Address)
+		id := "peer/" + peer.ID
+		if p.sessionPeers[id] == nil {
+			p.sessionPeers[id] = new(widget.Bool)
+		}
+		p.rows = append(p.rows, material.CheckBox(p.th, p.sessionPeers[id], peer.Name+" · "+peer.Address).Layout)
 	}
 	if len(cfg.Peers) == 0 {
 		p.label("No peers configured. You can commit offline.")
@@ -27,7 +29,7 @@ func (p *panel) commitRows(r *replica.Repo) {
 	chosen := func() []replica.Peer {
 		var peers []replica.Peer
 		for _, a := range cfg.Peers {
-			if v := p.selects["peer/"+a.ID]; v != nil && v.Value {
+			if v := p.sessionPeers["peer/"+a.ID]; v != nil && v.Value {
 				peers = append(peers, a)
 			}
 		}
@@ -88,115 +90,7 @@ func (p *panel) commitRows(r *replica.Repo) {
 			})
 		}
 	}
-	p.label("Add a file")
-	p.input(&p.filePath, "Repository path · e.g. photos/sea.jpg")
-	p.addButton("import", "Choose file to import", func() {
-		path := strings.TrimSpace(p.filePath.Text())
-		if path == "" {
-			p.log("error", "Enter the destination path before choosing a file")
-			return
-		}
-		p.action(func() error {
-			if err := mime.AddExtensionType(".muh-any", "*/*"); err != nil {
-				return err
-			}
-			f, e := p.picker.ChooseFile(".muh-any")
-			if errors.Is(e, explorer.ErrUserDecline) {
-				return nil
-			}
-			if e != nil {
-				return e
-			}
-			defer f.Close()
-			return r.Add(path, f)
-		})
-	})
-	p.input(&p.note, "Note text")
-	p.addButton("note", "Add note to review", func() {
-		path := strings.TrimSpace(p.filePath.Text())
-		text := p.note.Text()
-		_, blob := replica.FileType(path)
-		if blob {
-			p.log("error", "Use a note path such as notes/day.md")
-			return
-		}
-		p.action(func() error { return r.Add(path, strings.NewReader(text)) })
-	})
-	p.label("Files")
-	files := append([]replica.File(nil), p.review...)
-	var keys []string
-	for _, f := range files {
-		keys = append(keys, f.Path)
-	}
-	p.controls("file/", keys, []string{"path", "size", "state"}, []string{"none", "kind", "state"})
-	group := func(f replica.File) string {
-		switch p.groupMode {
-		case 1:
-			return f.Kind
-		case 2:
-			return f.State
-		}
-		return ""
-	}
-	sort.SliceStable(files, func(i, j int) bool {
-		a, b := files[i], files[j]
-		if group(a) != group(b) {
-			return group(a) < group(b)
-		}
-		if p.sortMode == 1 && a.Size != b.Size {
-			return a.Size > b.Size
-		}
-		if p.sortMode == 2 && a.State != b.State {
-			return a.State < b.State
-		}
-		return a.Path < b.Path
-	})
-	for _, action := range []string{"Stage", "Discard", "Git remove"} {
-		p.addButton("fileAction"+action, action, func() {
-			paths := p.selected("file/")
-			if len(paths) == 0 {
-				p.log("waiting", "Select files first")
-				return
-			}
-			if action == "Discard" {
-				p.confirm = "discard"
-				return
-			}
-			p.action(func() error { return r.Mark(paths, action) })
-		})
-	}
-	if p.confirm == "discard" {
-		p.addButton("discardok", "Confirm discard of selected drafts", func() {
-			paths := p.selected("file/")
-			p.confirm = ""
-			p.action(func() error { return r.Mark(paths, "Discard") })
-		})
-	}
-	p.addButton("export", "Save selected file to device", func() {
-		paths := p.selected("file/")
-		if len(paths) != 1 {
-			p.log("waiting", "Select one file to save")
-			return
-		}
-		name := paths[0]
-		p.action(func() error {
-			w, e := p.picker.CreateFile(name)
-			if e != nil {
-				return e
-			}
-			e = r.Read(name, w)
-			end := w.Close()
-			return errors.Join(e, end)
-		})
-	})
-	last := ""
-	for _, f := range files {
-		if h := group(f); h != last {
-			p.label(h)
-			last = h
-		}
-		p.check("file/"+f.Path, fmt.Sprintf("%s · %s · %s · %s", f.Path, f.Kind, f.State, sizeText(f.Size)))
-	}
+
 }
 func sizeText(n int64) string {
 	if n >= 1<<20 {
