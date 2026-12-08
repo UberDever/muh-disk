@@ -25,17 +25,25 @@ def log_button(x, first_y, last_y):
         pixels = memoryview(raw)[-4 * width * height:]
         for y in range(first_y, last_y):
             i = 4 * (y * width + x)
-            if tuple(pixels[i:i+3]) == (132, 223, 204):
+            left = 4 * (y * width + 48)
+            # Repository rows span the screen. The log toolbar has a plain left side.
+            if tuple(pixels[i:i+3]) == (132, 223, 204) and tuple(pixels[left:left+3]) == (16, 25, 29):
                 return x, y + 10
         time.sleep(0.25)
     raise RuntimeError("The log toolbar did not appear")
 
 
-def press_save():
+def press_save(export):
+    next_tap = 0
     end = time.monotonic() + 35
     while time.monotonic() < end:
         shell("uiautomator", "dump", "/data/local/tmp/export-ui.xml")
         tree = ET.fromstring(shell("cat", "/data/local/tmp/export-ui.xml"))
+        packages = {n.get("package") for n in tree.iter("node")}
+        if launch.PACKAGE in packages and not any("documentsui" in (pkg or "") for pkg in packages) and time.monotonic() >= next_tap:
+            tap(export)
+            next_tap = time.monotonic() + 3
+        print("Android window:", packages, [n.get("text") for n in tree.iter("node") if n.get("text")][:12], flush=True)
         for node in tree.iter("node"):
             label = node.get("text", "").casefold()
             if label in ("save", "files", "just once") or node.get("resource-id") == "android:id/button1":
@@ -48,16 +56,22 @@ def press_save():
     raise RuntimeError("Android did not offer to save the ZIP")
 
 
+def tap(point):
+    x, y = map(str, point)
+    shell("input", "swipe", x, y, x, y, "100")
+
+
 def main():
     for _ in range(2):
         shell("am", "force-stop", launch.PACKAGE)
         shell("am", "start", "-W", "-n", launch.ACTIVITY)
         full = log_button(660, 850, 1190)
         time.sleep(1)
-    shell("input", "tap", *map(str, full))
+    tap(full)
     export = log_button(510, 40, 260)
-    shell("input", "tap", *map(str, export))
-    press_save()
+    print("Log toolbar targets", full, export, flush=True)
+    tap(export)
+    press_save(export)
     end = time.monotonic() + 20
     while time.monotonic() < end:
         files = shell("find", "/sdcard/Download", "-name", "'muh-disk-logs-*.zip'").splitlines()

@@ -1,11 +1,11 @@
-name: Publish locally built preview 4 and check log export
+name: Check the published Android log export
 on:
   push:
     branches: [ci/v0.3-android-apk]
     paths: [.github/workflows/publish-preview-4.yml]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   preview:
@@ -18,13 +18,10 @@ jobs:
       ANDROID_SERIAL: emulator-5554
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - name: Publish the signed APK built locally
+      - name: Download the published APK
         run: |
-          set -euo pipefail
-          gh api "repos/$GH_REPO/git/blobs/cf3d5729155e5e85ff98751b599004c7d6b73b434ab625d924fce30725d7ed82" --jq .content | base64 --decode > muh-disk.apk
-          echo "a109c1617732860cb2a44716f7aea6fa1f6a58e4c61f0b9235b37e270ee0fef2  muh-disk.apk" > SHA256SUMS
+          gh release download "$RELEASE_TAG" -p muh-disk.apk -p SHA256SUMS
           sha256sum --check SHA256SUMS
-          gh release upload "$RELEASE_TAG" muh-disk.apk SHA256SUMS
       - name: Start an accelerated Android 17 emulator
         run: |
           set -euo pipefail
@@ -79,7 +76,7 @@ jobs:
         if: failure()
         run: |
           timeout 10 adb exec-out screencap -p > /tmp/muh-disk-failure.png || true
-          timeout 10 adb shell cat /data/local/tmp/muh-ui.xml > /tmp/muh-disk-ui.xml || true
+          timeout 10 adb shell cat /data/local/tmp/export-ui.xml > /tmp/muh-disk-ui.xml || true
           timeout 10 adb shell ls -al /sdcard/ || true
           tail -50 "$RUNNER_TEMP/emulator.log" || true
           echo "::error::Emulator $(tail -c 700 "$RUNNER_TEMP/emulator.log" | tr '\n' ' ')"
