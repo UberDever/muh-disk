@@ -30,8 +30,12 @@ jobs:
       - name: Start an accelerated Android 17 emulator
         run: |
           set -euo pipefail
+          trap 'echo "::error::Android emulator setup failed at line $LINENO ($BASH_COMMAND)"' ERR
           test -c /dev/kvm
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sudo chown "$(id -u)" /dev/kvm
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          adb version
           sdk="$RUNNER_TEMP/preview-sdk"
           d="$RUNNER_TEMP/preview-avds"
           mkdir -p "$sdk/system-images/android-37.0/google_apis" "$d/preview.avd"
@@ -76,6 +80,7 @@ jobs:
         if: failure()
         run: |
           tail -50 "$RUNNER_TEMP/emulator.log" || true
+          echo "::error::Emulator $(tail -c 700 "$RUNNER_TEMP/emulator.log" | tr '\n' ' ')"
           timeout 10 adb logcat -b crash -d -t 150 || true
           timeout 10 adb logcat -d -s dev.uberdever.muhdisk.v03:I ActivityTaskManager:I AndroidRuntime:E | tail -100 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
