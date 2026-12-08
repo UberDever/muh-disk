@@ -14,9 +14,9 @@ jobs:
     env:
       GH_REPO: UberDever/muh-disk
       GH_TOKEN: ${{ github.token }}
-      APK_OBJECT: c7d0f8b8fe3703d65d8344e80fe581299029a65876a6d57697d45347220a5458
-      SOURCE_COMMIT: 3c87a78b21411b06bc28d9c8765ac7f570383ed3d881c6dd8b09e19cd0c4f793
-      APK_SHA: 64139d678078c139c0835ed0345e2cfd748fa99460e12ffc80a2ebeed17e59f4
+      APK_OBJECT: 75ff2f21095f63d83ac5d5733f1a6451a5312ac47f897a30ceea151f58996975
+      SOURCE_COMMIT: 32cc0012b0b4ef8e8bad27998ce1d76c16657c7a2707642bb749de414986cd71
+      APK_SHA: 21ebf46c7d4a2dbe7845a0447ab84a5b6be845ed1d23381a90606ab315d1b525
       RELEASE_TAG: v0.3.0-preview.2
       ANDROID_SERIAL: emulator-5554
     steps:
@@ -67,7 +67,10 @@ jobs:
           adb start-server
           nohup "$sdk/emulator/emulator" -avd preview -port 5554 -accel on -gpu software -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
           if ! command -v tesseract >/dev/null; then
-            sudo apt-get -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends tesseract-ocr tesseract-ocr-eng
+            if ! sudo apt-get -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends tesseract-ocr tesseract-ocr-eng; then
+              sudo apt-get -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
+              sudo apt-get -qq install --no-install-recommends tesseract-ocr tesseract-ocr-eng
+            fi
           fi
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -qx 1; do sleep 3; done'
           adb shell input keyevent KEYCODE_WAKEUP
@@ -78,6 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release download v0.3.0-preview.1 -p muh-disk.apk -O preview1.apk
+          adb shell cmd uimode night no
           adb install preview1.apk
           adb install -r muh-disk.apk
           python3 build/test-android-launch.py
@@ -98,5 +102,5 @@ jobs:
         run: |
           gh release create "$RELEASE_TAG" --target "$SOURCE_COMMIT" \
             --prerelease --latest=false --title 'muh-disk 0.3 Android preview 2' \
-            --notes "Fixes blank screens at first launch and when Android recreates the Activity. Tested the update from preview 1, the repository screen, and log controls on the Android 17 emulator." \
+            --notes "Uses the native dark theme by default. Fixes blank screens at first launch and when Android recreates the Activity. Tested the update from preview 1, the repository screen, and log controls on the Android 17 emulator." \
             muh-disk.apk SHA256SUMS
