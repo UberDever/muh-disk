@@ -62,7 +62,8 @@ android() (
     dex_jars+=("$tmp/service.jar")
   fi
   "$sdk/d8" --min-api 30 --lib "$platform" --output "$tmp/dex" "${dex_jars[@]}"
-  "$sdk/aapt2" link -I "$platform" --manifest "$app/AndroidManifest.xml" -o "$tmp/base.apk"
+  "$sdk/aapt2" compile --dir "$app/res" -o "$tmp/resources.zip"
+  "$sdk/aapt2" link -I "$platform" --manifest "$app/AndroidManifest.xml" -o "$tmp/base.apk" "$tmp/resources.zip"
   cp "$tmp/dex/"*.dex "$tmp/apk/"
   cp "$tmp/aar/jni/arm64-v8a/libgio.so" "$tmp/apk/lib/arm64-v8a/"
   GOOS=android GOARCH=arm64 build/notices.sh "./$app" > "$tmp/apk/assets/LICENSES.txt"
