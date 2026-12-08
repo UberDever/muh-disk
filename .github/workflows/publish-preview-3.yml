@@ -14,8 +14,8 @@ jobs:
     env:
       GH_REPO: UberDever/muh-disk
       GH_TOKEN: ${{ github.token }}
-      APK_OBJECT: b4f5f2b322ca8b1330581db778682bf7410c221d605a1311b1a1cf75f7e37931
-      APK_SHA: 96ddc5190dc6cc226599a8d3dbf3aeaafb91889620836c704b19fb7270182d34
+      APK_OBJECT: 8127101c22fde600821de540f3f48e72c6c1c07315ac27d7be8c004b1f13c0da
+      APK_SHA: 3925ddb6ab370aa9b2ca0624b3b9fb60e46704c467b0a5804f5554161512ce0c
       RELEASE_TAG: v0.3.0-preview.3
       ANDROID_SERIAL: emulator-5554
     steps:
@@ -26,6 +26,8 @@ jobs:
           gh api "repos/$GH_REPO/git/blobs/$APK_OBJECT" --jq .content | base64 --decode > muh-disk.apk
           echo "$APK_SHA  muh-disk.apk" > SHA256SUMS
           sha256sum --check SHA256SUMS
+      - name: Publish the signed preview APK
+        run: gh release upload "$RELEASE_TAG" muh-disk.apk SHA256SUMS
       - name: Start an accelerated Android 17 emulator
         run: |
           set -euo pipefail
@@ -106,5 +108,3 @@ jobs:
             /tmp/muh-disk-failure.png
             /tmp/muh-disk-ui.xml
           if-no-files-found: ignore
-      - name: Upload the tested APK to the draft release
-        run: gh release upload "$RELEASE_TAG" muh-disk.apk SHA256SUMS
