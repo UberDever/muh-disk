@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"gioui.org/app"
@@ -47,7 +46,7 @@ type panel struct {
 	transferView                         []replica.Transfer
 	mergeEditors                         map[string]*widget.Editor
 	mergePeer                            map[string]string
-	detached                             map[string]string
+	detached                             replica.InactiveRegistrations
 	seenRevision                         uint64
 	win                                  *app.Window
 	th                                   *material.Theme
@@ -177,7 +176,7 @@ func (p *panel) loadRepositories() {
 	p.win.Invalidate()
 }
 
-func readRepositories(journal *replica.Journal) (string, map[string]*replica.Repo, map[string]string, error) {
+func readRepositories(journal *replica.Journal) (string, map[string]*replica.Repo, replica.InactiveRegistrations, error) {
 	dir, err := app.DataDir()
 	if err != nil {
 		return "", nil, nil, err
@@ -185,41 +184,11 @@ func readRepositories(journal *replica.Journal) (string, map[string]*replica.Rep
 	if err := journal.StartDisk(filepath.Join(dir, "logs")); err != nil {
 		journal.Add("", "error", "Could not open device logs: "+err.Error())
 	} else {
-		journal.Add("", "info", "muh disk 0.3.0.5 · opened device logs")
+		journal.Add("", "info", "muh disk 0.3.0.6 · opened device logs")
 	}
 	dir = filepath.Join(dir, "repositories")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", nil, nil, err
-	}
-	dirs, err := os.ReadDir(dir)
-	if err != nil {
-		return "", nil, nil, err
-	}
-	repos := make(map[string]*replica.Repo)
-	detached := make(map[string]string)
-	for _, d := range dirs {
-		if !d.IsDir() {
-			continue
-		}
-		root := filepath.Join(dir, d.Name())
-		var cfg replica.Config
-		raw, e := os.ReadFile(filepath.Join(root, "repo.json"))
-		if e != nil || json.Unmarshal(raw, &cfg) != nil {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(root, "detached")); err == nil || cfg.Folder == "" {
-			detached[root] = cfg.Name
-			continue
-		}
-		r, err := replica.Open(root, cfg.Name, journal)
-		if err != nil {
-			journal.Add(root, "error", err.Error())
-			detached[root] = cfg.Name
-			continue
-		}
-		repos[root] = r
-	}
-	return dir, repos, detached, nil
+	repos, detached, err := replica.OpenRegistered(dir, journal)
+	return dir, repos, detached, err
 }
 
 func (p *panel) scope() string {
@@ -494,8 +463,15 @@ func (p *panel) pageRows(g G) {
 			repo := p.repos[k]
 			p.navButton(k, repo.Config().Name, func() { p.current = repo; p.goTo("Repository") })
 		}
-		for root, name := range p.detached {
-			p.addButton("attach"+root, "Open "+name, func() { p.chooseFolder(root, name) })
+		roots = roots[:0]
+		for root := range p.detached {
+			roots = append(roots, root)
+		}
+		sort.Strings(roots)
+		for _, root := range roots {
+			cfg := p.detached[root]
+			p.addButton("attach"+root, "Open "+cfg.Name, func() { p.chooseFolder(root, cfg.Name) })
+			p.forgetRows(root, cfg)
 		}
 		p.addButton("create", "Create repository", func() { p.chooseFolder("", "") })
 		p.addButton("open-folder", "Open existing folder", func() { p.chooseFolder("", "") })
@@ -509,6 +485,13 @@ func (p *panel) pageRows(g G) {
 			}
 		})
 		p.label("On GrapheneOS, give Storage Scopes access to this folder.")
+		root := p.attachRoot
+		if root == "" {
+			root, _ = p.detached.ForFolder("", p.chosenFolder())
+		}
+		if cfg, ok := p.detached[root]; ok {
+			p.forgetRows(root, cfg)
+		}
 
 	case "Repository":
 		for _, page := range []string{"Peers", "Commit + sync", "Transfers", "Repository info"} {
@@ -583,7 +566,7 @@ func (p *panel) pageRows(g G) {
 					p.log("error", e.Error())
 					return
 				}
-				p.detached[r.Root] = r.Config().Name
+				p.detached[r.Root] = r.Config()
 				r.Close()
 				delete(p.repos, r.Root)
 				p.current = nil

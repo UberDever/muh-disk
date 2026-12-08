@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,10 +18,7 @@ func (p *panel) chooseFolder(root, name string) {
 	p.attachRoot = root
 	value := p.volume + "/"
 	if root != "" {
-		var c replica.Config
-		if b, err := os.ReadFile(filepath.Join(root, "repo.json")); err == nil {
-			_ = json.Unmarshal(b, &c)
-		}
+		c := p.detached[root]
 		if c.Folder != "" {
 			value = c.Folder
 		} else if filepath.Base(name) == name && name != ".." {
@@ -33,12 +29,16 @@ func (p *panel) chooseFolder(root, name string) {
 	p.goTo("Choose folder")
 }
 
-func (p *panel) attachFolder() {
+func (p *panel) chosenFolder() string {
 	folder := strings.TrimSpace(p.folder.Text())
 	if !filepath.IsAbs(folder) {
 		folder = filepath.Join(p.volume, folder)
 	}
-	folder = filepath.Clean(folder)
+	return filepath.Clean(folder)
+}
+
+func (p *panel) attachFolder() {
+	folder := p.chosenFolder()
 	rel, err := filepath.Rel(p.volume, folder)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		p.log("error", "Choose a folder inside "+p.volume)
@@ -67,17 +67,10 @@ func (p *panel) attachFolder() {
 			return
 		}
 	}
-	state := p.attachRoot
-	// Opening a detached folder by name reuses its device identity.
-	for k := range p.detached {
-		var cfg replica.Config
-		if b, err := os.ReadFile(filepath.Join(k, "repo.json")); err == nil && json.Unmarshal(b, &cfg) == nil && cfg.Folder == folder {
-			if state != "" && state != k {
-				p.log("error", "This folder already has a replica")
-				return
-			}
-			state = k
-		}
+	state, err := p.detached.ForFolder(p.attachRoot, folder)
+	if err != nil {
+		p.log("error", err.Error())
+		return
 	}
 	if state == "" {
 		state = filepath.Join(p.root, replica.RandomID())
@@ -94,6 +87,40 @@ func (p *panel) attachFolder() {
 		p.completed <- func() { delete(p.detached, state); p.repos[state] = repo; p.current = repo; p.goTo("Repository") }
 		return nil
 	})
+}
+
+func (p *panel) forgetRows(root string, cfg replica.Config) {
+	id := "forget/" + root
+	if p.confirm != id {
+		p.addButton(id, "Forget "+cfg.Name, func() { p.confirm = id })
+		return
+	}
+	target := cfg.Folder
+	if target == "" {
+		target = cfg.Name
+	}
+	p.label("Remove " + target + " from this device’s repository list? The files stay on disk.")
+	p.addButton("confirm/"+id, "Confirm forget", func() {
+		catalog := p.root
+		p.action(func() error {
+			if err := replica.ForgetRegistration(catalog, root); err != nil {
+				return err
+			}
+			p.journal.Add(root, "done", "Removed "+cfg.Name+" from the repository list")
+			p.completed <- func() {
+				delete(p.detached, root)
+				p.confirm = ""
+				if p.attachRoot == root {
+					p.attachRoot = ""
+				}
+				if p.page == "Choose folder" {
+					p.goTo("Repositories")
+				}
+			}
+			return nil
+		})
+	})
+	p.addButton("cancel/"+id, "Cancel", func() { p.confirm = "" })
 }
 
 func (p *panel) showFolder(dir string) {

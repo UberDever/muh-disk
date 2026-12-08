@@ -1,6 +1,6 @@
 # muh-disk 0.3 for Android
 
-[Download the ARM64 preview APK](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.5/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.5/SHA256SUMS)
+[Download the ARM64 preview APK](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.6/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.0-preview.6/SHA256SUMS)
 
 Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a preview 2 repository, tap **Open** beside its name and choose its shared folder.
 
@@ -19,9 +19,9 @@ The file extension selects a fixed MIME type. UTF-8 notes up to 1 MiB use `.txt`
 
 The Git tree uses the same relative paths as the shared folder. At a photo’s path, Git holds a `muh-sexpr` blob pointer. It records `sha256`, `size`, `mime`, and `manifest` (the CID of the ordered chunk list). At a note’s path, Git holds the note text. From the shared folder, run `git --git-dir=.muh-disk/registry.git show HEAD:a.jpg` to see the pointer for `a.jpg`. A private `muh-sexpr` index maps chunk CIDs to positions in local files so the app can serve them over Wi-Fi.
 
-Use preview 5 on both devices. It can read earlier JSON pointers. Existing `.muh-disk/blocks` and `.muh-disk/files` directories can contain the last copy of an earlier photo. The upgrade keeps them. A peer can serve the committed photo only while it has bytes that match the requested identity. If the last copy changes before a transfer, the transfer reports the photo missing.
+Use preview 5 or later on both devices. It can read earlier JSON pointers. Existing `.muh-disk/blocks` and `.muh-disk/files` directories can contain the last copy of an earlier photo. The upgrade keeps them. A peer can serve the committed photo only while it has bytes that match the requested identity. If the last copy changes before a transfer, the transfer reports the photo missing.
 
-The app listens on Wi-Fi while its process runs. Android must permit access to the local network when a VPN is active. Tap **Sync selected peers** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place.
+The app listens on Wi-Fi while its process runs. Android must permit access to the local network when a VPN is active. Tap **Sync selected peers** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place. On **Repositories**, tap **Forget** beside a detached or missing repository to remove its entry from this device. You can then use the same path for a new repository.
 
 ### Build
 
