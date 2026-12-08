@@ -14,8 +14,8 @@ jobs:
     env:
       GH_REPO: UberDever/muh-disk
       GH_TOKEN: ${{ github.token }}
-      APK_OBJECT: 2fefeb276e606372c73797b906e4a1199cdbf1477234cad5cdee903105ed94fd
-      APK_SHA: c5a27b891fc6dc4fce5796846f9ef31f0f87b1305931ff0e40b28dcce058db2e
+      APK_OBJECT: b4f5f2b322ca8b1330581db778682bf7410c221d605a1311b1a1cf75f7e37931
+      APK_SHA: 96ddc5190dc6cc226599a8d3dbf3aeaafb91889620836c704b19fb7270182d34
       RELEASE_TAG: v0.3.0-preview.3
       ANDROID_SERIAL: emulator-5554
     steps:
