@@ -75,7 +75,7 @@ android() (
     export MUH_NATIVE_KEYPASS=android
     if [[ ! -f "$MUH_NATIVE_KEYSTORE" ]]; then
       keytool -genkeypair -storetype PKCS12 -keystore "$MUH_NATIVE_KEYSTORE" -storepass:env MUH_NATIVE_KEYPASS \
-        -alias native -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=muh-disk native prototype'
+        -alias native -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=muh-disk development'
     fi
   fi
   : "${MUH_NATIVE_KEYPASS:?Set the keystore password for signing}"

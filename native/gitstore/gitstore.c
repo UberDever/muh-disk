@@ -581,8 +581,7 @@ static int clean_tracked(git_repository *repo) {
     return ret;
 }
 
-/* The prototype implements ordinary linear rebases. Preserve merges rather
-   than silently flattening local merge topology or its conflict resolutions. */
+/* Rebase only a linear history to preserve merge topology and conflict resolutions. */
 static int linear_commits(git_repository *repo, const git_oid *local, const git_oid *peer) {
     git_revwalk *walk = NULL;
     git_oid next;

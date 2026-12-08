@@ -209,7 +209,7 @@ func CreateWithRegistry(root, name string, port int, ttl string, registered []st
 		return errors.New("a native repository requires a local .git directory")
 	}
 	if _, err := os.Stat(filepath.Join(abs, ".git", "muh-disk")); err == nil {
-		return errors.New("this is a Termux/SSH prototype repository. Choose a new native worktree and copy your files into it")
+		return errors.New("unsupported repository layout in .git/muh-disk: choose a new worktree and copy your files into it")
 	}
 	if existingRoot, statePath, err := location(abs); err == nil {
 		previous, err := readRecord(statePath)
