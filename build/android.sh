@@ -25,5 +25,5 @@ go work edit -replace="gioui.org=$tmp/gio"
 
 "$tmp/gogio" -signkey build/cache/android-debug.p12 -signpass android \
   -target android -arch arm64 -minsdk 30 -targetsdk 35 \
-  -appid dev.uberdever.muhdisk.v03 -name "muh disk" -version 0.3.0.4 \
+  -appid dev.uberdever.muhdisk.v03 -name "muh disk" -version 0.3.0.5 \
   -o build/out/muh-disk.apk ./cmd/android

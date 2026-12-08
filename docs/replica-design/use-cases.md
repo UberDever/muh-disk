@@ -10,7 +10,7 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 
 1. The owner edits ordinary files in the shared repository folder.
 2. **Stage all** stages new, changed, and missing files. In **Browse**, the owner can change that selection by path.
-3. The app stores each staged blob and its file node. On commit, the app publishes the staged notes and file nodes to the local Git history.
+3. The app stages each photo’s file node. The bytes stay at the photo’s path. On commit, the app publishes the staged notes and file nodes to the local Git history.
 4. The app starts a sync with the selected peers (UC2).
 
 **Alternative.** The owner can commit offline. An empty commit requests another sync, including another attempt to fetch missing blobs.
@@ -25,7 +25,7 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 2. Each replica reads notes directly from the accepted commit. Each replica fetches its missing blobs in the background.
 3. The replica advances its local checkpoint after it has every blob for that commit.
 
-**Alternatives.** The owner resolves Git conflicts before publication. For a file node, the owner selects a version. For a note, the owner can merge the text. Separate groups can each publish a commit. When the groups meet, one replica integrates both histories. After repeated failures, blob transfer stops until the next sync.
+**Alternatives.** If a photo has changed and no peer has its requested hash, the transfer reports the missing photo. The owner resolves Git conflicts before publication. For a file node, the owner selects a version. For a note, the owner can merge the text. Separate groups can each publish a commit. When the groups meet, one replica integrates both histories. After repeated failures, blob transfer stops until the next sync.
 
 ### UC3 · Collect unused blobs
 

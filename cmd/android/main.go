@@ -187,7 +187,7 @@ func readRepositories(journal *replica.Journal) (string, map[string]*replica.Rep
 	if err := journal.StartDisk(filepath.Join(dir, "logs")); err != nil {
 		journal.Add("", "error", "Could not open device logs: "+err.Error())
 	} else {
-		journal.Add("", "info", "muh disk 0.3.0.4 · opened device logs")
+		journal.Add("", "info", "muh disk 0.3.0.5 · opened device logs")
 	}
 	dir = filepath.Join(dir, "repositories")
 	if err := os.MkdirAll(dir, 0700); err != nil {

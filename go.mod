@@ -6,13 +6,13 @@ require (
 	gioui.org v0.10.3
 	gioui.org/x v0.10.3
 	git.wow.st/gmp/jni v0.0.0-20210610011705-34026c7e22d0
+	github.com/UberDever/muh-sexpr v0.1.1-0.20261206050309-568f962e1601
 	github.com/ipfs/go-cid v0.5.0
 	github.com/multiformats/go-multihash v0.2.3
 )
 
 require (
 	gioui.org/shader v1.0.9 // indirect
-	github.com/UberDever/muh-sexpr v0.1.1-0.20261206050309-568f962e1601
 	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
