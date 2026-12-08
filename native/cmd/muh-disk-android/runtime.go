@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"sync"
 
@@ -250,85 +251,93 @@ func (r *repoRuntime) open(root string, onListenerChange func()) (*session, engi
 		r.put(canonical, entry)
 	}
 	if !r.listenersPaused() && !entry.serving {
-		listenCtx, cancel := context.WithCancel(s.ctx)
-		ln, e := s.repo.Listen(listenCtx)
-		if e != nil {
-			cancel()
-			entry.err = e
+		ln, err := s.repo.Listen(s.ctx)
+		if err != nil {
+			entry.err = err
 			r.put(canonical, entry)
 		} else {
-			done := make(chan struct{})
-			arrivals := make(chan struct{}, 1)
-			pulse := func() {
-				select {
-				case arrivals <- struct{}{}:
-				default:
-				}
-			}
-			s.repo.SetScheduleWake(func() {
-				pulse()
-				if r.scheduleWake != nil {
-					r.scheduleWake()
-				}
-			})
-			pulse()
-			entry.cancelListener, entry.listenerDone = cancel, done
-			entry.serving = true
-			entry.err = nil
-			r.put(canonical, entry)
-			s.workersDone.Add(1)
-			go func() {
-				defer s.workersDone.Done()
-				defer close(done)
-				defer cancel()
-				drained := make(chan struct{})
-				go func() {
-					defer close(drained)
-					for {
-						select {
-						case <-listenCtx.Done():
-							return
-						case <-arrivals:
-							if s.onHold() {
-								continue
-							}
-							count, err := s.repo.ReceivePublished(s.traced(listenCtx))
-							if listenCtx.Err() != nil {
-								return
-							}
-							if err != nil {
-								r.events.add(s.root, logError, err.Error())
-							}
-							if count != 0 {
-								r.events.add(s.root, logOK, fmt.Sprintf("Integrated incoming metadata from %d peer(s)", count))
-							}
-							if onListenerChange != nil {
-								onListenerChange()
-							}
-						}
-					}
-				}()
-				err := s.repo.ServeListener(listenCtx, ln)
-				cancel()
-				<-drained
-				r.mu.Lock()
-				last := r.entries[canonical]
-				if last.session == s && last.listenerDone == done {
-					last.serving = false
-					last.cancelListener, last.listenerDone = nil, nil
-					if listenCtx.Err() == nil && err != nil {
-						last.err = fmt.Errorf("peer listener: %w", err)
-					}
-					r.entries[canonical] = last
-				}
-				r.mu.Unlock()
-				if onListenerChange != nil {
-					onListenerChange()
-				}
-			}()
+			r.startListener(entry, ln, onListenerChange)
 		}
 	}
 	return s, st, nil
+}
+
+// startListener takes ownership of ln with ops held. The service and the
+// arrival worker drain together before another listener reuses this entry.
+func (r *repoRuntime) startListener(entry repositoryEntry, ln net.Listener, onListenerChange func()) {
+	s := entry.session
+	listenCtx, cancel := context.WithCancel(s.ctx)
+	done := make(chan struct{})
+	arrivals := make(chan struct{}, 1)
+	pulse := func() {
+		select {
+		case arrivals <- struct{}{}:
+		default:
+		}
+	}
+	s.repo.SetScheduleWake(func() {
+		pulse()
+		if r.scheduleWake != nil {
+			r.scheduleWake()
+		}
+	})
+	pulse()
+	entry.cancelListener, entry.listenerDone = cancel, done
+	entry.serving = true
+	entry.err = nil
+	r.put(s.root, entry)
+	s.workersDone.Add(1)
+	go func() {
+		defer s.workersDone.Done()
+		defer close(done)
+		drained := make(chan struct{})
+		go func() {
+			defer close(drained)
+			for {
+				select {
+				case <-listenCtx.Done():
+					return
+				case <-arrivals:
+					if s.onHold() {
+						continue
+					}
+					count, err := s.repo.ReceivePublished(s.traced(listenCtx))
+					if listenCtx.Err() != nil {
+						return
+					}
+					if err != nil {
+						r.events.add(s.root, logError, err.Error())
+					}
+					if count != 0 {
+						r.events.add(s.root, logOK, fmt.Sprintf("Integrated incoming metadata from %d peer(s)", count))
+					}
+					if onListenerChange != nil {
+						onListenerChange()
+					}
+				}
+			}
+		}()
+		err := s.repo.ServeListener(listenCtx, ln)
+		if listenCtx.Err() != nil {
+			err = nil // The owner intentionally suspended or closed this listener.
+		}
+		cancel()
+		<-drained
+		r.mu.Lock()
+		last := r.entries[s.root]
+		if last.session == s && last.listenerDone == done {
+			last.serving = false
+			last.cancelListener, last.listenerDone = nil, nil
+			if err != nil {
+				last.err = fmt.Errorf("peer listener: %w", err)
+			}
+			r.entries[s.root] = last
+		}
+		r.mu.Unlock()
+		if onListenerChange != nil {
+			onListenerChange()
+		}
+	}()
 }
 
 // A foreground service wake restores the registry even in a fresh process with

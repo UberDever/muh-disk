@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -92,5 +93,5 @@ func (n *Node) DropTransfer(ctx context.Context, jobPath, key string) error {
 	if err = os.RemoveAll(string(cache)); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(string(cache)))
+	return atomicfile.SyncDir(filepath.Dir(string(cache)))
 }

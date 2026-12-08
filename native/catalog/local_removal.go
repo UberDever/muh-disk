@@ -110,18 +110,7 @@ func RemovalKind(ctx context.Context, root, p string, rules Rules) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if kind := changed[p]; kind != "" || !rules.Reclassify {
-		return kind, nil
-	}
-	f, external, err := reviewFile(root, p, rules)
-	if err != nil {
-		return "", err
-	}
-	f.Close()
-	if external {
-		return "modified", nil
-	}
-	return "", nil
+	return trackedChange(root, p, changed[p], rules)
 }
 
 func (r LocalRemoval) check(root string) error {

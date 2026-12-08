@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
+	"os"
 	"path/filepath"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/UberDever/muh-disk/native/engine"
 )
 
 func TestDaemonAllServesNewRegistrationsAndLeavesIndependentDaemonRunning(t *testing.T) {
@@ -20,15 +22,7 @@ func TestDaemonAllServesNewRegistrationsAndLeavesIndependentDaemonRunning(t *tes
 	create := func(name string) string {
 		t.Helper()
 		root := filepath.Join(t.TempDir(), name)
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-		ln.Close()
-		if err := run(ctx, []string{"repo", "create", root, "--port", port}, io.Discard, io.Discard); err != nil {
-			t.Fatal(err)
-		}
+		check(t, run(ctx, []string{"repo", "create", root, "--port", availableTestPort(t)}, io.Discard, io.Discard))
 		return root
 	}
 	external := create("first")
@@ -46,9 +40,35 @@ func TestDaemonAllServesNewRegistrationsAndLeavesIndependentDaemonRunning(t *tes
 	waitServing(t, ctx, a, true)
 	b := create("third")
 	waitServing(t, ctx, b, true)
-	if err := run(ctx, []string{"-C", a, "repo", "delete"}, io.Discard, io.Discard); err != nil {
+	replacement := filepath.Join(t.TempDir(), "replacement")
+	if err := engine.Create(replacement, "new owner", 0); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Rename(a, filepath.Join(t.TempDir(), "old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, a); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := repoCLI(ctx, a, "repo", "open"); err != nil && !strings.Contains(err.Error(), "supervisor") {
+		t.Fatalf("reopening replaced repo: %q, %v", out, err)
+	}
+	addr, err := controlAddress(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		r, served, err := localRequest(ctx, addr, []string{"whoami"})
+		if err == nil && served && strings.HasPrefix(r.Output, "new owner\n") {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("replacement owner did not serve its own identity: %v, %v", r, err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	waitServing(t, ctx, b, true)
+	check(t, run(ctx, []string{"-C", a, "repo", "delete"}, io.Discard, io.Discard))
 	waitServing(t, ctx, a, false)
 	waitServing(t, ctx, b, true)
 	stopAll()
@@ -92,9 +112,7 @@ func TestDaemonAllServesReenrollmentAtSamePathBetweenPolls(t *testing.T) {
 			}
 			must := func(args ...string) {
 				t.Helper()
-				if err := command(args...); err != nil {
-					t.Fatal(err)
-				}
+				check(t, command(args...))
 			}
 			must("repo", "create")
 			const poll = 350 * time.Millisecond
@@ -108,7 +126,9 @@ func TestDaemonAllServesReenrollmentAtSamePathBetweenPolls(t *testing.T) {
 			}()
 			waitServing(t, ctx, root, true)
 			if tc.stopFirst {
-				must("daemon", "stop")
+				if msg, err := repoCLI(ctx, root, "daemon", "stop"); err != nil || strings.TrimSpace(msg) != "Stopping daemon" {
+					t.Fatalf("stop reply: %q, %v", msg, err)
+				}
 				waitServing(t, ctx, root, false)
 				// The supervisor must honor an explicit stop while enrollment is unchanged.
 				for until := time.Now().Add(2 * poll); time.Now().Before(until); {

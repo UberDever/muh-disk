@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/ipfs/go-cid"
 	format "github.com/ipfs/go-ipld-format"
@@ -160,7 +161,7 @@ func (n *Node) stage(ctx context.Context, r io.Reader, want string) (string, err
 	if err = os.Rename(tmp, n.stagePath(key)); err != nil {
 		return "", err
 	}
-	return key, syncDir(n.staging)
+	return key, atomicfile.SyncDir(n.staging)
 }
 
 // openStage pins an inode for this reader. Replacing or dropping a staged CAR
@@ -242,7 +243,7 @@ func (n *Node) DropStage(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	return syncDir(n.staging)
+	return atomicfile.SyncDir(n.staging)
 }
 
 func (n *Node) archiveBlock(ctx context.Context, root string, c cid.Cid) ([]byte, error) {
@@ -252,10 +253,15 @@ func (n *Node) archiveBlock(ctx context.Context, root string, c cid.Cid) ([]byte
 	}
 	defer f.Close()
 	defer st.Close()
-	block, err := st.Get(ctx, c)
+	b, err := readArchiveBlock(ctx, st, c)
 	if format.IsNotFound(err) {
 		return nil, os.ErrNotExist
 	}
+	return b, err
+}
+
+func readArchiveBlock(ctx context.Context, st *blockstore.ReadOnly, c cid.Cid) ([]byte, error) {
+	block, err := st.Get(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +283,8 @@ func (n *Node) servedBlock(ctx context.Context, c cid.Cid, root string) ([]byte,
 }
 
 func (n *Node) retainedBlock(ctx context.Context, c cid.Cid, root string) ([]byte, error) {
-	if root != "" {
+	blockKey := c.String()
+	if root != "" && root != blockKey {
 		if !ValidCID(root) {
 			return nil, errors.New("invalid block root")
 		}
@@ -285,7 +292,7 @@ func (n *Node) retainedBlock(ctx context.Context, c cid.Cid, root string) ([]byt
 			return b, err
 		}
 	}
-	if b, err := n.archiveBlock(ctx, c.String(), c); !errors.Is(err, os.ErrNotExist) {
+	if b, err := n.archiveBlock(ctx, blockKey, c); !errors.Is(err, os.ErrNotExist) {
 		return b, err
 	}
 	entries, err := os.ReadDir(n.staging)
@@ -297,7 +304,7 @@ func (n *Node) retainedBlock(ctx context.Context, c cid.Cid, root string) ([]byt
 			return nil, err
 		}
 		key, ok := strings.CutSuffix(e.Name(), ".car")
-		if !ok || !ValidCID(key) || key == root || key == c.String() {
+		if !ok || !ValidCID(key) || key == root || key == blockKey {
 			continue
 		}
 		b, err := n.archiveBlock(ctx, key, c)

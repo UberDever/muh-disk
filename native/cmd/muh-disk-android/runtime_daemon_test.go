@@ -53,8 +53,8 @@ func TestColdDaemonRunsSchedulesAndReleasesListenersOnStop(t *testing.T) {
 
 	r.suspend()
 	for _, st := range []engine.Status{ast, bst} {
-		if _, _, serving := r.info(st.Root); serving {
-			t.Fatalf("stopped daemon still serves %s", st.Root)
+		if _, problem, serving := r.info(st.Root); serving || problem != "" {
+			t.Fatalf("suspended listener %s: serving=%t, error=%q", st.Root, serving, problem)
 		}
 		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", st.Port), time.Second)
 		if err == nil {

@@ -18,23 +18,15 @@ func TestReviewedBlobCacheDetectsSameSizeEditAfterReview(t *testing.T) {
 	file := filepath.Join(root, p)
 	write := func(data string) {
 		t.Helper()
-		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, file, []byte(data))
 		old := time.Unix(1600000000, 0)
-		if err := os.Chtimes(file, old, old); err != nil {
-			t.Fatal(err)
-		}
+		check(t, os.Chtimes(file, old, old))
 	}
 	write("first")
 	commit := func() {
 		t.Helper()
-		if err := StageReviewed(ctx, root, n, nil, nil, DefaultRules(), nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := gitstore.Commit(root, "snap"); err != nil {
-			t.Fatal(err)
-		}
+		check(t, StageReviewed(ctx, root, n, nil, nil, DefaultRules(), nil, nil))
+		check(t, gitstore.Commit(root, "snap"))
 	}
 	commit()
 	expected := makeBlob(t, n, p, []byte("first"))
@@ -53,9 +45,7 @@ func TestReviewedBlobCacheDetectsSameSizeEditAfterReview(t *testing.T) {
 	if err != nil || len(actual) != 1 || actual[0] == expected || actual[0] != makeBlob(t, n, p, []byte("final")) {
 		t.Fatal(actual, err)
 	}
-	if err = os.WriteFile(filepath.Join(root, cacheDir, hashCacheFile), []byte("torn JSON"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(root, cacheDir, hashCacheFile), []byte("torn JSON"))
 	lines, err = Changes(ctx, root, DefaultRules())
 	if err != nil || len(lines) != 0 {
 		t.Fatal(lines, err)
@@ -65,26 +55,18 @@ func TestReviewedBlobCacheDetectsSameSizeEditAfterReview(t *testing.T) {
 func TestBlobCachePersistsOnlyVerifiedIdentities(t *testing.T) {
 	root, _ := setup(t)
 	file := filepath.Join(root, "test.png")
-	if err := os.WriteFile(file, []byte("pixels"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, file, []byte("pixels"))
 	f, err := os.Open(file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	defer f.Close()
 	id, err := identify(f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	c := loadHashCache(root)
 	if !c.trustworthy(id) {
 		t.Skip("filesystem does not expose a usable ctime")
 	}
 	cid, err := c.hash(context.Background(), "test.png", f, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	c.save(root, map[string]bool{"test.png": true})
 	reloaded := loadHashCache(root)
 	hit, ok := reloaded.get("test.png", id)
@@ -125,15 +107,11 @@ func TestCoarseClockProbeAndSyntheticTimestamps(t *testing.T) {
 
 func TestClockProbeReusesIndependentInode(t *testing.T) {
 	d, err := os.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	defer d.Close()
 	probeClock(d)
 	f, err := os.Stat(filepath.Join(d.Name(), clockFile))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	probeClock(d)
 	again, err := os.Stat(filepath.Join(d.Name(), clockFile))
 	if err != nil || !os.SameFile(f, again) {

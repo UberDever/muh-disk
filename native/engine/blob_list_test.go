@@ -30,9 +30,7 @@ func TestBlobListDefaultsToMissingLocalPaths(t *testing.T) {
 	retentionCommand(t, receiver, "blob", "pull", p)
 	list(receiver, false)
 	list(receiver, true, "--tag", "all")
-	if err := os.Remove(filepath.Join(receiver.root, p)); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.Remove(filepath.Join(receiver.root, p)))
 	list(receiver, true) // The existing ACK still refers to these bytes.
 	scheduledWrite(t, receiver, p, "local edit")
 	list(receiver, false)

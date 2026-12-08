@@ -183,12 +183,10 @@ func (e *Engine) RunScheduled(parent context.Context, now time.Time) error {
 		slot = planned.Unix()
 	}
 	started := time.Now()
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := e.untilClose(parent)
 	e.scheduleCancel = cancel
 	e.scheduleMu.Unlock()
-	unhook := context.AfterFunc(e.serviceCtx, cancel)
 	defer func() {
-		unhook()
 		cancel()
 		e.scheduleMu.Lock()
 		e.scheduleCancel = nil
@@ -349,7 +347,7 @@ func (e *Engine) runAutomatic(ctx context.Context, available []content.Peer, slo
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		ack, err := e.deliverFrom(ctx, b.Path, b.CID, peers)
+		_, ack, err := e.deliver(ctx, b.Path, b.CID, peers, nil)
 		if err != nil {
 			if errors.Is(err, catalog.ErrDestinationOccupied) {
 				result.review = append(result.review, b.Path)

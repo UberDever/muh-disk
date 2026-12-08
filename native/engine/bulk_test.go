@@ -3,32 +3,26 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func bulkFiles(t *testing.T, e *Engine, names ...string) {
 	t.Helper()
 	for _, p := range names {
-		file := filepath.Join(e.root, p)
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(p), 0600); err != nil {
-			t.Fatal(err)
-		}
+		scheduledWrite(t, e, p, p)
 	}
 	retentionCommand(t, e, "repo", "commit")
 }
 
 func TestBulkPullPreservesConflictsAndTransfersOtherFiles(t *testing.T) {
-	a, b := retentionPair(t)
-	startServer(t, a, t.Context())
-	startServer(t, b, t.Context())
+	a, b := onlinePair(t)
 	names := []string{"a.jpg", "album/b.jpg", "album/nested/c.jpg", "album/track.ogg"}
 	bulkFiles(t, a, names...)
 	retentionCommand(t, b, "repo", "sync")
@@ -39,9 +33,7 @@ func TestBulkPullPreservesConflictsAndTransfersOtherFiles(t *testing.T) {
 		t.Fatalf("invalid selector registered a partial request: %v", err)
 	}
 	bad := filepath.Join(b.root, "a.jpg")
-	if err := os.WriteFile(bad, []byte("my own copy"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.WriteFile(bad, []byte("my own copy"), 0600))
 	// A named pull can verify an occupied destination; bulk receive skips it
 	// without replacing the file or changing an existing transfer job.
 	if _, err := b.Do(t.Context(), "blob", "pull", "a.jpg"); err == nil || !strings.Contains(err.Error(), "a.jpg") {
@@ -52,9 +44,7 @@ func TestBulkPullPreservesConflictsAndTransfersOtherFiles(t *testing.T) {
 		t.Fatalf("mixed result %q %v", result, err)
 	}
 	state, err := readRecord(b.statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	if len(state.Jobs) != len(names) {
 		t.Fatalf("incomplete persisted batch: %+v", state.Jobs)
 	}
@@ -77,9 +67,7 @@ func TestBulkPullPreservesConflictsAndTransfersOtherFiles(t *testing.T) {
 			t.Fatalf("file %q: %q, %v", p, got, err)
 		}
 	}
-	if err = os.Remove(bad); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.Remove(bad))
 	if out := retentionCommand(t, b, "job", "retry", "a.jpg"); !strings.Contains(out, "Received a.jpg. Delivery ACK recorded.") {
 		t.Fatal(out)
 	}
@@ -97,9 +85,7 @@ func TestBulkQueueSurvivesRestartBeforeFirstTransfer(t *testing.T) {
 	names := []string{"alpha.jpg", "nested/beta.jpg"}
 	bulkFiles(t, e, names...)
 	for _, p := range names {
-		if err := os.Remove(filepath.Join(e.root, p)); err != nil {
-			t.Fatal(err)
-		}
+		check(t, os.Remove(filepath.Join(e.root, p)))
 	}
 	queued, err := e.QueuePull(t.Context(), "*.jpg")
 	if err != nil || !strings.Contains(queued, "2 blobs") {
@@ -119,17 +105,10 @@ func TestBulkQueueSurvivesRestartBeforeFirstTransfer(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(e.root, names[0])); !os.IsNotExist(err) {
 		t.Fatalf("resume waited for transfer: %v", err)
 	}
-	if err = e.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := Open(e.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, e.Close())
+	reopened := openTestRepo(t, e.root)
 	t.Cleanup(func() { reopened.Close() })
-	if err = reopened.Tick(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, reopened.Tick(t.Context()))
 	for _, p := range names {
 		got, err := os.ReadFile(filepath.Join(reopened.root, p))
 		if err != nil || string(got) != p {
@@ -148,14 +127,10 @@ func TestBulkQueueRespectsActiveVersionsAndExplicitResume(t *testing.T) {
 	names := []string{"a.jpg", "b.jpg", "c.jpg"}
 	bulkFiles(t, e, names...)
 	for _, name := range names {
-		if err := os.Remove(filepath.Join(e.root, name)); err != nil {
-			t.Fatal(err)
-		}
+		check(t, os.Remove(filepath.Join(e.root, name)))
 	}
-	first, err := e.queuePull(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first, err := e.queuePull(t.Context(), nil, nil)
+	check(t, err)
 	old := first.blobs[0]
 	if err = e.update(func(s *record) {
 		s.Jobs[0].State = "transferring"
@@ -169,10 +144,10 @@ func TestBulkQueueRespectsActiveVersionsAndExplicitResume(t *testing.T) {
 	pausing, stopPause := context.WithCancel(t.Context())
 	defer stopPause()
 	e.mu.Lock()
-	e.cancelJobs[old.Path] = cancel
-	e.cancelJobs["b.jpg"] = stopPause
+	e.activeJobs[old.Path] = &transferAttempt{cancel: cancel}
+	e.activeJobs["b.jpg"] = &transferAttempt{cancel: stopPause}
 	e.mu.Unlock()
-	if _, err = e.queuePull(t.Context(), nil); err != nil {
+	if _, err = e.queuePull(t.Context(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := e.view()
@@ -180,38 +155,28 @@ func TestBulkQueueRespectsActiveVersionsAndExplicitResume(t *testing.T) {
 		t.Fatalf("active/resume state: %+v", s.Jobs)
 	}
 
-	if err = os.WriteFile(filepath.Join(e.root, old.Path), []byte("new version"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	scheduledWrite(t, e, old.Path, "new version")
 	retentionCommand(t, e, "repo", "commit")
-	if err := os.Remove(filepath.Join(e.root, old.Path)); err != nil {
-		t.Fatal(err)
-	}
-	batch, err := e.queuePull(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.Remove(filepath.Join(e.root, old.Path)))
+	batch, err := e.queuePull(t.Context(), nil, nil)
+	check(t, err)
 	now := batch.blobs[0]
 	persisted, err := readRecord(e.statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	if old.CID == now.CID || ongoing.Err() == nil || persisted.Jobs[0].CID != now.CID || persisted.Jobs[0].State != "queued" {
 		t.Fatalf("replacement lost: %+v %+v", old, persisted.Jobs)
 	}
 	e.mu.Lock()
-	delete(e.cancelJobs, old.Path)
-	delete(e.cancelJobs, "b.jpg")
+	delete(e.activeJobs, old.Path)
+	delete(e.activeJobs, "b.jpg")
 	e.mu.Unlock()
-	if ack, err := e.deliverVersion(t.Context(), old.Path, old.CID); err != nil || ack != nil {
+	if _, ack, err := e.deliver(t.Context(), old.Path, old.CID, nil, nil); err != nil || ack != nil {
 		t.Fatalf("superseded attempt did work: %v %v", ack, err)
 	}
 	if changed := e.view().Jobs; !reflect.DeepEqual(changed, persisted.Jobs) {
 		t.Fatalf("stale caller modified newer jobs: %+v", changed)
 	}
-	if err = e.Tick(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, e.Tick(t.Context()))
 	jobs := e.view().Jobs
 	if slices.ContainsFunc(jobs, func(j Job) bool { return j.State != "received" }) || jobs[0].CID != now.CID {
 		t.Fatalf("new selection did not finish: %+v", jobs)
@@ -219,15 +184,11 @@ func TestBulkQueueRespectsActiveVersionsAndExplicitResume(t *testing.T) {
 }
 
 func TestBulkCountsAFileCreatedBeforeACKFailure(t *testing.T) {
-	source, receiver := retentionPair(t)
-	startServer(t, source, t.Context())
-	startServer(t, receiver, t.Context())
+	source, receiver := onlinePair(t)
 	bulkFiles(t, source, "new.jpg")
 	retentionCommand(t, receiver, "repo", "sync")
 	dir := filepath.Join(receiver.root, ".muh-disk", "receipts")
-	if err := os.WriteFile(dir, []byte("blocked"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.WriteFile(dir, []byte("blocked"), 0600))
 	out, err := receiver.Do(t.Context(), "blob", "pull")
 	if err == nil || !strings.Contains(out, "Created 1 locally. Skipped 0 existing. 1 unfinished.") {
 		t.Fatalf("%q %v", out, err)
@@ -242,5 +203,91 @@ func TestBulkCountsAFileCreatedBeforeACKFailure(t *testing.T) {
 	}
 	if got := receiver.TransferJobs(); len(got) != 1 || got[0].State != "waiting" {
 		t.Fatal(got)
+	}
+}
+
+func TestSynchronousPullSharesDaemonDeliveryResults(t *testing.T) {
+	source, receiver := onlinePair(t)
+	bulkFiles(t, source, "a.jpg", "b.jpg", "c.jpg")
+	retentionCommand(t, receiver, "repo", "sync")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	type reply struct {
+		text string
+		err  error
+	}
+	launch := func(ctx context.Context, selectors ...string) <-chan reply {
+		result := make(chan reply, 1)
+		go func() {
+			text, err := receiver.Do(ctx, append([]string{"blob", "pull"}, selectors...)...)
+			result <- reply{text, err}
+		}()
+		return result
+	}
+	// The first foreground command is still receiving a.jpg when Tick takes b.jpg.
+	hold := func(path string) (context.Context, <-chan struct{}, func()) {
+		started, release := make(chan struct{}), make(chan struct{})
+		return WithTrace(ctx, func(line string) {
+			if strings.HasPrefix(line, "Receiving "+path+" ·") {
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+		}), started, func() { close(release) }
+	}
+	wait := func(ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	firstCtx, firstStarted, finishFirst := hold("a.jpg")
+	first := launch(firstCtx, "*.jpg")
+	wait(firstStarted)
+	workerCtx, workerStarted, finishWorker := hold("b.jpg")
+	worker := make(chan error, 1)
+	go func() { worker <- receiver.Tick(workerCtx) }()
+	wait(workerStarted)
+
+	// A second batch joins b.jpg while its writer is still running. A separate
+	// bulk pull can leave the same attempt without cancelling that writer.
+	join := func(parent context.Context, selector string) <-chan reply {
+		selected := make(chan struct{})
+		result := launch(WithTrace(parent, func(line string) {
+			if strings.HasPrefix(line, "Queued ") || strings.HasPrefix(line, "Transfer already in progress") {
+				close(selected)
+			}
+		}), selector)
+		wait(selected)
+		return result
+	}
+	second := join(ctx, "b*.jpg")
+	leaving, leave := context.WithCancel(ctx)
+	cancelled := join(leaving, "b*.jpg")
+	leave()
+	if got := <-cancelled; !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("cancelled waiter: %+v", got)
+	}
+	if _, err := receiver.Do(ctx, "blob", "pull", "b.jpg"); err == nil || err.Error() != "transfer already in progress" {
+		t.Fatalf("already-active named transfer: %v", err)
+	}
+	finishWorker()
+	check(t, <-worker)
+	if got := <-second; got.err != nil || got.text != "Created 1 locally. Skipped 0 existing." {
+		t.Fatalf("overlapping pull: %+v", got)
+	}
+	finishFirst()
+	if got := <-first; got.err != nil || got.text != "Created 3 locally. Skipped 0 existing." {
+		t.Fatalf("initial pull: %+v", got)
+	}
+	if got := retentionCommand(t, receiver, "blob", "pull"); got != "Created 0 locally. Skipped 3 existing." {
+		t.Fatal(got)
+	}
+	if len(receiver.TransferJobs()) != 3 || len(receiver.pulls) != 0 || len(receiver.activeJobs) != 0 {
+		t.Fatal("transfer or batch ownership survived completion")
 	}
 }

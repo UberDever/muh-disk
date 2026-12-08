@@ -58,14 +58,10 @@ func TestScheduledPeersRequireReversePairingAndBoundTransport(t *testing.T) {
 		return content.Peer{Address: fmt.Sprintf("127.0.0.1:%d", e.view().Port), ID: e.node.ID()}
 	}
 	trusted := endpoint(b)
-	if err := b.update(func(s *record) { s.Peers = []content.Peer{endpoint(a)} }); err != nil {
-		t.Fatal(err)
-	}
+	check(t, b.update(func(s *record) { s.Peers = []content.Peer{endpoint(a)} }))
 	wrong := content.Peer{ID: a.node.ID(), Address: trusted.Address}
 	hostname := content.Peer{ID: trusted.ID, Address: fmt.Sprintf("localhost:%d", b.view().Port)}
-	if err := a.update(func(s *record) { s.Peers = []content.Peer{wrong, endpoint(c), hostname} }); err != nil {
-		t.Fatal(err)
-	}
+	check(t, a.update(func(s *record) { s.Peers = []content.Peer{wrong, endpoint(c), hostname} }))
 	// Prime the unrestricted connection pool before a bound dial is denied.
 	if _, err := a.node.Head(ctx, trusted); err != nil {
 		t.Fatal(err)
@@ -97,9 +93,7 @@ func TestLANLookupUsesAdvertisedNameserver(t *testing.T) {
 	ctx, cancel := context.WithTimeout(WithLAN(t.Context(), link), time.Second)
 	defer cancel()
 	routes, err := currentLAN(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	if ips, err := routes.lookup(ctx, "scheduled-peer.muh-disk.test."); err == nil || len(ips) != 0 || attempts.Load() == 0 {
 		t.Fatalf("DNS addresses %v, error %v, on-link attempts %d", ips, err, attempts.Load())
 	}

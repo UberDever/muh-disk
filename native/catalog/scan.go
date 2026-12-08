@@ -34,12 +34,13 @@ func DefaultRules() Rules {
 }
 
 type inventory struct {
-	clean   map[string]bool
-	small   map[string]bool
-	blobs   map[string]Blob
-	deleted map[string]bool
-	local   map[string]bool
-	expired map[string]bool
+	registry map[string][]byte
+	clean    map[string]bool
+	small    map[string]bool
+	blobs    map[string]Blob
+	deleted  map[string]bool
+	local    map[string]bool
+	expired  map[string]bool
 }
 
 func collect(root string) (inventory, error) {
@@ -47,11 +48,16 @@ func collect(root string) (inventory, error) {
 }
 
 func collectContext(ctx context.Context, root string, clock fileID) (inventory, error) {
-	s := inventory{small: map[string]bool{}, blobs: map[string]Blob{}, deleted: map[string]bool{}, local: map[string]bool{}, expired: map[string]bool{}}
 	tracked, err := gitstore.Tracked(root)
 	if err != nil {
-		return s, err
+		return inventory{}, err
 	}
+	return collectPaths(ctx, root, clock, tracked)
+}
+
+func collectPaths(ctx context.Context, root string, clock fileID, tracked []string) (inventory, error) {
+	s := inventory{registry: map[string][]byte{}, small: map[string]bool{}, blobs: map[string]Blob{}, deleted: map[string]bool{}, local: map[string]bool{}, expired: map[string]bool{}}
+	var err error
 	for _, p := range tracked {
 		if strings.HasPrefix(p, ".muh-disk/") {
 			continue
@@ -61,26 +67,59 @@ func collectContext(ctx context.Context, root string, clock fileID) (inventory, 
 		}
 		s.small[p] = true
 	}
-	blobs, err := listFrom(root, eachRecord)
-	if err != nil {
-		return s, err
-	}
-	for _, b := range blobs {
-		s.blobs[b.Path] = b
-	}
-	err = eachRecord(root, tombstones, func(name string, raw []byte) error {
-		f, err := decode(raw, 'd', 1)
+	for _, dir := range []string{pointers, tombstones} {
+		err := eachRecord(root, dir, func(name string, raw []byte) error {
+			s.registry[path.Join(dir, name)] = raw
+			if dir == pointers {
+				b, err := pointerRecord(name, raw)
+				if err != nil {
+					return err
+				}
+				s.blobs[b.Path] = b
+			} else {
+				p, err := logicalRecord(dir, name, raw)
+				if err != nil {
+					return err
+				}
+				s.deleted[p] = true
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			return s, err
 		}
-		if !safePath(f[0]) || name != key(f[0]) {
-			return errors.New("invalid tombstone")
+	}
+	// Older releases changed working records before writing the index. Keep an
+	// indexed deletion visible for an explicit restore, and a still-indexed
+	// pointer visible for an explicit delete. A plain commit cannot infer a
+	// user's approval from an externally edited registry.
+	var splits []string
+	for _, p := range tracked {
+		dir := path.Dir(p)
+		if s.registry[p] == nil && (dir == tombstones || (dir == pointers && s.registry[path.Join(tombstones, path.Base(p))] != nil)) {
+			splits = append(splits, p)
 		}
-		s.deleted[f[0]] = true
-		return nil
-	})
-	if err != nil {
-		return s, err
+	}
+	if len(splits) > 0 {
+		entries, err := gitstore.IndexRecords(root, splits)
+		if err != nil {
+			return s, err
+		}
+		for p, raw := range entries {
+			if path.Dir(p) == tombstones {
+				logical, err := logicalRecord(tombstones, path.Base(p), raw)
+				if err != nil {
+					return s, err
+				}
+				s.deleted[logical] = true
+			} else {
+				b, err := pointerRecord(path.Base(p), raw)
+				if err != nil {
+					return s, err
+				}
+				s.blobs[b.Path] = b
+			}
+		}
 	}
 	err = gitstore.WithIgnoreCheck(root, func(isIgnored func(string) (bool, error)) error {
 		return walkWorktree(ctx, root, clock, func(rel string, typ os.FileMode) error {
@@ -320,7 +359,7 @@ func (cs *changeSet) record(ctx context.Context, root, p string, s inventory, n 
 		cs.remove = append(cs.remove, ptr)
 		return nil
 	}
-	state, err := prepareOrigin(ctx, root, n, f, b, id, !wasBlob || prev != b)
+	state, err := prepareOrigin(ctx, root, n, f, b, id, !wasBlob || prev != b || s.deleted[p])
 	if err != nil {
 		return err
 	}
@@ -358,8 +397,18 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 	if rules.MinBytes < 0 {
 		return nil, errors.New("minimum blob size must be nonnegative")
 	}
+	if err := RecoverReviewed(root); err != nil {
+		return nil, err
+	}
+	if err := checkPendingStages(root); err != nil {
+		return nil, err
+	}
 	cache := loadHashCache(root)
-	s, err := collectContext(ctx, root, cache.clock)
+	index, err := gitstore.ReadReviewIndex(root)
+	if err != nil {
+		return nil, err
+	}
+	s, err := collectPaths(ctx, root, cache.clock, index.Paths())
 	if err != nil {
 		return nil, err
 	}
@@ -369,17 +418,43 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 	}
 	cs := changeSet{write: map[string][]byte{}}
 	restore := map[string]bool{}
+	alreadyStaged := map[string]bool{}
+	decisionSources := make(map[string]*fileID)
+	retries, err := readStagedDecisions(root, s, deletes, restores)
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range restores {
 		if !s.deleted[p] || !s.local[p] {
+			done, err := retries.contains(p, s, false)
+			if err != nil {
+				return nil, err
+			}
+			if done {
+				alreadyStaged[p] = true
+				continue
+			}
 			return nil, fmt.Errorf("%q is no longer a restore candidate", p)
 		}
 		if !restore[p] {
+			id, err := sourceStat(root, p)
+			if err != nil {
+				return nil, err
+			}
+			decisionSources[p] = &id
 			cs.remove = append(cs.remove, path.Join(tombstones, key(p)))
 		}
 		restore[p] = true
 	}
 	for _, p := range deletes {
 		if !s.missing(p) {
+			done, err := retries.contains(p, s, true)
+			if err != nil {
+				return nil, err
+			}
+			if done {
+				continue
+			}
 			return nil, fmt.Errorf("%q is no longer missing", p)
 		}
 		marker := path.Join(tombstones, key(p))
@@ -390,13 +465,18 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 		if err != nil {
 			return nil, err
 		}
+		decisionSources[p] = nil
 		cs.write[marker] = raw
 		cs.stage = append(cs.stage, marker)
 		if s.blobs[p].Path != "" {
 			cs.remove = append(cs.remove, path.Join(pointers, key(p)))
 		}
 		if s.small[p] {
-			cs.stage = append(cs.stage, p)
+			if stageAll {
+				cs.untrack = append(cs.untrack, p)
+			} else {
+				cs.stage = append(cs.stage, p)
+			}
 		}
 	}
 	// Files can be read independently. Keep the Git index and catalog
@@ -406,7 +486,7 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 	var mu sync.Mutex
 	candidates := make([]string, 0)
 	for p := range s.local {
-		if s.deleted[p] && !restore[p] {
+		if alreadyStaged[p] || (s.deleted[p] && !restore[p]) {
 			continue
 		}
 		if !rules.Reclassify && !restore[p] && s.small[p] && s.clean[p] && s.blobs[p].Path == "" {
@@ -448,33 +528,106 @@ func scanDecisions(ctx context.Context, root string, n *content.Node, deletes, r
 	if phase != nil {
 		phase(fmt.Sprintf("Hashed %d blob payloads · saving file metadata and Git index", cache.hashes.Load()))
 	}
-	for p, raw := range cs.write {
-		if err := putRecord(root, p, raw); err != nil {
-			return nil, err
-		}
-	}
-	for _, p := range cs.remove {
-		if err := removeRecord(root, p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		cs.stage = append(cs.stage, p)
-	}
+	cs.stage = append(cs.stage, cs.remove...)
 	slices.Sort(cs.stage)
-	if (stageAll || len(cs.untrack) > 0 || len(cs.origins) > 0) && (len(cs.stage) > 0 || len(cs.untrack) > 0) {
-		// Commit representation changes to the index together. The worktree
-		// continues to contain the original media file.
-		if err := gitstore.StageChanges(root, cs.stage, cs.untrack); err != nil {
-			return nil, err
+	stage := (stageAll || len(cs.untrack) > 0 || len(cs.origins) > 0) && (len(cs.stage) > 0 || len(cs.untrack) > 0)
+	checkSources := func() error {
+		for p, want := range decisionSources {
+			current, err := sourceStat(root, p)
+			if errors.Is(err, os.ErrNotExist) {
+				if want == nil {
+					continue
+				}
+			} else if err != nil {
+				return err
+			} else if want != nil && *want == current {
+				continue
+			}
+			return fmt.Errorf("file %q changed since the decision; review and retry", p)
+		}
+		return nil
+	}
+	var checkIndex func() error
+	if stage {
+		touched := index.PathSet()
+		for _, group := range [][]string{cs.stage, cs.untrack, deletes, restores} {
+			for _, p := range group {
+				if safePath(p) {
+					touched.Add(p)
+					continue
+				}
+				raw := cs.write[p]
+				if raw == nil {
+					raw = s.registry[p]
+				}
+				if raw == nil {
+					continue
+				}
+				logical, err := logicalRecord(path.Dir(p), path.Base(p), raw)
+				if err != nil {
+					return nil, err
+				}
+				touched.Add(logical)
+			}
+		}
+		checkIndex = func() error {
+			if err := checkSources(); err != nil {
+				return err
+			}
+			return index.CheckChanges(root, func(p string, raw []byte) error {
+				if raw != nil {
+					var err error
+					p, err = logicalRecord(path.Dir(p), path.Base(p), raw)
+					if err != nil {
+						return err
+					}
+				}
+				if touched.Overlaps(p) {
+					return fmt.Errorf("Git index changed at %q during review; review and retry", p)
+				}
+				return nil
+			})
 		}
 	}
-	for _, b := range cs.seen {
-		if err := remember(root, b); err != nil {
+	if stage && (len(cs.write) > 0 || len(cs.remove) > 0) {
+		if err := cs.stageRegistry(root, s, checkIndex); err != nil {
 			return nil, err
 		}
-	}
-	for _, state := range cs.origins {
-		if err := saveNewOrigin(root, state); err != nil {
-			return nil, err
+	} else {
+		if !stage {
+			if err := checkSources(); err != nil {
+				return nil, err
+			}
+		}
+		for p, raw := range cs.write {
+			if err := putRecord(root, p, raw); err != nil {
+				return nil, err
+			}
+		}
+		for _, p := range cs.remove {
+			if err := removeRecord(root, p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+		}
+		if stage {
+			if err := gitstore.StageRecords(root, cs.stage, cs.untrack, nil, func(publish func() error) error {
+				if err := checkIndex(); err != nil {
+					return err
+				}
+				return publish()
+			}); err != nil {
+				return nil, err
+			}
+		}
+		for _, b := range cs.seen {
+			if err := remember(root, b); err != nil {
+				return nil, err
+			}
+		}
+		for _, state := range cs.origins {
+			if err := saveNewOrigin(root, state); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, b := range cs.seen {

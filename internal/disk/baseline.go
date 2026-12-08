@@ -1,6 +1,7 @@
 package disk
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -22,5 +23,22 @@ func (r *Repo) baseline(path string) (Payload, error) {
 	return Payload{path, s[1], size}, err
 }
 func (r *Repo) setBaseline(p Payload) error {
-	return atomicFile(filepath.Join(r.State, "baseline", recordName(p.Path)), encode(p.Path, p.Hash, strconv.FormatInt(p.Size, 10)))
+	return writeRecordIfChanged(filepath.Join(r.State, "baseline"), recordName(p.Path), encode(p.Path, p.Hash, strconv.FormatInt(p.Size, 10)))
+}
+
+func recordMatches(dir, name string, data []byte) bool {
+	existing, err := regular(dir, name)
+	if err != nil {
+		return false
+	}
+	defer existing.Close()
+	old, err := readLimited(existing, int64(len(data)))
+	return err == nil && bytes.Equal(old, data)
+}
+
+func writeRecordIfChanged(dir, name string, data []byte) error {
+	if recordMatches(dir, name, data) {
+		return nil
+	}
+	return atomicFile(filepath.Join(dir, name), data)
 }

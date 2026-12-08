@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 
@@ -62,6 +63,11 @@ func selectBlobs(blobs []catalog.Blob, selectors []string) ([]catalog.Blob, erro
 	return out, nil
 }
 
+type jobVersion struct{ path, cid string }
+type pullBatch struct {
+	attempts map[jobVersion]*transferAttempt
+}
+
 type pullPlan struct {
 	blobs         []catalog.Blob
 	exact         bool
@@ -69,16 +75,16 @@ type pullPlan struct {
 	skipped       int
 }
 
-func (e *Engine) queuePull(ctx context.Context, selectors []string) (pullPlan, error) {
+func (e *Engine) queuePull(ctx context.Context, selectors []string, batch *pullBatch) (pullPlan, error) {
 	var plan pullPlan
 	if err := e.lock(ctx); err != nil {
 		return plan, err
 	}
 	defer e.unlock()
-	return e.queuePullLocked(ctx, selectors, false)
+	return e.queuePullLocked(ctx, selectors, false, batch)
 }
 
-func (e *Engine) queuePullLocked(ctx context.Context, selectors []string, pendingOnly bool) (pullPlan, error) {
+func (e *Engine) queuePullLocked(ctx context.Context, selectors []string, pendingOnly bool, batch *pullBatch) (pullPlan, error) {
 	var plan pullPlan
 	if e.view().Detached {
 		return plan, ErrDetached
@@ -109,11 +115,11 @@ func (e *Engine) queuePullLocked(ctx context.Context, selectors []string, pendin
 	// The engine command lock prevents new writers from registering while the
 	// queue is replaced. Copy cancellation handles without holding mu on I/O.
 	e.mu.Lock()
-	active := make(map[string]context.CancelFunc, len(e.cancelJobs))
-	for p, cancel := range e.cancelJobs {
-		active[p] = cancel
-	}
+	active := maps.Clone(e.activeJobs)
 	e.mu.Unlock()
+	if batch != nil {
+		batch.attempts = make(map[jobVersion]*transferAttempt, len(plan.blobs))
+	}
 	var superseded []context.CancelFunc
 	err = e.update(func(s *record) {
 		byPath := make(map[string]int, len(s.Jobs))
@@ -122,14 +128,21 @@ func (e *Engine) queuePullLocked(ctx context.Context, selectors []string, pendin
 		}
 		for _, b := range plan.blobs {
 			i, exists := byPath[b.Path]
-			if cancel := active[b.Path]; exists && cancel != nil {
+			key := jobVersion{b.Path, b.CID}
+			if batch != nil {
+				batch.attempts[key] = nil
+			}
+			if attempt := active[b.Path]; exists && attempt != nil {
 				if s.Jobs[i].CID == b.CID && s.Jobs[i].State == "transferring" {
+					if batch != nil {
+						batch.attempts[key] = attempt
+					}
 					if plan.exact {
 						plan.alreadyActive = true
 					}
 					continue
 				}
-				superseded = append(superseded, cancel)
+				superseded = append(superseded, attempt.cancel)
 			}
 			j := Job{Path: b.Path, CID: b.CID, Size: b.Size, State: "queued"}
 			if exists {
@@ -141,6 +154,13 @@ func (e *Engine) queuePullLocked(ctx context.Context, selectors []string, pendin
 	})
 	if err != nil {
 		return plan, err
+	}
+	if batch != nil {
+		// Still under the command lock: a daemon cannot finish a newly queued
+		// item between its durable admission and the caller observing its writer.
+		e.mu.Lock()
+		e.pulls[batch] = struct{}{}
+		e.mu.Unlock()
 	}
 	for _, cancel := range superseded {
 		cancel()
@@ -158,7 +178,7 @@ func blobCount(n int) string {
 // QueuePull persists the complete manual selection. An Android or daemon worker
 // can call Tick after returning control to the user.
 func (e *Engine) QueuePull(ctx context.Context, selectors ...string) (string, error) {
-	plan, err := e.queuePull(ctx, selectors)
+	plan, err := e.queuePull(ctx, selectors, nil)
 	if err != nil {
 		return "", err
 	}
@@ -179,9 +199,16 @@ func (plan pullPlan) queuedMessage() string {
 }
 
 func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
-	plan, err := e.queuePull(ctx, selectors)
+	var batch pullBatch
+	plan, err := e.queuePull(ctx, selectors, &batch)
 	if err != nil {
 		return "", err
+	}
+	if batch.attempts != nil {
+		defer func() { e.mu.Lock(); delete(e.pulls, &batch); e.mu.Unlock() }()
+		if trace := TraceSink(ctx); trace != nil {
+			trace(plan.queuedMessage())
+		}
 	}
 	if len(plan.blobs) == 0 && plan.skipped == 0 {
 		return "No committed blobs to pull.", nil
@@ -191,7 +218,7 @@ func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
 			return "", errors.New("transfer already in progress")
 		}
 		b := plan.blobs[0]
-		return e.transferResult(ctx, b.Path, b.CID)
+		return e.transferResult(ctx, b.Path, b.CID, &batch)
 	}
 	created, finished, skipped := 0, 0, plan.skipped
 	var firstErr error
@@ -202,7 +229,7 @@ func (e *Engine) pull(ctx context.Context, selectors []string) (string, error) {
 			}
 			break
 		}
-		wrote, ack, err := e.deliverCounted(ctx, b.Path, b.CID)
+		wrote, ack, err := e.deliver(ctx, b.Path, b.CID, nil, &batch)
 		if wrote {
 			created++
 		}

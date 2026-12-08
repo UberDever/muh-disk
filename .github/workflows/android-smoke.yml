@@ -21,17 +21,23 @@ jobs:
         with:
           name: ${{ inputs.artifact }}
           path: dist
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'build-tools;36.0.0'
       - name: Verify packaged binaries and fetch Termux v0.118.3
         run: |
           cd dist
           sha256sum -c SHA256SUMS
-          tar -xzf muh-disk-termux-x86_64.tar.gz muh-disk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify muh-disk.apk
+          tar -xzf muh-disk-linux-amd64.tar.gz -C "$RUNNER_TEMP" muh-disk
+          "$RUNNER_TEMP/muh-disk" pointer ../LICENSE
+          for abi in arm64 x86_64; do
+            tar -xOzf "muh-disk-termux-$abi.tar.gz" muh-disk > "muh-disk-$abi"
+            unzip -p muh-disk.apk "assets/helpers/$abi/muh-disk" | cmp - "muh-disk-$abi"
+          done
           curl --fail --location --retry 3 --output termux.apk \
             'https://github.com/termux/termux-app/releases/download/v0.118.3/termux-app_v0.118.3%2Bgithub-debug_x86_64.apk'
           echo '3550e61f4d9eb49b712fd1bd9519dc37085a4d8eb597c57a340f0a64859b7144  termux.apk' | sha256sum -c -
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        with:
-          packages: ''
       - name: Install Android emulator and create virtual device
         run: bash .github/tests/android-avd.sh
       - name: Exercise packaged helper and Android callback

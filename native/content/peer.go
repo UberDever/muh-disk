@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -128,7 +129,7 @@ func loadSeed(dir string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create repo identity: %w", err)
 	}
-	return seed, syncDir(dir)
+	return seed, atomicfile.SyncDir(dir)
 }
 
 func fingerprint(key ed25519.PublicKey) string {

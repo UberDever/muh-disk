@@ -109,9 +109,24 @@ func (r *Repo) value(args ...string) (string, error) {
 	b, e := r.git(args...)
 	return strings.TrimSuffix(string(b), "\n"), e
 }
+func (r *Repo) headRevision() (string, error) {
+	revision, err := r.value("rev-parse", "--verify", "--quiet", "HEAD")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil // Unborn branch.
+	}
+	return revision, err
+}
 func (r *Repo) hasHead() bool {
-	_, e := r.git("rev-parse", "--verify", "--quiet", "HEAD")
-	return e == nil
+	revision, err := r.headRevision()
+	return err == nil && revision != ""
+}
+func (r *Repo) requireRevision(expected string) error {
+	revision, err := r.headRevision()
+	if err == nil && revision != expected {
+		err = errors.New("Git HEAD changed while scanning; review changes and retry")
+	}
+	return err
 }
 func (r *Repo) readConfig() error {
 	b, err := os.ReadFile(filepath.Join(r.State, "settings"))
@@ -199,6 +214,19 @@ func Setup(path string, o Options) (*Repo, error) {
 	return ConfigureRepo(path, "setup", func(settings *Options) { *settings = o })
 }
 
+// The final Git directory may not exist yet. Resolve its existing ancestors
+// before git init can create repository state inside the user's files.
+func resolveGitDir(path string) (string, error) {
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return filepath.EvalSymlinks(path)
+	}
+	parent, err := resolveGitDir(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
 func setupWorktree(path string, o Options) (*Repo, error) {
 	if strings.TrimSpace(o.Device) == "" || strings.ContainsAny(o.Device, "\r\n\x00") {
 		return nil, errors.New("enter a device name")
@@ -225,20 +253,27 @@ func setupWorktree(path string, o Options) (*Repo, error) {
 	if err != nil {
 		return nil, err
 	}
+	var gitDir string
+	if o.GitDir != "" {
+		requested, err := filepath.Abs(o.GitDir)
+		if err != nil {
+			return nil, err
+		}
+		gitDir, err = resolveGitDir(requested)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if _, err = os.Lstat(filepath.Join(abs, ".git")); errors.Is(err, os.ErrNotExist) {
 		if _, e := gitCmd(abs, nil, nil, "rev-parse", "--show-toplevel"); e == nil {
 			return nil, errors.New("select the repository root, not a nested directory")
 		}
 		args := []string{"init", "-b", "main"}
-		if o.GitDir != "" {
-			gd, e := filepath.Abs(o.GitDir)
-			if e != nil {
-				return nil, e
-			}
-			if strings.HasPrefix(gd+string(os.PathSeparator), abs+string(os.PathSeparator)) {
+		if gitDir != "" {
+			if rel, err := filepath.Rel(abs, gitDir); err != nil || filepath.IsLocal(rel) {
 				return nil, errors.New("--git-dir must be outside the data directory")
 			}
-			args = append(args, "--separate-git-dir="+gd)
+			args = append(args, "--separate-git-dir="+gitDir)
 		}
 		if _, err = gitCmd(abs, nil, nil, args...); err != nil {
 			return nil, err
@@ -250,15 +285,8 @@ func setupWorktree(path string, o Options) (*Repo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if o.GitDir != "" {
-		requested, e := filepath.Abs(o.GitDir)
-		if e != nil {
-			return nil, e
-		}
-		actual, e := filepath.EvalSymlinks(requested)
-		if e != nil || actual != filepath.Dir(r.State) {
-			return nil, errors.New("the existing worktree uses a different Git directory; set --git-dir when creating the worktree")
-		}
+	if gitDir != "" && gitDir != filepath.Dir(r.State) {
+		return nil, errors.New("the existing worktree uses a different Git directory; set --git-dir when creating the worktree")
 	}
 	done, err := lock(r.State, "metadata.lock", true)
 	if err != nil {

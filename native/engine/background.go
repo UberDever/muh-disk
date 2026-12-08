@@ -19,30 +19,25 @@ type WorkRequest struct {
 	Deletes, Restores, Selectors []string `json:",omitempty"`
 }
 
+func (r WorkRequest) clone() WorkRequest {
+	r.Selectors = slices.Clone(r.Selectors)
+	r.Deletes = slices.Clone(r.Deletes)
+	r.Restores = slices.Clone(r.Restores)
+	return r
+}
+
 func (e *Engine) QueueWork(req WorkRequest) error {
 	switch req.Action {
 	case "fetch", "push", "sync", "commit", "commit and receive", "pull", "pull pending":
 	default:
 		return fmt.Errorf("unknown background action %q", req.Action)
 	}
-	var detached bool
-	err := e.update(func(s *record) {
-		if s.Detached {
-			detached = true
-			return
-		}
+	return e.update(func(s *record) {
 		if (req.Action == "sync" || req.Action == "fetch") && s.Conflict != "" {
 			s.RetryConflict = s.Conflict
 		}
-		req.Selectors = slices.Clone(req.Selectors)
-		req.Deletes = slices.Clone(req.Deletes)
-		req.Restores = slices.Clone(req.Restores)
-		s.Requests = append(s.Requests, req)
+		s.Requests = append(s.Requests, req.clone())
 	})
-	if detached {
-		return ErrDetached
-	}
-	return err
 }
 
 type workReportKey struct{}
@@ -78,12 +73,16 @@ func (e *Engine) runQueuedWork(ctx context.Context) error {
 			continue
 		}
 		if s.Fetch || s.Commit || s.Push {
-			before, err := gitstore.Head(e.root)
-			if err != nil {
-				return err
+			var before string
+			var started time.Time
+			if report != nil {
+				head, err := gitstore.Head(e.root)
+				if err != nil {
+					return err
+				}
+				before, started = head, time.Now()
 			}
-			started := time.Now()
-			err = e.runMetadata(ctx, trace)
+			err := e.runMetadata(ctx, trace)
 			if report != nil {
 				after, readErr := gitstore.Head(e.root)
 				if readErr == nil {
@@ -155,7 +154,7 @@ func (e *Engine) prepareRequest(ctx context.Context, req WorkRequest, trace func
 		}
 		return "Staged reviewed changes", nil
 	case "pull", "pull pending":
-		plan, err := e.queuePullLocked(ctx, req.Selectors, req.Action == "pull pending")
+		plan, err := e.queuePullLocked(ctx, req.Selectors, req.Action == "pull pending", nil)
 		if err != nil {
 			return "Could not queue transfers", err
 		}

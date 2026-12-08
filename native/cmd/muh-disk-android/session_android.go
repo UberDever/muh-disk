@@ -8,13 +8,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
 	"time"
 
 	"gioui.org/app"
 	"gioui.org/widget"
 	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/engine"
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 )
 
 // The app-private catalog stores folder pointers only. Transfer state and the
@@ -47,11 +47,7 @@ func readPlaces() (places, error) {
 	err = json.Unmarshal(b, &v)
 	return v, err
 }
-func remember(selected, remove string) (places, error) {
-	v, err := readPlaces()
-	if err != nil {
-		return v, err
-	}
+func (v places) remember(selected, remove string) (places, error) {
 	v.Selected = selected
 	if selected != "" && !slices.Contains(v.Folders, selected) {
 		v.Folders = append(v.Folders, selected)
@@ -64,29 +60,11 @@ func remember(selected, remove string) (places, error) {
 	if err != nil {
 		return v, err
 	}
-	f, err := os.CreateTemp(filepath.Dir(dst), ".repositories-*")
+	data, err := json.Marshal(v)
 	if err != nil {
 		return v, err
 	}
-	defer os.Remove(f.Name())
-	if err = json.NewEncoder(f).Encode(v); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), dst)
-	}
-	if err == nil {
-		var parent *os.File
-		parent, err = os.Open(filepath.Dir(dst))
-		if err == nil {
-			err = parent.Sync()
-			parent.Close()
-		}
-	}
-	return v, err
+	return v, atomicfile.Replace(dst, append(data, '\n'))
 }
 
 type outcome struct {
@@ -98,8 +76,7 @@ type outcome struct {
 	view                uint64
 	registry            bool
 
-	mimeAction           string
-	mimeRules            []string
+	mimeChanged          bool
 	foundPeer, probeText string
 	savedInvite          string
 	jobsUpdated          bool
@@ -167,6 +144,22 @@ func (p *panel) shutdown() {
 	}
 }
 
+// Dashboard changes share the same lock with background enrollment reads.
+func (p *panel) changePlaces(root string, change func(places) outcome) {
+	deliver := p.foregroundResult(root)
+	runtime := p.repos()
+	go func() {
+		runtime.ops.Lock()
+		defer runtime.ops.Unlock()
+		v, err := readPlaces()
+		if err != nil {
+			deliver(outcome{err: err})
+			return
+		}
+		deliver(change(v))
+	}()
+}
+
 func (p *panel) open(root, name string, port int, create bool, destination, parent string) {
 	ttl := "off"
 	if create {
@@ -177,31 +170,23 @@ func (p *panel) open(root, name string, port int, create bool, destination, pare
 		}
 	}
 	p.busy = "Opening repository…"
-	deliver := p.foregroundResult(root)
-	go func() {
-		p.repos().ops.Lock()
-		defer p.repos().ops.Unlock()
-		v, err := readPlaces()
-		if err == nil && create {
-			err = engine.CreateWithRegistry(root, name, port, ttl, v.Folders)
-		}
-		if err != nil {
-			deliver(outcome{err: err})
-			return
+	p.changePlaces(root, func(v places) outcome {
+		if create {
+			if err := engine.CreateWithRegistry(root, name, port, ttl, v.Folders); err != nil {
+				return outcome{err: err}
+			}
 		}
 		s, st, err := p.repos().open(root, notifyDeviceUI)
 		if err != nil {
-			deliver(outcome{err: err})
-			return
+			return outcome{err: err}
 		}
 		known := slices.Contains(v.Folders, st.Root)
-		v, err = remember(st.Root, "")
+		v, err = v.remember(st.Root, "")
 		if err != nil {
 			if !known {
 				p.repos().remove(st.Root)
 			}
-			deliver(outcome{err: err})
-			return
+			return outcome{err: err}
 		}
 		// First enrollment starts the daemon while the Activity is visible.
 		// Subsequent opens also wake it; a saved manual stop is respected.
@@ -210,8 +195,8 @@ func (p *panel) open(root, name string, port int, create bool, destination, pare
 		if create {
 			msg = "Created repository"
 		}
-		deliver(outcome{session: s, opened: true, status: st, locations: v, registry: true, destination: destination, parent: parent, text: msg, err: startErr})
-	}()
+		return outcome{session: s, opened: true, status: st, locations: v, registry: true, destination: destination, parent: parent, text: msg, err: startErr}
+	})
 }
 
 // Deselecting or navigating to another repository never cancels its worker.
@@ -221,13 +206,10 @@ func (p *panel) closeRepo() {
 		return
 	}
 	p.busy = "Deselecting repository…"
-	deliver := p.foregroundResult(s.root)
-	go func() {
-		p.repos().ops.Lock()
-		defer p.repos().ops.Unlock()
-		v, err := remember("", "")
-		deliver(outcome{closed: err == nil, session: s, locations: v, registry: err == nil, err: err})
-	}()
+	p.changePlaces(s.root, func(v places) outcome {
+		v, err := v.remember("", "")
+		return outcome{closed: err == nil, session: s, locations: v, registry: err == nil, err: err}
+	})
 }
 
 func (p *panel) forget(root string) {
@@ -239,15 +221,7 @@ func (p *panel) forget(root string) {
 }
 
 func (p *panel) removeFolder(root string, detach bool) {
-	deliver := p.foregroundResult(root)
-	go func() {
-		p.repos().ops.Lock()
-		defer p.repos().ops.Unlock()
-		v, err := readPlaces()
-		if err != nil {
-			deliver(outcome{err: err})
-			return
-		}
+	p.changePlaces(root, func(v places) outcome {
 		entry := p.repos().get(root)
 		if detach && entry.session != nil {
 			entry.session.stopWorkers()
@@ -258,8 +232,7 @@ func (p *panel) removeFolder(root string, detach bool) {
 				if reopened == nil {
 					result.closed, result.session = true, entry.session
 				}
-				deliver(result)
-				return
+				return result
 			}
 		}
 		closeErr := p.repos().remove(root)
@@ -267,13 +240,13 @@ func (p *panel) removeFolder(root string, detach bool) {
 		if selected == root {
 			selected = ""
 		}
-		v, err = remember(selected, root)
+		v, err := v.remember(selected, root)
 		msg := ""
 		if err == nil {
 			msg = "Removed repository from dashboard"
 		}
-		deliver(outcome{closed: entry.session != nil, session: entry.session, registry: err == nil, locations: v, text: msg, err: errors.Join(closeErr, err)})
-	}()
+		return outcome{closed: entry.session != nil, session: entry.session, registry: err == nil, locations: v, text: msg, err: errors.Join(closeErr, err)}
+	})
 }
 
 func (p *panel) repairPort(root string, port int) {
@@ -281,19 +254,10 @@ func (p *panel) repairPort(root string, port int) {
 		return
 	}
 	p.busy = "Updating listener port…"
-	deliver := p.foregroundResult(root)
-	go func() {
-		p.repos().ops.Lock()
-		defer p.repos().ops.Unlock()
-		v, err := readPlaces()
-		if err != nil {
-			deliver(outcome{err: err})
-			return
-		}
+	p.changePlaces(root, func(v places) outcome {
 		previous := p.repos().get(root).session
-		if err = p.repos().remove(root); err != nil {
-			deliver(outcome{err: err})
-			return
+		if err := p.repos().remove(root); err != nil {
+			return outcome{err: err}
 		}
 		setErr := engine.SetListenPort(root, port, v.Folders)
 		s, st, openErr := p.repos().open(root, notifyDeviceUI)
@@ -308,8 +272,8 @@ func (p *panel) repairPort(root string, port int) {
 				result.closed, result.session = true, previous
 			}
 		}
-		deliver(result)
-	}()
+		return result
+	})
 }
 
 // Keep the service alive from the tap until the retry worker takes ownership.
@@ -359,15 +323,9 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 	if s == nil || p.busy != "" {
 		return
 	}
-	if background && len(args) >= 2 {
-		switch {
-		case args[0] == "repo" && (args[1] == "sync" || args[1] == "fetch" || args[1] == "push"):
-			p.queueButton(s, label, engine.WorkRequest{Action: args[1]})
-			return
-		case args[0] == "blob" && args[1] == "pull":
-			p.queueButton(s, label, engine.WorkRequest{Action: "pull", Selectors: slices.Clone(args[2:])})
-			return
-		}
+	if background && len(args) == 2 && args[0] == "repo" && (args[1] == "sync" || args[1] == "fetch" || args[1] == "push") {
+		p.queueButton(s, label, engine.WorkRequest{Action: args[1]})
+		return
 	}
 	if len(args) == 2 && args[0] == "repo" && args[1] == "delete" {
 		p.busy = label
@@ -399,7 +357,7 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 		if isJob {
 			msg, err = s.repo.QueueJob(ctx, args[1], args[2])
 			if background {
-				if err == nil && ctx.Err() == nil && hasWork(engine.Status{Jobs: s.repo.TransferJobs()}) {
+				if err == nil && ctx.Err() == nil {
 					continueWork(s, true)
 				}
 				err = errors.Join(err, s.releaseService())
@@ -420,27 +378,15 @@ func (p *panel) runFor(s *session, label string, background bool, args ...string
 		if err == nil && len(args) == 3 && args[0] == "peer" && args[1] == "pair" {
 			savedInvite = args[2]
 		}
-		var mimeAction string
-		var mimeRules []string
-		if len(args) >= 2 && args[0] == "mime" && err == nil {
-			mimeAction = args[1]
-			list := msg
-			if mimeAction == "list" {
-				msg = ""
-			} else {
-				list, err = s.repo.Do(ctx, "mime", "list")
-			}
-			mimeRules = strings.Fields(list)
-		}
 		status, snapErr := s.repo.Snapshot()
 		err = errors.Join(err, snapErr)
-		if background && ctx.Err() == nil && snapErr == nil && hasWork(status) {
+		if background && ctx.Err() == nil && snapErr == nil && s.repo.HasBackgroundWork() {
 			continueWork(s, false)
 		}
 		if background {
 			err = errors.Join(err, s.releaseService())
 		}
-		deliver(outcome{session: s, status: status, refreshed: snapErr == nil, text: msg, err: err, mimeAction: mimeAction, mimeRules: mimeRules, savedInvite: savedInvite})
+		deliver(outcome{session: s, status: status, refreshed: snapErr == nil, text: msg, err: err, mimeChanged: args[0] == "mime", savedInvite: savedInvite})
 	}()
 }
 
@@ -452,51 +398,44 @@ func reviewResult(ctx context.Context, s *session) outcome {
 	return outcome{session: s, review: true, changes: changes, removals: removals, err: err, reviewFailed: err != nil}
 }
 
-func (p *panel) prepareRemoval(path string) {
-	candidate, ok := p.removals[path]
+// A local deletion requires the exact file identity captured for confirmation.
+func (p *panel) localRemoval(path string, confirm bool) {
 	s := p.current
+	candidate, ok := p.removals[path]
+	label := "Checking local file · "
+	if confirm {
+		if p.preparedRemoval == nil || p.removeArmed != path {
+			return
+		}
+		candidate, ok = *p.preparedRemoval, true
+		label = "Deleting local file · "
+	}
 	if !ok || p.busy != "" || s == nil || !s.addWorker() {
 		return
 	}
-	p.removeArmed = ""
-	p.preparedRemoval = nil
+	p.removeArmed, p.preparedRemoval = "", nil
 	ctx, cancel := context.WithCancel(s.ctx)
-	p.interrupt, p.busy = cancel, "Checking local file · "+path
+	p.interrupt, p.busy = cancel, label+path
 	deliver := p.foregroundResult(s.root)
 	go func() {
 		defer cancel()
 		defer s.workersDone.Done()
-		prepared, err := s.repo.PrepareLocalRemoval(ctx, candidate)
-		if err != nil {
-			r := reviewResult(ctx, s)
-			r.err = errors.Join(err, r.err)
-			deliver(r)
-			return
+		var err error
+		if confirm {
+			err = s.repo.RemoveFromDevice(ctx, candidate)
+		} else {
+			prepared, prepErr := s.repo.PrepareLocalRemoval(ctx, candidate)
+			if prepErr == nil {
+				deliver(outcome{session: s, removePath: path, preparedRemoval: &prepared})
+				return
+			}
+			err = prepErr
 		}
-		deliver(outcome{session: s, removePath: path, preparedRemoval: &prepared})
-	}()
-}
-
-func (p *panel) removeReviewed(path string) {
-	s := p.current
-	if p.preparedRemoval == nil || p.removeArmed != path || p.busy != "" || s == nil || !s.addWorker() {
-		return
-	}
-	candidate := *p.preparedRemoval
-	p.removeArmed = ""
-	p.preparedRemoval = nil
-	ctx, cancel := context.WithCancel(s.ctx)
-	p.interrupt, p.busy = cancel, "Deleting local file · "+path
-	deliver := p.foregroundResult(s.root)
-	go func() {
-		defer cancel()
-		defer s.workersDone.Done()
-		deleteErr := s.repo.RemoveFromDevice(ctx, candidate)
 		r := reviewResult(ctx, s)
-		if deleteErr == nil {
+		if err == nil {
 			r.text = "Deleted from this device · " + path
 		}
-		r.err = errors.Join(deleteErr, r.err)
+		r.err = errors.Join(err, r.err)
 		deliver(r)
 	}()
 }
@@ -582,12 +521,10 @@ func (p *panel) accept(r outcome) {
 		p.foundPeer, p.probeText = "", ""
 	}
 
-	if r.mimeAction != "" && r.err == nil && p.current == r.session {
-		p.mimeList = r.mimeRules
-		if r.mimeAction != "list" {
-			p.editingMIME = ""
-			p.mime.SetText("")
-		}
+	if r.mimeChanged && selected && r.err == nil {
+		p.mimeList, _ = catalog.MIMERules(r.status.Rules.MIME)
+		p.editingMIME = ""
+		p.mime.SetText("")
 	}
 	if r.preparedRemoval != nil && p.page == "review" && selected {
 		p.removeArmed = r.removePath
@@ -633,23 +570,6 @@ func (p *panel) applyReview(r outcome) {
 		d.selected.Value = selected[key{flag, path}]
 		p.choices = append(p.choices, d)
 	}
-}
-
-func hasWork(status engine.Status) bool {
-	conflict := slices.ContainsFunc(status.Pending, func(p string) bool { return strings.HasPrefix(p, "resolve ") })
-	if !conflict && slices.ContainsFunc(status.Pending, func(p string) bool { return !strings.HasPrefix(p, "review incoming metadata") }) {
-		return true
-	}
-	for _, job := range status.Jobs {
-		if job.Scheduled {
-			continue
-		}
-		switch job.State {
-		case "queued", "transferring", "waiting":
-			return true
-		}
-	}
-	return false
 }
 
 func (p *panel) refresh() {

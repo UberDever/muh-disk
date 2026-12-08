@@ -27,14 +27,9 @@ func TestDailyScheduleUsesLocalClockAndCatchesUp(t *testing.T) {
 	if s.NextDay != "2026-12-09" || s.due(now) || s.due(now.AddDate(0, 0, 1).Add(-2*time.Minute)) || !s.due(now.AddDate(0, 0, 1).Add(-time.Minute)) {
 		t.Fatalf("wrong first due date %+v", s)
 	}
-	write := filepath.Join(a.root, "new.txt")
-	if err := os.WriteFile(write, []byte("offline"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	scheduledWrite(t, a, "new.txt", "offline")
 	later := now.AddDate(0, 0, 2).Add(-12 * time.Hour)
-	if err := a.RunScheduled(t.Context(), later); err != nil {
-		t.Fatal(err)
-	}
+	check(t, a.RunScheduled(t.Context(), later))
 	state := a.view().Schedule
 	if state.State != "Waiting" || state.LastRun != "" || state.NextDay != s.NextDay {
 		t.Fatalf("lost offline due date %+v", state)
@@ -42,10 +37,7 @@ func TestDailyScheduleUsesLocalClockAndCatchesUp(t *testing.T) {
 	if h, err := gitstore.Head(a.root); err != nil || h != "" {
 		t.Fatalf("committed without a peer %s %v", h, err)
 	}
-	reopened, err := Open(a.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := openTestRepo(t, a.root)
 	defer reopened.Close()
 	if st := reopened.view().Schedule; st != state || !st.due(later) {
 		t.Fatal(st)
@@ -56,32 +48,30 @@ func TestDailyScheduleUsesLocalClockAndCatchesUp(t *testing.T) {
 	}
 }
 
-func TestAutomaticUpdateAddsAndDownloadsWithReachablePeers(t *testing.T) {
-	a, b := retentionPair(t)
-	startServer(t, a, t.Context())
-	startServer(t, b, t.Context())
-	clock := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
-	set := func(e *Engine) {
-		e.SetScheduleClock(func() time.Time { return clock })
+func scheduledPair(t *testing.T) (*Engine, *Engine, time.Time) {
+	t.Helper()
+	a, b := onlinePair(t)
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
+	for _, e := range []*Engine{a, b} {
+		e.SetScheduleClock(func() time.Time { return at })
 		retentionCommand(t, e, "schedule", "set", "12:00")
 	}
+	return a, b, at
+}
+
+func TestAutomaticUpdateAddsAndDownloadsWithReachablePeers(t *testing.T) {
+	a, b, clock := scheduledPair(t)
 	write := func(e *Engine, name string, data []byte) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(e.root, name), data, 0600); err != nil {
-			t.Fatal(err)
-		}
+		check(t, os.WriteFile(filepath.Join(e.root, name), data, 0600))
 	}
 	run := func(e *Engine, when time.Time) {
 		t.Helper()
-		if err := e.RunScheduled(t.Context(), when); err != nil {
-			t.Fatal(err)
-		}
+		check(t, e.RunScheduled(t.Context(), when))
 		if s := e.view().Schedule; s.State != "Completed" {
 			t.Fatalf("schedule did not complete: %+v", s)
 		}
 	}
-	set(a)
-	set(b)
 	write(a, "tracked.txt", []byte("first"))
 	run(a, clock)
 	run(b, clock)
@@ -108,9 +98,7 @@ func TestAutomaticUpdateAddsAndDownloadsWithReachablePeers(t *testing.T) {
 		t.Fatal(b.view().Schedule)
 	}
 	// A local removal after receipt is a user decision, including for daily downloads.
-	if err := os.Remove(filepath.Join(b.root, "picture.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	check(t, os.Remove(filepath.Join(b.root, "picture.jpg")))
 	run(b, later.AddDate(0, 0, 1))
 	original(t, b, "picture.jpg", nil)
 }
@@ -122,9 +110,7 @@ func TestManualTickLeavesScheduledJobForLANAdmission(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, e.Tick(context.Background()))
 	if j := e.view().Jobs[0]; j.Error != "interrupted" || !j.Scheduled {
 		t.Fatal(j)
 	}
@@ -137,46 +123,23 @@ func TestManualTickLeavesScheduledJobForLANAdmission(t *testing.T) {
 }
 
 func TestScheduledDisputeLeavesBothCopiesAndSyncsOtherFiles(t *testing.T) {
-	a, b := retentionPair(t)
-	startServer(t, a, t.Context())
-	startServer(t, b, t.Context())
-	clock := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
-	for _, e := range []*Engine{a, b} {
-		e.SetScheduleClock(func() time.Time { return clock })
-		retentionCommand(t, e, "schedule", "set", "12:00")
-	}
-	write := func(e *Engine, p, raw string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(e.root, p), []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(a, "base.txt", "original")
-	if err := a.RunScheduled(t.Context(), clock); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.RunScheduled(t.Context(), clock); err != nil {
-		t.Fatal(err)
-	}
+	a, b, clock := scheduledPair(t)
+	scheduledWrite(t, a, "base.txt", "original")
+	check(t, a.RunScheduled(t.Context(), clock))
+	check(t, b.RunScheduled(t.Context(), clock))
 	// User explicitly commits both a change and a new file on the peer.
-	write(a, "base.txt", "changed on peer")
-	write(a, "new-both.txt", "peer copy")
-	write(a, "peer-only.txt", "from peer")
+	scheduledWrite(t, a, "base.txt", "changed on peer")
+	scheduledWrite(t, a, "new-both.txt", "peer copy")
+	scheduledWrite(t, a, "peer-only.txt", "from peer")
 	for _, name := range []string{"base.txt", "new-both.txt", "peer-only.txt"} {
-		if err := gitstore.Stage(a.root, []string{name}); err != nil {
-			t.Fatal(err)
-		}
+		check(t, gitstore.Stage(a.root, []string{name}))
 	}
-	if err := gitstore.Commit(a.root, "reviewed on peer"); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Commit(a.root, "reviewed on peer"))
 	retentionCommand(t, a, "repo", "push")
-	write(b, "base.txt", "local edit")
-	write(b, "new-both.txt", "my unreviewed copy")
-	write(b, "local-only.txt", "from here")
-	if err := b.RunScheduled(t.Context(), clock.AddDate(0, 0, 1)); err != nil {
-		t.Fatal(err)
-	}
+	scheduledWrite(t, b, "base.txt", "local edit")
+	scheduledWrite(t, b, "new-both.txt", "my unreviewed copy")
+	scheduledWrite(t, b, "local-only.txt", "from here")
+	check(t, b.RunScheduled(t.Context(), clock.AddDate(0, 0, 1)))
 	if s := b.ScheduleStatus(); s.State != "Completed" || !strings.Contains(s.Detail, "manual review") {
 		t.Fatalf("missing dispute: %+v", s)
 	}
@@ -186,13 +149,9 @@ func TestScheduledDisputeLeavesBothCopiesAndSyncsOtherFiles(t *testing.T) {
 	// Inspect the exact Git tree published by b in a clean worktree.
 	observer := testRepo(t, "observer")
 	var pack bytes.Buffer
-	if err := gitstore.Export(b.root, &pack); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Export(b.root, &pack))
 	tip := b.view().Published.Commit
-	if err := gitstore.Integrate(observer.root, b.node.ID(), tip, &pack); err != nil {
-		t.Fatal(err)
-	}
+	check(t, gitstore.Integrate(observer.root, b.node.ID(), tip, &pack))
 	original(t, observer, "base.txt", []byte("original"))
 	original(t, observer, "new-both.txt", nil)
 	original(t, observer, "peer-only.txt", []byte("from peer"))
@@ -200,27 +159,13 @@ func TestScheduledDisputeLeavesBothCopiesAndSyncsOtherFiles(t *testing.T) {
 }
 
 func TestSameTimeSchedulesFinishLatePeerPublication(t *testing.T) {
-	a, b := retentionPair(t)
-	startServer(t, a, t.Context())
-	startServer(t, b, t.Context())
-	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
-	for _, e := range []*Engine{a, b} {
-		e.SetScheduleClock(func() time.Time { return at })
-		retentionCommand(t, e, "schedule", "set", "12:00")
-	}
-	write := func(e *Engine, p, raw string) {
-		if err := os.WriteFile(filepath.Join(e.root, p), []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(a, "from-desktop.txt", "desktop")
-	write(b, "from-phone.txt", "phone")
-	write(b, "photo.jpg", "\xff\xd8\xff\xe0\x00\x10test")
-	if err := a.RunScheduled(t.Context(), at); err != nil {
-		t.Fatal(err)
-	}
+	a, b, at := scheduledPair(t)
+	scheduledWrite(t, a, "from-desktop.txt", "desktop")
+	scheduledWrite(t, b, "from-phone.txt", "phone")
+	scheduledWrite(t, b, "photo.jpg", "\xff\xd8\xff\xe0\x00\x10test")
+	check(t, a.RunScheduled(t.Context(), at))
 	// The phone finishes its daily scan after the desktop is already done.
-	write(a, "after-cutoff.txt", "tomorrow")
+	scheduledWrite(t, a, "after-cutoff.txt", "tomorrow")
 	wake := make(chan struct{}, 1)
 	a.SetScheduleWake(func() {
 		select {
@@ -228,9 +173,7 @@ func TestSameTimeSchedulesFinishLatePeerPublication(t *testing.T) {
 		default:
 		}
 	})
-	if err := b.RunScheduled(t.Context(), at); err != nil {
-		t.Fatal(err)
-	}
+	check(t, b.RunScheduled(t.Context(), at))
 	select {
 	case <-wake:
 	default:
@@ -239,16 +182,12 @@ func TestSameTimeSchedulesFinishLatePeerPublication(t *testing.T) {
 	if !a.ScheduleStatus().Finishing || !a.view().hasSameSlotWork() {
 		t.Fatal("late publication did not wake completed schedule")
 	}
-	if err := a.RunScheduled(t.Context(), at.Add(5*time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	check(t, a.RunScheduled(t.Context(), at.Add(5*time.Second)))
 	original(t, a, "from-phone.txt", []byte("phone"))
 	original(t, a, "photo.jpg", []byte("\xff\xd8\xff\xe0\x00\x10test"))
 	original(t, b, "from-desktop.txt", []byte("desktop"))
 	tracked, err := gitstore.Tracked(a.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	for _, p := range tracked {
 		if p == "after-cutoff.txt" {
 			t.Fatal("same-slot receive committed new local edits")

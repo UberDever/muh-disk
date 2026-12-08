@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 	"github.com/ipfs/go-cid"
 	"github.com/ipld/go-car/v2/blockstore"
 )
@@ -29,20 +30,20 @@ func (n *Node) MigrateLegacyStages(ctx context.Context, outgoing, preserve []str
 	candidates := make(map[cid.Cid][]cid.Cid)
 	keep := make(map[cid.Cid]bool)
 	for _, s := range preserve {
-		if !ValidCID(s) {
+		id, ok := parseCID(s)
+		if !ok {
 			return fmt.Errorf("invalid preserved CID %q", s)
 		}
-		id, _ := cid.Decode(s)
 		keep[id] = true
 	}
 	for _, s := range outgoing {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !ValidCID(s) {
+		id, ok := parseCID(s)
+		if !ok {
 			return fmt.Errorf("invalid outgoing CID %q", s)
 		}
-		id, _ := cid.Decode(s)
 		has, err := n.HasStage(s)
 		if err != nil {
 			return err
@@ -79,11 +80,14 @@ func (n *Node) MigrateLegacyStages(ctx context.Context, outgoing, preserve []str
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		if d.IsDir() || !ValidCID(d.Name()) {
+		if d.IsDir() {
 			return nil
 		}
-		id, _ := cid.Decode(d.Name())
-		if _, ok := candidates[id]; ok || id.Type() == cid.Raw {
+		id, ok := parseCID(d.Name())
+		if !ok || id.Type() == cid.Raw {
+			return nil
+		}
+		if _, ok := candidates[id]; ok {
 			return nil
 		}
 		raw, err := n.localBlock(id)
@@ -137,7 +141,7 @@ func (n *Node) MigrateLegacyStages(ctx context.Context, outgoing, preserve []str
 		touched[filepath.Dir(path)] = true
 	}
 	for dir := range touched {
-		if err := syncDir(dir); err != nil {
+		if err := atomicfile.SyncDir(dir); err != nil {
 			return err
 		}
 	}

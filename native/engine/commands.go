@@ -14,12 +14,14 @@ import (
 )
 
 func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
-	if err := e.CheckIdentity(); err != nil {
+	if err := e.commandReady(ctx); err != nil {
 		return "", err
 	}
 	if e.view().Detached {
 		return "", ErrDetached
 	}
+	ctx, finish := e.untilClose(ctx)
+	defer finish()
 	if len(args) == 1 && args[0] == "whoami" {
 		s := e.view()
 		return fmt.Sprintf("%s\nDevice ID: %s\nPairing addresses:\n%s", s.Name, e.node.ID(), strings.Join(e.invitations(s.Port), "\n")), nil
@@ -34,7 +36,7 @@ func (e *Engine) Do(ctx context.Context, args ...string) (string, error) {
 		}
 		out, err := e.QueueJob(ctx, args[1], params[0])
 		if err == nil && (args[1] == "retry" || args[1] == "resume") {
-			return e.transferResult(ctx, params[0], "")
+			return e.transferResult(ctx, params[0], "", nil)
 		}
 		return out, err
 	}
@@ -256,8 +258,8 @@ func (j Job) ACKDetail() string {
 	}
 }
 
-func (e *Engine) transferResult(ctx context.Context, path, expectedCID string) (string, error) {
-	created, ack, err := e.deliverCounted(ctx, path, expectedCID)
+func (e *Engine) transferResult(ctx context.Context, path, expectedCID string, batch *pullBatch) (string, error) {
+	created, ack, err := e.deliver(ctx, path, expectedCID, nil, batch)
 	if err != nil {
 		return "Transfer saved for retry", err
 	}
@@ -277,6 +279,8 @@ func (e *Engine) reviewChanges(ctx context.Context) ([]string, error) {
 
 // CommitReviewed runs the same ordered operation as repo commit on a caller-owned worker.
 func (e *Engine) CommitReviewed(ctx context.Context, deletes, restores []string, file func(int, int, string), phase func(string)) (string, error) {
+	ctx, finish := e.untilClose(ctx)
+	defer finish()
 	if err := e.lock(ctx); err != nil {
 		return "", err
 	}

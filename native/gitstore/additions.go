@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"unsafe"
 )
@@ -19,12 +18,13 @@ import (
 // PathSet covers both exact names and file/directory conflicts. Its case
 // matching follows the worktree index (including case-insensitive Android storage).
 type PathSet struct {
-	files, dirs map[string]bool
-	fold        bool
+	files map[string]string
+	dirs  map[string]bool
+	fold  bool
 }
 
 func NewPathSet() *PathSet {
-	return &PathSet{files: make(map[string]bool), dirs: make(map[string]bool)}
+	return &PathSet{files: make(map[string]string), dirs: make(map[string]bool)}
 }
 func (s *PathSet) EmptyCopy() *PathSet { n := NewPathSet(); n.fold = s.fold; return n }
 func (s *PathSet) name(p string) string {
@@ -33,21 +33,34 @@ func (s *PathSet) name(p string) string {
 	}
 	return p
 }
-func (s *PathSet) Add(p string) {
+func (s *PathSet) Add(p string) { s.Reserve(p, "") }
+
+// Reserve records which physical entry owns a logical name. Distinct owners
+// at one folded name make the reservation unconditional.
+func (s *PathSet) Reserve(p, owner string) {
 	p = s.name(p)
-	s.files[p] = true
+	if old, exists := s.files[p]; exists && old != owner {
+		owner = ""
+	}
+	s.files[p] = owner
 	for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
 		s.dirs[dir] = true
 	}
 }
-func (s *PathSet) Has(p string) bool { return s.files[s.name(p)] }
-func (s *PathSet) Overlaps(p string) bool {
+func (s *PathSet) Has(p string) bool      { _, ok := s.files[s.name(p)]; return ok }
+func (s *PathSet) Overlaps(p string) bool { return s.OverlapsExcept(p, "") }
+
+// OverlapsExcept permits only an exact reservation by this owner.
+func (s *PathSet) OverlapsExcept(p, owner string) bool {
 	p = s.name(p)
 	if s.dirs[p] {
 		return true
 	}
-	for ; p != "." && p != "/"; p = path.Dir(p) {
-		if s.files[p] {
+	if existing, ok := s.files[p]; ok && (owner == "" || owner != existing) {
+		return true
+	}
+	for p = path.Dir(p); p != "." && p != "/"; p = path.Dir(p) {
+		if _, ok := s.files[p]; ok {
 			return true
 		}
 	}
@@ -61,6 +74,21 @@ func indexPaths(index *C.git_index, fold bool) *PathSet {
 		set.Add(C.GoString(C.git_index_get_byindex(index, i).path))
 	}
 	return set
+}
+
+// TrackedPaths preserves the filesystem's case matching for index lookups.
+func TrackedPaths(root string) (*PathSet, error) {
+	var paths *PathSet
+	err := open(root, false, func(r *C.git_repository) error {
+		idx, err := indexOf(r)
+		if err != nil {
+			return err
+		}
+		defer C.git_index_free(idx)
+		paths = indexPaths(idx, C.git_index_caps(idx)&C.GIT_INDEX_CAPABILITY_IGNORE_CASE != 0)
+		return nil
+	})
+	return paths, err
 }
 
 // KnownPaths includes staged additions and staged removals as well as HEAD.
@@ -92,6 +120,16 @@ type Addition struct {
 	Path, OID string
 	Mode      uint32
 	Record    []byte `json:",omitempty"`
+}
+
+// The prepared index belongs to the repository, so libgit2 stores the blob in its ODB.
+func stageRecord(index *C.git_index, name *C.char, p string, raw []byte) error {
+	if len(raw) == 0 || len(raw) > 32<<10 {
+		return errors.New("invalid registry record size")
+	}
+	var entry C.git_index_entry
+	entry.path, entry.mode = name, C.GIT_FILEMODE_BLOB
+	return result("stage registry "+p, C.git_index_add_from_buffer(index, &entry, unsafe.Pointer(&raw[0]), C.size_t(len(raw))))
 }
 
 func entrySnapshot(idx *C.git_index, root, p string) (Addition, error) {
@@ -172,13 +210,68 @@ func availableForAddition(idx *C.git_index, paths *PathSet, a Addition) bool {
 	p := C.CString(a.Path)
 	defer C.free(unsafe.Pointer(p))
 	entry := C.git_index_get_bypath(idx, p, 0)
-	return entry != nil && uint32(entry.mode) == a.Mode && C.GoString(C.git_oid_tostr_s(&entry.id)) == a.OID
+	return matchesAddition(entry, a)
+}
+
+// AdditionState reports whether the exact planned Git version remains staged
+// and whether that version has already reached the checked-out branch.
+type AdditionState struct{ Staged, Committed bool }
+
+func AdditionStates(root string, plan []Addition) (map[string]AdditionState, error) {
+	states := make(map[string]AdditionState, len(plan))
+	err := open(root, false, func(r *C.git_repository) error {
+		idx, err := indexOf(r)
+		if err != nil {
+			return err
+		}
+		defer C.git_index_free(idx)
+		var head *C.git_index
+		if err := result("read committed additions", C.muh_head_index(&head, r)); err != nil {
+			return err
+		}
+		defer C.git_index_free(head)
+		for _, a := range plan {
+			if err := validPath(a.Path); err != nil {
+				return err
+			}
+			if len(a.Record) > 0 {
+				var id C.git_oid
+				if len(a.Record) > 32<<10 || a.Mode != uint32(C.GIT_FILEMODE_BLOB) {
+					return errors.New("invalid scheduled pointer")
+				}
+				if err := result("verify pending pointer", C.git_odb_hash(&id, unsafe.Pointer(&a.Record[0]), C.size_t(len(a.Record)), C.GIT_OBJECT_BLOB)); err != nil {
+					return err
+				}
+				if C.GoString(C.git_oid_tostr_s(&id)) != a.OID {
+					return errors.New("pending pointer differs from the planned Git object")
+				}
+			}
+			name := C.CString(a.Path)
+			staged := matchesAddition(C.git_index_get_bypath(idx, name, 0), a)
+			committed := matchesAddition(C.git_index_get_bypath(head, name, 0), a)
+			C.free(unsafe.Pointer(name))
+			states[a.Path] = AdditionState{staged, committed}
+		}
+		return nil
+	})
+	return states, err
+}
+
+func matchesAddition(e *C.git_index_entry, a Addition) bool {
+	return e != nil && C.GoString(e.path) == a.Path && uint32(e.mode) == a.Mode && C.GoString(C.git_oid_tostr_s(&e.id)) == a.OID
 }
 
 // FinishAdditions rechecks HEAD, index, mode and bytes for every planned path.
 // A matching stage from an interrupted attempt can be completed. Other stages
 // and edits keep their original bytes. prepare materializes eligible pointers.
 func FinishAdditions(root string, plan []Addition, prepare func(Addition) (bool, error)) error {
+	return FinishReservedAdditions(root, plan, prepare, nil)
+}
+
+// FinishReservedAdditions checks logical reservations against the current
+// worktree, index and HEAD under the Git writer lock. Generated records can
+// enter Git directly, leaving publication of their working copies until commit.
+func FinishReservedAdditions(root string, plan []Addition, prepare func(Addition) (bool, error), reserve func(Addition) (bool, error)) error {
 	return edit(root, func(r *C.git_repository) error {
 		probe, err := indexOf(r)
 		if err != nil {
@@ -212,12 +305,30 @@ func FinishAdditions(root string, plan []Addition, prepare func(Addition) (bool,
 			if !ok {
 				continue
 			}
-			got, err := entrySnapshot(probe, root, a.Path)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return err
+			var got Addition
+			if reserve != nil && len(a.Record) > 0 {
+				if !strings.HasPrefix(a.Path, ".muh-disk/blobs/") {
+					return errors.New("invalid scheduled pointer path")
+				}
+				name := C.CString(a.Path)
+				err := stageRecord(probe, name, a.Path, a.Record)
+				v := indexedVersion(probe, name)
+				C.free(unsafe.Pointer(name))
+				if err != nil {
+					return err
+				}
+				got = Addition{OID: C.GoString(C.git_oid_tostr_s(&v.id)), Mode: uint32(v.mode)}
+				if got.OID != a.OID || got.Mode != a.Mode {
+					return errors.New("pending pointer differs from the planned Git object")
+				}
+			} else {
+				got, err = entrySnapshot(probe, root, a.Path)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
 			}
 			if got.OID == a.OID && got.Mode == a.Mode {
 				ready = append(ready, a)
@@ -226,96 +337,60 @@ func FinishAdditions(root string, plan []Addition, prepare func(Addition) (bool,
 		if len(ready) == 0 {
 			return nil
 		}
-		gitdir := filepath.Clean(C.GoString(C.git_repository_path(r)))
-		unlock, err := lockAdditionIndex(gitdir)
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		// Read the latest real index only after acquiring Git's normal writer
-		// lock. Publish it atomically, retaining unrelated entries and extensions.
-		dir, err := os.MkdirTemp(gitdir, ".muh-index-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(dir)
-		indexPath := filepath.Join(gitdir, "index")
-		tmp := filepath.Join(dir, "index")
-		if err := copyIndex(indexPath, tmp); err != nil {
-			return err
-		}
-		name := C.CString(tmp)
-		defer C.free(unsafe.Pointer(name))
-		var idx *C.git_index
-		if err := result("open latest index", C.git_index_open(&idx, name)); err != nil {
-			return err
-		}
-		defer C.git_index_free(idx)
-		if C.git_index_has_conflicts(idx) != 0 {
-			return fmt.Errorf("%w: resolve the current Git index conflicts", ErrNeedsReview)
-		}
-		expected, err := Head(root)
-		if err != nil {
-			return err
-		}
-		var subset *C.git_index
-		if err := result("open additions index", C.muh_head_index(&subset, r)); err != nil {
-			return err
-		}
-		defer C.git_index_free(subset)
-		head, staged := indexPaths(subset, fold), indexPaths(idx, fold)
-		changed := false
-		for _, a := range ready {
-			if head.Overlaps(a.Path) {
-				continue
+		return withLockedIndex(r, func(idx *C.git_index, publish func() error) error {
+			expected, err := Head(root)
+			if err != nil {
+				return err
 			}
-			p := C.CString(a.Path)
-			entry := C.git_index_get_bypath(probe, p, 0)
-			C.free(unsafe.Pointer(p))
-			if entry == nil {
-				return fmt.Errorf("missing prepared entry for %q", a.Path)
+			var subset *C.git_index
+			if err := result("open additions index", C.muh_head_index(&subset, r)); err != nil {
+				return err
 			}
-			if !availableForAddition(idx, staged, a) {
-				continue
-			}
-			for _, target := range []*C.git_index{subset, idx} {
-				if err := result("apply scheduled addition", C.git_index_add(target, entry)); err != nil {
-					return err
+			defer C.git_index_free(subset)
+			head, staged := indexPaths(subset, fold), indexPaths(idx, fold)
+			changed := false
+			for _, a := range ready {
+				if head.Overlaps(a.Path) {
+					continue
 				}
+				p := C.CString(a.Path)
+				entry := C.git_index_get_bypath(probe, p, 0)
+				C.free(unsafe.Pointer(p))
+				if !matchesAddition(entry, a) {
+					continue
+				}
+				if !availableForAddition(idx, staged, a) {
+					continue
+				}
+				if reserve != nil {
+					ok, err := reserve(a)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						continue
+					}
+				}
+				for _, target := range []*C.git_index{subset, idx} {
+					if err := result("apply scheduled addition", C.git_index_add(target, entry)); err != nil {
+						return err
+					}
+				}
+				head.Add(a.Path)
+				staged.Add(a.Path)
+				changed = true
 			}
-			changed = true
-		}
-		if !changed {
-			return nil
-		}
-		if err := result("write additions to index", C.git_index_write(idx)); err != nil {
-			return err
-		}
-		// Preserve the private intent on any failure between index write and ref
-		// publication, so an exact matching stage can finish on the next run.
-		f, err := os.Open(tmp)
-		if err != nil {
-			return err
-		}
-		err = errors.Join(f.Sync(), f.Close())
-		if err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, indexPath); err != nil {
-			return err
-		}
-		d, err := os.Open(gitdir)
-		if err != nil {
-			return err
-		}
-		err = errors.Join(d.Sync(), d.Close())
-		if err != nil {
-			return err
-		}
-		msg, old := C.CString("Add new files"), C.CString(expected)
-		defer C.free(unsafe.Pointer(msg))
-		defer C.free(unsafe.Pointer(old))
-		return result("commit new files", C.muh_commit_index_expected(r, subset, msg, old))
+			if !changed {
+				return nil
+			}
+			if err := publish(); err != nil {
+				return err
+			}
+			msg, old := C.CString("Add new files"), C.CString(expected)
+			defer C.free(unsafe.Pointer(msg))
+			defer C.free(unsafe.Pointer(old))
+			return result("commit new files", C.muh_commit_index_expected(r, subset, msg, old))
+		})
 	})
 }
 
@@ -332,6 +407,9 @@ func FilesAtIndex(root, dir string) (map[string][]byte, error) {
 			return err
 		}
 		defer C.git_index_free(idx)
+		if C.git_index_has_conflicts(idx) != 0 {
+			return fmt.Errorf("%w: resolve the current Git index conflicts", ErrNeedsReview)
+		}
 		for i, n := C.size_t(0), C.git_index_entrycount(idx); i < n; i++ {
 			e := C.git_index_get_byindex(idx, i)
 			name, ok := strings.CutPrefix(C.GoString(e.path), dir+"/")
@@ -341,17 +419,10 @@ func FilesAtIndex(root, dir string) (map[string][]byte, error) {
 			if strings.ContainsRune(name, '/') || e.mode != C.GIT_FILEMODE_BLOB {
 				return fmt.Errorf("invalid registry entry %q", name)
 			}
-			var blob *C.git_blob
-			if err := result("read staged record", C.git_blob_lookup(&blob, r, &e.id)); err != nil {
+			out[name], err = readRegistryBlob(r, &e.id, name)
+			if err != nil {
 				return err
 			}
-			size := C.git_blob_rawsize(blob)
-			if size > 32<<10 {
-				C.git_blob_free(blob)
-				return fmt.Errorf("staged record %q exceeds 32 KiB", name)
-			}
-			out[name] = C.GoBytes(C.git_blob_rawcontent(blob), C.int(size))
-			C.git_blob_free(blob)
 		}
 		return nil
 	})
@@ -398,17 +469,11 @@ func VisitDeferredPaths(root, peer, applied string, visit func(path string, reco
 			p := C.GoString(e.path)
 			var raw []byte
 			if strings.HasPrefix(p, ".muh-disk/blobs/") || strings.HasPrefix(p, ".muh-disk/deleted/") {
-				var blob *C.git_blob
-				if err := result("read deferred registry record", C.git_blob_lookup(&blob, r, &e.id)); err != nil {
+				var err error
+				raw, err = readRegistryBlob(r, &e.id, p)
+				if err != nil {
 					return err
 				}
-				size := C.git_blob_rawsize(blob)
-				if size > 32<<10 {
-					C.git_blob_free(blob)
-					return fmt.Errorf("deferred record %q exceeds 32 KiB", p)
-				}
-				raw = C.GoBytes(C.git_blob_rawcontent(blob), C.int(size))
-				C.git_blob_free(blob)
 			}
 			if err := visit(p, raw); err != nil {
 				return err

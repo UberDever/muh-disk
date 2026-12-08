@@ -55,7 +55,6 @@ jobs:
       - name: Build and lint Android app
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-          make termux
           cd android
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
@@ -102,8 +101,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs dist/muh-disk.apk
           cd dist
           sha256sum muh-disk-*.tar.gz muh-disk.apk > SHA256SUMS
-      - id: bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: muh-disk-${{ github.run_number }}
           path: |
@@ -113,25 +111,6 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 90
-      - name: Fetch the published artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ steps.bundle.outputs.artifact-id }}
-        run: |
-          for delay in 1 5 15; do
-            if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/bundle.zip"; then
-              break
-            fi
-            sleep "$delay"
-          done
-          unzip -q "$RUNNER_TEMP/bundle.zip" -d downloaded
-      - name: Verify the downloads
-        working-directory: downloaded
-        run: |
-          sha256sum -c SHA256SUMS
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify muh-disk.apk
-          tar -xzf muh-disk-linux-amd64.tar.gz muh-disk
-          ./muh-disk pointer ../LICENSE
 
   android-smoke:
     needs: build

@@ -19,9 +19,7 @@ func TestIndependentRepositoryListeners(t *testing.T) {
 	start := func(e *Engine) (string, func()) {
 		t.Helper()
 		ln, err := e.Listen(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		run, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -64,13 +62,8 @@ func TestIndependentRepositoryListeners(t *testing.T) {
 	stopFirst()
 	verify(b, second.node.ID())
 	before := first.view().Port
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := Open(first.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, first.Close())
+	reopened := openTestRepo(t, first.root)
 	t.Cleanup(func() { reopened.Close() })
 	if port := reopened.view().Port; port != before {
 		t.Fatalf("persisted port changed from %d to %d", before, port)
@@ -83,17 +76,11 @@ func TestCancelledServeReleasesPreboundListener(t *testing.T) {
 	repo := testRepo(t, "offline")
 	ctx, cancel := context.WithCancel(t.Context())
 	ln, err := repo.Listen(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	cancel()
-	if err := repo.ServeListener(ctx, ln); err != nil {
-		t.Fatal(err)
-	}
+	check(t, repo.ServeListener(ctx, ln))
 	next, err := repo.Listen(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
 	next.Close()
 	if ln, err := repo.Listen(ctx); !errors.Is(err, context.Canceled) {
 		if ln != nil {

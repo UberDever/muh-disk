@@ -98,11 +98,8 @@ func runUI(args []string, w io.Writer) error {
 			if err != nil {
 				return err
 			}
-			summary, err := r.Sync()
-			if summary != "" {
-				fmt.Fprintln(w, summary)
-			}
-			if err != nil {
+			out := commandOutput{w}
+			if err := out.summary(r.Sync()); err != nil {
 				return err
 			}
 			if err = r.Transfer(); err != nil {
@@ -111,11 +108,7 @@ func runUI(args []string, w io.Writer) error {
 			if err = r.Work(); err != nil {
 				return err
 			}
-			jobs, err := r.Jobs()
-			if err == nil {
-				fmt.Fprint(w, jobs)
-			}
-			return err
+			return out.text(r.Jobs())
 		}
 		return run(args, w)
 	}

@@ -11,18 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UberDever/muh-disk/native/catalog"
 	"github.com/UberDever/muh-disk/native/content"
+	"github.com/UberDever/muh-disk/native/gitstore"
 )
 
 func retentionCommand(t *testing.T, e *Engine, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := e.Do(ctx, args...)
-	if err != nil {
-		t.Fatalf("%v: %s (%v)", args, out, err)
-	}
-	return out
+	return testCommand(t, ctx, e, args...)
 }
 
 func retentionPair(t *testing.T) (*Engine, *Engine) {
@@ -377,5 +375,131 @@ func TestJobListPreservesUnknownLegacyACK(t *testing.T) {
 	want := "completed,ack-unknown\tphoto"
 	if got := retentionCommand(t, e, "job", "list", "--all"); got != want {
 		t.Fatalf("legacy job list: %q", got)
+	}
+}
+
+func TestInterruptedScheduledCommitKeepsOriginalUntilPointerAccepted(t *testing.T) {
+	for _, ttl := range []string{"none", "1h"} {
+		t.Run(ttl, func(t *testing.T) {
+			e := testRepo(t, "schedule")
+			retentionCommand(t, e, "repo", "rules", "--original-ttl", ttl)
+			data := []byte("scheduled source")
+			cid := sourceMedia(t, e, "trip.jpg", data)
+			lock := filepath.Join(e.root, ".git", "index.lock")
+			if err := os.WriteFile(lock, []byte("external Git writer"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.commitAdditions(t.Context()); err == nil {
+				t.Fatal("expected writer lock failure")
+			}
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			future := time.Now().Add(2 * time.Hour)
+			maintenanceAt(t, e, future)
+			original(t, e, "trip.jpg", data)
+			files, err := catalog.LocalFiles(e.root)
+			if err != nil || len(files) != 0 {
+				t.Fatal("unaccepted origin", files, err)
+			}
+			if err := e.commitAdditions(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			blobs, err := catalog.List(e.root)
+			if err != nil || len(blobs) != 1 || blobs[0].CID != cid {
+				t.Fatal(blobs, err)
+			}
+			maintenanceAt(t, e, future)
+			original(t, e, "trip.jpg", nil)
+			retained(t, e, cid, true)
+		})
+	}
+}
+
+func TestPreJournalScheduledOriginStaysOnDevice(t *testing.T) {
+	e := testRepo(t, "stranded")
+	retentionCommand(t, e, "repo", "rules", "--original-ttl", "none")
+	data := []byte("still in the worktree")
+	sourceMedia(t, e, "photo.jpg", data)
+	paths, err := catalog.Scan(t.Context(), e.root, e.node, nil)
+	if err != nil || len(paths) != 1 {
+		t.Fatal(paths, err)
+	}
+	// This recreates the old scheduler's pre-journal state: the baseline,
+	// origin and CAR are durable; the pointer exists nowhere in Git or on disk.
+	if err = gitstore.Untrack(e.root, paths); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(e.root, paths[0])); err != nil {
+		t.Fatal(err)
+	}
+	maintenanceAt(t, e, time.Now().Add(time.Hour))
+	original(t, e, "photo.jpg", data)
+}
+
+func TestPendingScheduledCopyRetainsSharedCAR(t *testing.T) {
+	e := testRepo(t, "shared")
+	data := []byte("shared immutable bytes")
+	cid := sourceMedia(t, e, "first.jpg", data)
+	retentionCommand(t, e, "repo", "commit")
+	sourceMedia(t, e, "second.jpg", data)
+	lock := filepath.Join(e.root, ".git", "index.lock")
+	if err := os.WriteFile(lock, []byte("Git writer"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.commitAdditions(t.Context()); err == nil {
+		t.Fatal("wanted lock failure")
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	files, err := catalog.LocalFiles(e.root)
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	if err := e.releaseStages(t.Context(), files, map[catalog.Blob]bool{files[0].Blob: true}); err != nil {
+		t.Fatal(err)
+	}
+	retained(t, e, cid, true)
+	if err := e.commitAdditions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	files, err = catalog.LocalFiles(e.root)
+	if err != nil || len(files) != 2 {
+		t.Fatal(files, err)
+	}
+	if err := e.releaseStages(t.Context(), files, map[catalog.Blob]bool{files[0].Blob: true, files[1].Blob: true}); err != nil {
+		t.Fatal(err)
+	}
+	retained(t, e, cid, false)
+}
+
+func TestTTLRechecksStagedPointerAfterArchiveVerification(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		e := testRepo(t, "recheck")
+		data := []byte("keep staged change")
+		sourceMedia(t, e, "photo.jpg", data)
+		check(t, catalog.StageReviewed(t.Context(), e.root, e.node, nil, nil, e.view().Rules, nil, nil))
+		if committed {
+			check(t, gitstore.Commit(e.root, "old pointer"))
+		}
+		files, err := catalog.LocalFiles(e.root)
+		check(t, err)
+		if len(files) != 1 {
+			t.Fatal("missing source", files)
+		}
+		verified, err := e.verifyExpiry(t.Context(), files[0])
+		check(t, err)
+		if !verified {
+			t.Fatal("CAR verification did not finish")
+		}
+		paths, err := gitstore.Tracked(e.root)
+		check(t, err)
+		check(t, gitstore.Untrack(e.root, paths))
+		check(t, e.expireVerified(t.Context(), files, time.Now().Add(time.Hour)))
+		original(t, e, "photo.jpg", data)
+		check(t, gitstore.Stage(e.root, paths))
+		check(t, e.expireVerified(t.Context(), files, time.Now().Add(time.Hour)))
+		original(t, e, "photo.jpg", nil)
 	}
 }

@@ -13,26 +13,16 @@ import (
 	"time"
 
 	"github.com/UberDever/muh-disk/native/content"
-	"github.com/UberDever/muh-disk/native/gitstore"
 	"golang.org/x/sys/unix"
 )
 
 func staged(t *testing.T) (string, *content.Node, LocalFile) {
 	t.Helper()
 	root, n := setup(t)
-	if err := os.WriteFile(filepath.Join(root, "p.jpg"), []byte("original"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeText(t, root, "p.jpg", "original")
 	paths, err := Scan(context.Background(), root, n, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = gitstore.Stage(root, paths); err != nil {
-		t.Fatal(err)
-	}
-	if err = gitstore.Commit(root, "stage"); err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
+	stageAndCommit(t, root, paths, "stage")
 	files, err := LocalFiles(root)
 	if err != nil || len(files) != 1 {
 		t.Fatalf("origins %v %v", files, err)
@@ -45,12 +35,8 @@ func TestTTLReplacementAndOpenWriterSurvive(t *testing.T) {
 	root, _, b := staged(t)
 	p := filepath.Join(root, b.Path)
 	writer, err := os.OpenFile(p, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = Expire(ctx, root, b.Blob, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
+	check(t, Expire(ctx, root, b.Blob, time.Now()))
 	if _, err = writer.Write([]byte("edited")); err != nil {
 		t.Fatal(err)
 	}
@@ -59,15 +45,9 @@ func TestTTLReplacementAndOpenWriterSurvive(t *testing.T) {
 		t.Fatalf("open writer lost: %q, %v", raw, err)
 	}
 	q := filepath.Join(root, "replacement")
-	if err = os.WriteFile(q, []byte("original"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(q, p); err != nil {
-		t.Fatal(err)
-	}
-	if err = Expire(ctx, root, b.Blob, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, q, []byte("original"))
+	check(t, os.Rename(q, p))
+	check(t, Expire(ctx, root, b.Blob, time.Now()))
 	if _, err = os.Stat(p); err != nil {
 		t.Fatalf("removed a same-content replacement: %v", err)
 	}
@@ -81,9 +61,7 @@ func TestFallbackTTLAndManualPull(t *testing.T) {
 			root, n, b := staged(t)
 			p := filepath.Join(root, b.Path)
 			q := filepath.Join(root, quarantine, qname(b.Blob))
-			if err := expireWithLease(ctx, root, b.Blob, b.StagedAt, unsupported); err != nil {
-				t.Fatal(err)
-			}
+			check(t, expireWithLease(ctx, root, b.Blob, b.StagedAt, unsupported))
 			if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("visible original: %v", err)
 			}
@@ -99,19 +77,13 @@ func TestFallbackTTLAndManualPull(t *testing.T) {
 			}
 			switch action {
 			case "pull":
-				if err := VerifyAndInstall(ctx, root, b.Blob, n, nil); err != nil {
-					t.Fatal(err)
-				}
-				if err := Expire(ctx, root, b.Blob, time.Now()); err != nil {
-					t.Fatal(err)
-				}
+				check(t, VerifyAndInstall(ctx, root, b.Blob, n, nil))
+				check(t, Expire(ctx, root, b.Blob, time.Now()))
 				if got, err := os.ReadFile(p); err != nil || string(got) != "original" {
 					t.Fatalf("manual pull %q %v", got, err)
 				}
 			case "complete":
-				if err := expireWithLease(ctx, root, b.Blob, b.StagedAt.Add(time.Minute), unsupported); err != nil {
-					t.Fatal(err)
-				}
+				check(t, expireWithLease(ctx, root, b.Blob, b.StagedAt.Add(time.Minute), unsupported))
 				if _, err := os.Stat(q); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("retained quarantine %v", err)
 				}
@@ -120,13 +92,9 @@ func TestFallbackTTLAndManualPull(t *testing.T) {
 					t.Fatalf("expiry marker %v %v", rec, err)
 				}
 			default:
-				if err := os.WriteFile(q, []byte("later edit"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				writeFile(t, q, []byte("later edit"))
 				if action == "edit-and-replace" {
-					if err := os.WriteFile(p, []byte("user replacement"), 0600); err != nil {
-						t.Fatal(err)
-					}
+					writeFile(t, p, []byte("user replacement"))
 				}
 				err := expireWithLease(ctx, root, b.Blob, b.StagedAt.Add(time.Minute), unsupported)
 				target := p
@@ -152,28 +120,20 @@ func TestFallbackTTLAndManualPull(t *testing.T) {
 func TestExplicitPullClearsTTLAndKeepsStageIndependent(t *testing.T) {
 	ctx := context.Background()
 	root, n, b := staged(t)
-	if err := VerifyAndInstall(ctx, root, b.Blob, n, nil); err != nil {
-		t.Fatal(err)
-	}
+	check(t, VerifyAndInstall(ctx, root, b.Blob, n, nil))
 	fs, err := LocalFiles(root)
 	if err != nil || len(fs) != 1 || !fs[0].Pulled || fs[0].Released {
 		t.Fatalf("receipt ownership %v %v", fs, err)
 	}
-	if err = n.DropStage(ctx, b.CID); err != nil {
-		t.Fatal(err)
-	}
-	if err = MarkReleased(root, b.Blob); err != nil {
-		t.Fatal(err)
-	}
+	check(t, n.DropStage(ctx, b.CID))
+	check(t, MarkReleased(root, b.Blob))
 	if _, err = Scan(ctx, root, n, nil); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := n.HasStage(b.CID); err != nil || ok {
 		t.Fatalf("scan re-staged an acknowledged file: %v, %v", ok, err)
 	}
-	if err = Expire(ctx, root, b.Blob, time.Now().Add(24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	check(t, Expire(ctx, root, b.Blob, time.Now().Add(24*time.Hour)))
 	if raw, err := os.ReadFile(filepath.Join(root, b.Path)); err != nil || string(raw) != "original" {
 		t.Fatalf("received file lost: %q %v", raw, err)
 	}
@@ -191,18 +151,12 @@ func TestLegacyCandidatesUseLocalBaselinesAndReceiverEvidence(t *testing.T) {
 	for _, p := range []string{"source.jpg", "received.jpg", "pending.jpg", "remote.jpg"} {
 		b := makeBlob(t, n, p, []byte(p))
 		raw, err := encode('b', b.Path, b.CID, strconv.FormatInt(b.Size, 10))
-		if err != nil {
-			t.Fatal(err)
-		}
+		check(t, err)
 		ptr := path.Join(pointers, key(p))
-		if err := putRecord(root, ptr, raw); err != nil {
-			t.Fatal(err)
-		}
+		check(t, putRecord(root, ptr, raw))
 		paths = append(paths, ptr)
 		if p != "remote.jpg" {
-			if err := remember(root, b); err != nil {
-				t.Fatal(err)
-			}
+			check(t, remember(root, b))
 		}
 		switch p {
 		case "source.jpg":
@@ -212,35 +166,20 @@ func TestLegacyCandidatesUseLocalBaselinesAndReceiverEvidence(t *testing.T) {
 		}
 	}
 	ack, err := ACK(root, "receiver", recv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = gitstore.Stage(root, append(paths, ack)); err != nil {
-		t.Fatal(err)
-	}
-	if err = gitstore.Commit(root, "legacy evidence"); err != nil {
-		t.Fatal(err)
-	}
+	check(t, err)
+	stageAndCommit(t, root, append(paths, ack), "legacy evidence")
 	candidates, keep, err := LegacyCandidates(root, "receiver", map[string]bool{"pending.jpg": true})
 	if err != nil || len(candidates) != 1 || candidates[0] != src || len(keep) != 3 {
 		t.Fatalf("candidates %v protected %v err %v", candidates, keep, err)
 	}
 	now := time.Now().UTC()
-	if err = AdoptStage(root, src, now); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(root, src.Path), []byte(src.Path), 0600); err != nil {
-		t.Fatal(err)
-	}
+	check(t, AdoptStage(root, src, now))
+	writeText(t, root, src.Path, src.Path)
 	if ok, err := IsOriginal(root, src); err != nil || ok {
 		t.Fatalf("migration claimed a later local file: %v %v", ok, err)
 	}
-	if err = Expire(ctx, root, src, now.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err = AdoptStage(root, src, now.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	check(t, Expire(ctx, root, src, now.Add(time.Hour)))
+	check(t, AdoptStage(root, src, now.Add(time.Hour)))
 	s, err := readOrigin(root, src)
 	if err != nil || !s.StagedAt.Equal(now) {
 		t.Fatalf("stage timestamp changed on retry: %+v %v", s, err)
@@ -250,15 +189,9 @@ func TestLegacyCandidatesUseLocalBaselinesAndReceiverEvidence(t *testing.T) {
 func TestFreshPullFromSourceStageLeavesReceiverCache(t *testing.T) {
 	root, n, b := staged(t)
 	ctx := context.Background()
-	if err := Expire(ctx, root, b.Blob, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyAndInstall(ctx, root, b.Blob, n, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := n.DropStage(ctx, b.CID); err != nil {
-		t.Fatal(err)
-	}
+	check(t, Expire(ctx, root, b.Blob, time.Now()))
+	check(t, VerifyAndInstall(ctx, root, b.Blob, n, nil))
+	check(t, n.DropStage(ctx, b.CID))
 	var buf bytes.Buffer
 	if err := n.Write(ctx, b.CID, &buf, nil); err != nil || buf.String() != "original" {
 		t.Fatalf("self-pull lost receiver blocks: %v", err)

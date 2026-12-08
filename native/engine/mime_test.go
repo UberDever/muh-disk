@@ -9,21 +9,13 @@ import (
 func TestMIMECRUDAndBulkRulesShareStoredSettings(t *testing.T) {
 	ctx := context.Background()
 	e := testRepo(t, "mime")
-	run := func(args ...string) string {
-		t.Helper()
-		out, err := e.Do(ctx, args...)
-		if err != nil {
-			t.Fatalf("%q: %v", args, err)
-		}
-		return out
-	}
-	if got := run("mime", "list"); got != "image/*\nvideo/*\naudio/*\napplication/octet-stream" {
+	if got := testCommand(t, ctx, e, "mime", "list"); got != "image/*\nvideo/*\naudio/*\napplication/octet-stream" {
 		t.Fatalf("new repo defaults %q", got)
 	}
-	run("repo", "rules", "--mime", "*/*")
-	run("mime", "update", "*/*", "IMAGE/*")
-	run("mime", "create", " text/plain ")
-	if got := run("mime", "list"); got != "image/*\ntext/plain" {
+	testCommand(t, ctx, e, "repo", "rules", "--mime", "*/*")
+	testCommand(t, ctx, e, "mime", "update", "*/*", "IMAGE/*")
+	testCommand(t, ctx, e, "mime", "create", " text/plain ")
+	if got := testCommand(t, ctx, e, "mime", "list"); got != "image/*\ntext/plain" {
 		t.Fatal(got)
 	}
 	for _, args := range [][]string{
@@ -37,42 +29,32 @@ func TestMIMECRUDAndBulkRulesShareStoredSettings(t *testing.T) {
 			t.Errorf("accepted %q", args)
 		}
 	}
-	if got := run("mime", "list"); got != "image/*\ntext/plain" {
+	if got := testCommand(t, ctx, e, "mime", "list"); got != "image/*\ntext/plain" {
 		t.Fatalf("failed edit changed list: %q", got)
 	}
-	if got := run("repo", "rules"); strings.Contains(got, "Minimum bytes: 123") {
+	if got := testCommand(t, ctx, e, "repo", "rules"); strings.Contains(got, "Minimum bytes: 123") {
 		t.Fatal("failed bulk edit changed threshold")
 	}
-	run("repo", "rules", "--mime", "Audio/OGG, Video/*", "--min-bytes", "0")
-	run("mime", "delete", "video/*")
-	reopened, err := Open(e.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testCommand(t, ctx, e, "repo", "rules", "--mime", "Audio/OGG, Video/*", "--min-bytes", "0")
+	testCommand(t, ctx, e, "mime", "delete", "video/*")
+	reopened := openTestRepo(t, e.root)
 	defer reopened.Close()
 	if got, err := reopened.Do(ctx, "mime", "list"); err != nil || got != "audio/ogg" {
 		t.Fatalf("reopened %q %v", got, err)
 	}
-	run("mime", "delete", "audio/ogg")
-	if got := run("mime", "list"); got != "" {
+	testCommand(t, ctx, e, "mime", "delete", "audio/ogg")
+	if got := testCommand(t, ctx, e, "mime", "list"); got != "" {
 		t.Errorf("empty list %q", got)
 	}
-	run("repo", "rules", "--mime", "")
+	testCommand(t, ctx, e, "repo", "rules", "--mime", "")
 }
 
 func TestNewDefaultDoesNotChangeExistingRepositories(t *testing.T) {
 	e := testRepo(t, "existing")
 	const old = "*/*"
-	if err := e.update(func(s *record) { s.Rules.MIME = old }); err != nil {
-		t.Fatal(err)
-	}
-	if err := Create(e.root, "name", e.view().Port); err != nil {
-		t.Fatal(err)
-	}
-	existing, err := Open(e.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(t, e.update(func(s *record) { s.Rules.MIME = old }))
+	check(t, Create(e.root, "name", e.view().Port))
+	existing := openTestRepo(t, e.root)
 	defer existing.Close()
 	if got := existing.view().Rules.MIME; got != old {
 		t.Fatalf("existing repo reconfigured: %q", got)

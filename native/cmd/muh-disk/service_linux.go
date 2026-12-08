@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 )
 
 type bootOptions struct{ user, config string }
@@ -353,7 +355,7 @@ func (s bootService) manage(ctx context.Context, action string, out, diag io.Wri
 	if err = os.Rename(nextImage, binary); err != nil {
 		return err
 	}
-	if err = errors.Join(syncRegistry(initDir), syncRegistry(dir)); err != nil {
+	if err = errors.Join(atomicfile.SyncDir(initDir), atomicfile.SyncDir(dir)); err != nil {
 		return err
 	}
 	if err = run(update, s.name, "defaults"); err != nil {

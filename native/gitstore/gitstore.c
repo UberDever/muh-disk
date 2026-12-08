@@ -295,23 +295,30 @@ static int select_conflicts(git_index *index, int choice) {
     return 0;
 }
 
+/* Build a candidate commit without moving a ref until checkout succeeds. */
+static int commit_from_index(git_commit **out, git_repository *repo, git_index *index,
+        const char *message, size_t count, const git_commit **parents) {
+    git_tree *tree = NULL;
+    git_oid id;
+    int ret = git_index_write_tree_to(&id, index, repo);
+    if (ret == 0) ret = git_tree_lookup(&tree, repo, &id);
+    if (ret == 0) ret = new_commit(&id, repo, NULL, tree, message, count, parents);
+    if (ret == 0) ret = git_commit_lookup(out, repo, &id);
+    git_tree_free(tree);
+    return ret;
+}
+
 static int merged_tip(git_commit **out, git_repository *repo, git_commit *local,
         git_commit *remote, int choice) {
     git_index *merged = NULL;
-    git_tree *tree = NULL;
-    git_oid id;
+    const git_commit *parents[] = {local, remote};
     git_merge_options opts = GIT_MERGE_OPTIONS_INIT;
     /* Use path identity for the registry and its immutable receipts. */
     opts.flags &= ~GIT_MERGE_FIND_RENAMES;
     int ret = git_merge_commits(&merged, repo, local, remote, &opts);
-    if (ret < 0 || (ret = select_conflicts(merged, choice)) < 0 ||
-            (ret = git_index_write_tree_to(&id, merged, repo)) < 0 ||
-            (ret = git_tree_lookup(&tree, repo, &id)) < 0) goto done;
-    const git_commit *parents[] = { local, remote };
-    if ((ret = new_commit(&id, repo, NULL, tree, "Integrate peer changes", 2, parents)) == 0)
-        ret = git_commit_lookup(out, repo, &id);
-done:
-    git_tree_free(tree);
+    if (ret == 0) ret = select_conflicts(merged, choice);
+    if (ret == 0)
+        ret = commit_from_index(out, repo, merged, "Integrate peer changes", 2, parents);
     git_index_free(merged);
     return ret;
 }
@@ -369,19 +376,12 @@ done:
 
 static int merge_reviewed(git_commit **out, git_repository *repo, git_index *index,
         git_commit *local, git_commit *remote, int choice) {
-    git_tree *tree = NULL;
-    git_oid id;
     git_commit *reviewed = NULL;
     const git_commit *parents[] = {local};
-    int ret = git_index_write_tree_to(&id, index, repo);
-    if (ret < 0 || (ret = git_tree_lookup(&tree, repo, &id)) < 0 ||
-            (ret = new_commit(&id, repo, NULL, tree, "Preserve reviewed conflict changes",
-                local ? 1 : 0, parents)) < 0 ||
-            (ret = git_commit_lookup(&reviewed, repo, &id)) < 0) goto done;
-    ret = merged_tip(out, repo, reviewed, remote, choice);
-done:
+    int ret = commit_from_index(&reviewed, repo, index, "Preserve reviewed conflict changes",
+        local ? 1 : 0, parents);
+    if (ret == 0) ret = merged_tip(out, repo, reviewed, remote, choice);
     git_commit_free(reviewed);
-    git_tree_free(tree);
     return ret;
 }
 
@@ -533,18 +533,12 @@ int muh_fetch(git_repository *repo, const char *tracking, const char *hex) {
 /* Commit only the projected additions against the local branch. Later manual
    integration must still see the complete peer branch as unmerged. */
 int muh_project(git_repository *repo, git_commit *local, git_commit *remote, git_index *index) {
-    git_tree *tree = NULL;
     git_commit *projected = NULL;
     const git_commit *parents[] = {local};
-    git_oid id;
-    int ret = git_index_write_tree_to(&id, index, repo);
-    if (ret == 0 && (ret = git_tree_lookup(&tree, repo, &id)) == 0 &&
-            (ret = new_commit(&id, repo, NULL, tree, "Integrate peer additions",
-                local ? 1 : 0, parents)) == 0 &&
-            (ret = git_commit_lookup(&projected, repo, &id)) == 0)
-        ret = checkout_commit(repo, local, projected, remote, 0);
+    int ret = commit_from_index(&projected, repo, index, "Integrate peer additions",
+        local ? 1 : 0, parents);
+    if (ret == 0) ret = checkout_commit(repo, local, projected, remote, 0);
     git_commit_free(projected);
-    git_tree_free(tree);
     return ret;
 }
 

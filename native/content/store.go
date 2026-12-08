@@ -3,17 +3,16 @@
 package content
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/ipld/go-car/v2/blockstore"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 
+	"github.com/UberDever/muh-disk/native/internal/atomicfile"
 	chunker "github.com/ipfs/boxo/chunker"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	"github.com/ipfs/boxo/ipld/unixfs/importer/balanced"
@@ -22,6 +21,7 @@ import (
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
 	format "github.com/ipfs/go-ipld-format"
+	"github.com/ipld/go-car/v2/blockstore"
 	mh "github.com/multiformats/go-multihash"
 )
 
@@ -29,8 +29,13 @@ const chunkSize = 256 << 10
 const maxBlockSize = 1 << 20
 
 func ValidCID(s string) bool {
+	_, ok := parseCID(s)
+	return ok
+}
+
+func parseCID(s string) (cid.Cid, bool) {
 	c, err := cid.Decode(s)
-	return err == nil && validCID(c) && c.String() == s
+	return c, err == nil && validCID(c) && c.String() == s
 }
 
 func validCID(c cid.Cid) bool {
@@ -177,12 +182,8 @@ func (s *blocksForFile) Get(ctx context.Context, c cid.Cid) (format.Node, error)
 		return nil, errors.New("unsupported linked CID")
 	}
 	if s.archive != nil {
-		block, err := s.archive.Get(ctx, c)
+		data, err := readArchiveBlock(ctx, s.archive, c)
 		if err != nil {
-			return nil, err
-		}
-		data := block.RawData()
-		if err := checked(c, data); err != nil {
 			return nil, err
 		}
 		return decodeBlock(c, data)
@@ -210,7 +211,7 @@ func (s *blocksForFile) Get(ctx context.Context, c cid.Cid) (format.Node, error)
 				continue
 			}
 			s.preferred.Store(int64(index))
-			if err = cache.keepBlock(c, data); err != nil {
+			if err = cache.keepVerifiedBlock(c, data); err != nil {
 				return nil, err
 			}
 			break
@@ -224,7 +225,7 @@ func (s *blocksForFile) Get(ctx context.Context, c cid.Cid) (format.Node, error)
 			data = staged
 			err = nil
 			if len(s.peers) != 0 {
-				err = cache.keepBlock(c, data)
+				err = cache.keepVerifiedBlock(c, data)
 			}
 		} else if !errors.Is(stageErr, os.ErrNotExist) {
 			return nil, stageErr
@@ -306,6 +307,11 @@ func (n diskBlocks) keepBlock(c cid.Cid, data []byte) error {
 	if err := checked(c, data); err != nil {
 		return err
 	}
+	return n.keepVerifiedBlock(c, data)
+}
+
+// keepVerifiedBlock persists bytes already checked against c.
+func (n diskBlocks) keepVerifiedBlock(c cid.Cid, data []byte) error {
 	path := n.blockPath(c)
 	if _, err := n.localBlock(c); err == nil {
 		return nil
@@ -316,31 +322,5 @@ func (n diskBlocks) keepBlock(c cid.Cid, data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".block-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = io.Copy(f, bytes.NewReader(data)); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), path); err != nil {
-		return err
-	}
-	return syncDir(dir)
-}
-
-func syncDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return atomicfile.Replace(path, data)
 }

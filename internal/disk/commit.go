@@ -2,6 +2,7 @@ package disk
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -59,37 +60,65 @@ func parsePayload(path string, b []byte) (Payload, error) {
 	return Payload{path, f[1], n}, nil
 }
 func (r *Repo) Payloads() ([]Payload, error) {
-	if !r.hasHead() {
-		return nil, nil
-	}
-	raw, err := r.git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", strings.TrimSuffix(pointerDir, "/"))
+	revision, err := r.headRevision()
 	if err != nil {
 		return nil, err
 	}
-	var out []Payload
-	for _, p := range split0(raw) {
-		path, pointer := logicalPath(p)
-		if !pointer {
-			return nil, fmt.Errorf("unexpected metadata path %q", p)
+	return r.payloadsAt(revision)
+}
+
+func (r *Repo) payloadsAt(revision string) ([]Payload, error) {
+	if revision == "" {
+		return nil, nil
+	}
+	// Use object IDs from a single tree. The batch protocol then works with
+	// arbitrary filenames (including newlines) and reads this exact revision.
+	raw, err := r.git("ls-tree", "-r", "-z", revision, "--", strings.TrimSuffix(pointerDir, "/"))
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var paths []string
+	var ids strings.Builder
+	for _, entry := range split0(raw) {
+		header, name, ok := strings.Cut(entry, "\t")
+		path, pointer := logicalPath(name)
+		fields := strings.Fields(header)
+		if !ok || !pointer || !safePath(path) || len(fields) != 3 || fields[1] != "blob" {
+			return nil, fmt.Errorf("unexpected metadata entry %q", entry)
 		}
-		obj, err := r.Payload(path)
+		paths = append(paths, path)
+		ids.WriteString(fields[2] + "\n")
+	}
+	objects, err := r.gitWithInput(nil, []byte(ids.String()), "cat-file", "--batch=%(objectsize)")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Payload, 0, len(paths))
+	for _, path := range paths {
+		header, rest, ok := bytes.Cut(objects, []byte("\n"))
+		n, err := strconv.Atoi(string(header))
+		if !ok || err != nil || n < 0 || n >= len(rest) || rest[n] != '\n' {
+			return nil, fmt.Errorf("invalid Git object length for %q", path)
+		}
+		obj, err := parsePayload(path, rest[:n])
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, obj)
+		objects = rest[n+1:]
 	}
 	return out, nil
 }
-func (r *Repo) scan() (inventory, error) {
+func (r *Repo) scan(revision string) (inventory, error) {
 	s := inventory{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
-	if r.hasHead() {
-		raw, err := r.git("ls-tree", "-r", "-z", "--name-only", "HEAD")
+	if revision != "" {
+		raw, err := r.git("ls-tree", "-r", "-z", "--name-only", revision)
 		if err != nil {
 			return s, err
 		}
 		for _, p := range split0(raw) {
 			if strings.HasPrefix(p, deletedDir) {
-				record, err := r.git("show", "HEAD:"+p)
+				record, err := r.git("show", revision+":"+p)
 				if err != nil {
 					return s, err
 				}
@@ -110,7 +139,7 @@ func (r *Repo) scan() (inventory, error) {
 			s.known[path] = pointer
 		}
 		// Git's name-only -z output with an empty tformat inserts empty records.
-		raw, err = r.git("log", "--format=tformat:", "-z", "--no-renames", "--diff-filter=D", "--name-only", "HEAD")
+		raw, err = r.git("log", "--format=tformat:", "-z", "--no-renames", "--diff-filter=D", "--name-only", revision)
 		if err != nil {
 			return s, err
 		}
@@ -177,7 +206,11 @@ func (r *Repo) Changes(integrate bool) ([]Change, error) {
 			return nil, err
 		}
 	}
-	s, err := r.scan()
+	revision, err := r.headRevision()
+	if err != nil {
+		return nil, err
+	}
+	s, err := r.scan(revision)
 	if err != nil {
 		return nil, err
 	}
@@ -204,39 +237,55 @@ func (r *Repo) isBlob(f *os.File, path string) (bool, error) {
 	}
 	return false, nil
 }
-func (r *Repo) snapshot(f *os.File, path string) ([]byte, error) {
-	if !r.Stage {
-		p, err := blob.Pointer(f)
-		return []byte(p), err
+func (r *Repo) snapshot(f *os.File, path string, wasBlob, stage bool) (Payload, []byte, error) {
+	read := func(src io.Reader) (Payload, []byte, error) {
+		ptr, err := blob.Pointer(src)
+		if err != nil {
+			return Payload{}, nil, err
+		}
+		raw := []byte(ptr)
+		obj, err := parsePayload(path, raw)
+		return obj, raw, err
 	}
 	dir := filepath.Join(r.State, "stage")
+	if !stage || wasBlob {
+		obj, raw, err := read(f)
+		if err != nil || !stage {
+			return obj, raw, err
+		}
+		if staged, err := regular(dir, obj.Hash); err == nil {
+			err = verifyTransfer(context.Background(), staged, obj)
+			staged.Close()
+			if err == nil {
+				return obj, raw, nil
+			}
+		}
+		if _, err = f.Seek(0, io.SeekStart); err != nil {
+			return Payload{}, nil, err
+		}
+	}
+	if err := checkParents(r.State, "stage/object"); err != nil {
+		return Payload{}, nil, err
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
+		return Payload{}, nil, err
 	}
 	tmp, err := os.CreateTemp(dir, ".stage-*")
 	if err != nil {
-		return nil, err
+		return Payload{}, nil, err
 	}
 	defer os.Remove(tmp.Name())
-	ptr, err := blob.Pointer(io.TeeReader(f, tmp))
+	obj, raw, err := read(io.TeeReader(f, tmp))
 	if err == nil {
 		err = tmp.Sync()
 	}
-	ce := tmp.Close()
-	if err != nil {
-		return nil, err
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
-	if ce != nil {
-		return nil, ce
+	if err == nil {
+		err = os.Rename(tmp.Name(), filepath.Join(dir, obj.Hash))
 	}
-	obj, err := parsePayload(path, []byte(ptr))
-	if err != nil {
-		return nil, err
-	}
-	if err = os.Rename(tmp.Name(), filepath.Join(dir, obj.Hash)); err != nil {
-		return nil, err
-	}
-	return []byte(ptr), nil
+	return obj, raw, err
 }
 func nulPaths(paths []string) []byte {
 	if len(paths) == 0 {
@@ -244,7 +293,7 @@ func nulPaths(paths []string) []byte {
 	}
 	return []byte(strings.Join(paths, "\x00") + "\x00")
 }
-func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, error) {
+func (r *Repo) updateFiles(revision string, s inventory, objects []Payload, deletions, restores []string) (string, error) {
 	decisions := map[string]string{}
 	for _, c := range s.changes() {
 		decisions[c.Path] = c.Kind
@@ -267,6 +316,10 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 	if _, err := r.git("diff", "--quiet", "--", ".muh-disk"); err != nil {
 		return "", errors.New("metadata has local edits; review with git status before committing")
 	}
+	committedBlobs := make(map[string]Payload, len(objects))
+	for _, p := range objects {
+		committedBlobs[p.Path] = p
+	}
 	var adds, removes []string
 	metadata := map[string][]byte{}
 	var baselines []Payload
@@ -281,36 +334,33 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 		}
 		external, err := r.isBlob(f, p)
 		var raw []byte
-		if err == nil && external {
-			raw, err = r.snapshot(f, p)
+		var obj Payload
+		if err == nil && (external || wasBlob) {
+			obj, raw, err = r.snapshot(f, p, wasBlob, external && r.Stage)
 		}
 		f.Close()
 		if err != nil {
 			return "", err
 		}
-		if external {
-			obj, err := parsePayload(p, raw)
-			if err != nil {
+		// A MIME rule change must reconcile incoming bytes before it can stage
+		// either a new pointer or an ordinary Git file.
+		current, found := committedBlobs[p]
+		if wasBlob != found {
+			return "", fmt.Errorf("Git pointer changed while scanning %q; retry", p)
+		}
+		if wasBlob && obj != current {
+			prior, err := r.baseline(p)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "", err
 			}
-			if wasBlob {
-				current, err := r.Payload(p)
-				if err != nil {
-					return "", err
-				}
-				if obj != current {
-					prior, err := r.baseline(p)
-					if err != nil && !errors.Is(err, os.ErrNotExist) {
-						return "", err
-					}
-					if obj == prior {
-						continue
-					} // Local bytes still await the incoming version.
-					if prior != current {
-						return "", fmt.Errorf("both the local payload and Git pointer changed for %q; move your copy aside, receive the committed version and reconcile the files", p)
-					}
-				}
+			if obj == prior {
+				continue // The local bytes still await the incoming version.
 			}
+			if prior != current {
+				return "", fmt.Errorf("both the local payload and Git pointer changed for %q; move your copy aside, receive the committed version and reconcile the files", p)
+			}
+		}
+		if external {
 			baselines = append(baselines, obj)
 			metadata[pointerDir+p] = raw
 			adds = append(adds, pointerDir+p)
@@ -351,6 +401,9 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 	}
 	indexLock.Close()
 	defer os.Remove(idx + ".lock")
+	if err := r.requireRevision(revision); err != nil {
+		return "", err
+	}
 	if _, err := r.git("diff", "--cached", "--quiet"); err != nil {
 		return "", errors.New("Git index changed while scanning; review staged changes and retry")
 	}
@@ -361,9 +414,9 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 	defer os.RemoveAll(tmp)
 	alt := filepath.Join(tmp, "index")
 	env := []string{"GIT_INDEX_FILE=" + alt}
-	base := "--empty"
-	if r.hasHead() {
-		base = "HEAD"
+	base := revision
+	if base == "" {
+		base = "--empty"
 	}
 	if _, err = r.gitWithInput(env, nil, "read-tree", base); err != nil {
 		return "", err
@@ -450,9 +503,18 @@ func (r *Repo) updateFiles(s inventory, deletions, restores []string) (string, e
 	if err != nil {
 		return "", err
 	}
-	headTree, _ := r.value("rev-parse", "--verify", "HEAD^{tree}")
+	var headTree string
+	if revision != "" {
+		headTree, err = r.value("rev-parse", "--verify", revision+"^{tree}")
+		if err != nil {
+			return "", err
+		}
+	}
 	result := "No new changes"
-	if strings.TrimSpace(string(tree)) != headTree && (base != "--empty" || len(adds) > 0) {
+	if strings.TrimSpace(string(tree)) != headTree && (revision != "" || len(adds) > 0) {
+		if err := r.requireRevision(revision); err != nil {
+			return "", err
+		}
 		out, err := r.gitWithInput(env, nil, "commit", "-m", "muh-disk: commit from "+r.Device)
 		if err != nil {
 			return "", err
@@ -485,24 +547,34 @@ func (r *Repo) prepare(deletions, restores []string) (integration, error) {
 	if err != nil {
 		return plan, err
 	}
-	s, err := r.scan()
+	before := plan.revision
+	s, err := r.scan(before)
 	if err != nil {
 		return plan, err
 	}
-	local, err := r.updateFiles(s, deletions, restores)
+	payloads, err := r.payloadsAt(before)
+	if err != nil {
+		return plan, err
+	}
+	local, err := r.updateFiles(before, s, payloads, deletions, restores)
 	if err != nil {
 		return plan, err
 	}
 	plan.messages = append(plan.messages, local)
-	payloads, err := r.Payloads()
+	plan.revision, err = r.headRevision()
 	if err != nil {
 		return plan, err
 	}
-	if err = r.Queue(payloads); err != nil {
-		return plan, err
+	// A commit hook can alter the final tree. Validate the actual revision
+	// even without a delivery peer. An unchanged revision was already read.
+	if plan.revision != before {
+		payloads, err = r.payloadsAt(plan.revision)
+		if err != nil {
+			return plan, err
+		}
 	}
-	if r.hasHead() {
-		plan.revision, err = r.value("rev-parse", "HEAD")
+	if len(r.Peers) != 0 {
+		err = r.Queue(payloads)
 	}
 	return plan, err
 }

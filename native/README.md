@@ -166,7 +166,7 @@ Set the original-file retention for each repo. A fresh repo uses **full** (also 
 | `muh-disk repo update --original-ttl 7d` | Eligible for removal seven days after durable staging | Complete the download without a receipt |
 | `muh-disk repo update --original-ttl none` | Eligible for removal immediately after durable staging | Complete the download without a receipt |
 
-Expiry applies to unchanged local source files and temporary downloads, including while every peer is offline. The metadata pointer stays in Git. Run `repo status` for the removal reason. A source retains its staged bytes until it integrates another device’s matching receipt for that path, CID and size. That receipt can reach the source through any trusted peer carrying the Git history.
+Expiry applies to unchanged local source files and temporary downloads, including while every peer is offline. Before removing a file, the worker checks that the Git index still contains the pointer for those exact bytes. If another Git command has unstaged or replaced the pointer, the file stays on this device. Run `repo status` for the removal reason. A source retains its staged bytes until it integrates another device’s matching receipt for that path, CID and size. That receipt can reach the source through any trusted peer carrying the Git history.
 
 For example, set the phone and laptop to **7d** and the storage machine to **full**. A transfer between the phone and laptop leaves each source’s stage available, including when the receiver already has matching bytes. The storage machine issues a receipt when you download there. Run `repo sync` on these devices to exchange the receipt. Their workers can then release their stages.
 

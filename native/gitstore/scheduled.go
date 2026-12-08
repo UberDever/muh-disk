@@ -66,16 +66,7 @@ func peerRecord(r *C.git_repository, d *C.git_diff_delta, path string) ([]byte, 
 	if !strings.HasPrefix(path, ".muh-disk/") {
 		return nil, nil
 	}
-	var blob *C.git_blob
-	if err := result("read peer record", C.git_blob_lookup(&blob, r, &d.new_file.id)); err != nil {
-		return nil, err
-	}
-	defer C.git_blob_free(blob)
-	size := C.git_blob_rawsize(blob)
-	if size > 32*1024 {
-		return nil, fmt.Errorf("oversized metadata at %s", path)
-	}
-	return C.GoBytes(C.git_blob_rawcontent(blob), C.int(size)), nil
+	return readRegistryBlob(r, &d.new_file.id, path)
 }
 
 func absentOnDisk(root, path string) (bool, error) {

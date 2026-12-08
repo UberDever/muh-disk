@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/UberDever/muh-disk/native/engine"
 	"io"
 	"net"
 	"os"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/UberDever/muh-disk/native/engine"
 )
 
 type result struct {
@@ -106,6 +107,9 @@ func localRequest(ctx context.Context, address *net.UnixAddr, args []string) (re
 	for {
 		var reply result
 		if err := decoder.Decode(&reply); err != nil {
+			if ctx.Err() != nil {
+				return reply, true, ctx.Err()
+			}
 			return reply, true, fmt.Errorf("read daemon response: %w", err)
 		}
 		if reply.Trace == "" {
@@ -165,17 +169,36 @@ func serveLocal(ctx context.Context, listener *net.UnixListener, run func(contex
 			if err := checkLocalUser(conn); err != nil {
 				return
 			}
+			// Interrupt idle request readers during shutdown, leaving the write
+			// side available for the reply to "daemon stop".
+			stopRead := context.AfterFunc(ctx, func() { conn.CloseRead() })
+			defer stopRead()
 			conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 			var args []string
 			if err := json.NewDecoder(io.LimitReader(conn, 256<<10)).Decode(&args); err != nil {
 				json.NewEncoder(conn).Encode(result{Error: "invalid local command: " + err.Error()})
 				return
 			}
-			opCtx := engine.WithTrace(ctx, nil)
+			// The client keeps its write side open until the reply. A closed
+			// connection cancels this invocation, including a wait for the engine.
+			conn.SetReadDeadline(time.Time{})
+			requestCtx, cancel := context.WithCancel(ctx)
+			watched := make(chan struct{})
+			go func() {
+				defer close(watched)
+				// The JSON decoder can leave the encoder's newline on the socket.
+				io.Copy(io.Discard, conn)
+				cancel()
+			}()
+			defer func() {
+				conn.CloseRead()
+				<-watched
+			}()
+			opCtx := engine.WithTrace(requestCtx, nil)
 			encoder := json.NewEncoder(conn)
 			if len(args) > 0 && args[0] == "--verbose" {
 				args = args[1:]
-				opCtx = engine.WithTrace(ctx, func(msg string) {
+				opCtx = engine.WithTrace(requestCtx, func(msg string) {
 					conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 					_ = encoder.Encode(result{Trace: msg})
 				})
