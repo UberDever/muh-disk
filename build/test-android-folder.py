@@ -4,7 +4,6 @@ import importlib.util
 import re
 import time
 import uuid
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import subprocess
@@ -15,31 +14,48 @@ spec.loader.exec_module(launch)
 shell, adb = launch.shell, launch.adb
 
 
-def locate(text, editor=False):
-    # Gio exposes the document text as accessibility labels. Some Android
-    # images only expose the surface. In that case use the rendered text.
-    try:
-        dump = shell("uiautomator", "dump", "/data/local/tmp/muh-ui.xml")
-        if "dumped" in dump.lower():
-            for node in ET.fromstring(shell("cat", "/data/local/tmp/muh-ui.xml")).iter("node"):
-                a = node.attrib
-                labels = (a.get("text", ""), a.get("content-desc", ""))
-                if (editor and a.get("class") == "android.widget.EditText") or any(label == text or label.startswith(text + " · ") for label in labels):
-                    x1, y1, x2, y2 = map(int, re.findall(r"\d+", a["bounds"]))
-                    return (x1 + x2) // 2, (y1 + y2) // 2
-    except (RuntimeError, ET.ParseError):
-        pass
-    if editor:
-        x, y = launch.wait_for("Repository folder")
-        density = int(re.findall(r"\d+", shell("wm", "density"))[-1]) / 160
-        return x, y + round(42 * density)
-    return launch.wait_for(text)
+def rendered_labels(*labels):
+    raw = adb("exec-out", "screencap")
+    shot = launch.rendered_text(raw)
+    found = {}
+    for mode in ("3", "6", "11"):
+        for label in labels:
+            if label not in found:
+                point = launch.label_position(shot, label, mode)
+                if point is None and label.endswith("/"):
+                    point = launch.label_position(shot, label.rstrip("/"), mode)
+                if point:
+                    found[label] = point
+        if len(found) == len(labels):
+            break
+    return found
 
 
-def click(text, editor=False):
-    print(f"Tap {text}", flush=True)
-    x, y = locate(text, editor)
-    shell("input", "tap", str(x), str(y))
+def enter(control, destination):
+    # Wait for the new screen. Retry a tap only while the original control
+    # is still visible. The test device can drop input while it gains focus.
+    deadline = time.monotonic() + 35
+    next_tap = 0
+    while time.monotonic() < deadline:
+        found = rendered_labels(control, destination)
+        if destination in found:
+            return
+        if control in found and time.monotonic() >= next_tap:
+            x, y = found[control]
+            print(f"Tap {control} at {x},{y}; wait for {destination}", flush=True)
+            shell("input", "swipe", str(x), str(y), str(x), str(y), "100")
+            next_tap = time.monotonic() + 4
+        time.sleep(0.3)
+    raise RuntimeError(f"Could not reach {destination!r} from {control!r}")
+
+
+def back_to(destination):
+    shell("input", "keyevent", "KEYCODE_BACK")
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if destination in rendered_labels(destination):
+            return
+    raise RuntimeError(f"Android Back did not show {destination!r}")
 
 
 def wait_commit(folder):
@@ -64,26 +80,24 @@ def run():
         shell("appops", "set", launch.PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
         shell("am", "force-stop", launch.PACKAGE)
         shell("am", "start", "-W", "-n", launch.ACTIVITY)
-        click("Open existing folder")
-        click("/storage/emulated/0/", editor=True)
+        enter("Open existing folder", "Repository folder")
+        x, y = launch.wait_for("Repository folder")
+        density = int(re.findall(r"\d+", shell("wm", "density"))[-1]) / 160
+        shell("input", "tap", str(x), str(y + round(38 * density)))
         shell("input", "keyevent", "KEYCODE_MOVE_END")
         shell("input", "text", name)
         if "mInputShown=true" in shell("dumpsys", "input_method"):
             shell("input", "keyevent", "KEYCODE_BACK")
-        click("Use this folder")
-        click("Commit + sync")
-        click("Stage all")
-        locate("2 staged")
-        click("Browse")
-        click("notes/")
-        click("day.txt")
-        click("Unstage")
-        locate("day.txt")
-        shell("input", "keyevent", "KEYCODE_BACK")
-        locate("notes/")
-        shell("input", "keyevent", "KEYCODE_BACK")
-        locate("1 staged")
-        click("Commit staged files + sync")
+        enter("Use this folder", "Commit + sync")
+        enter("Commit + sync", "Stage all")
+        enter("Stage all", "2 staged")
+        enter("Browse", "notes/")
+        enter("notes/", "day.txt")
+        enter("day.txt", "Unstage")
+        enter("Unstage", "Unstaged")
+        back_to("notes/")
+        back_to("1 staged")
+        launch.tap("Commit staged files + sync")
         wait_commit(folder)
         db = Path(temp, "registry.git")
         adb("pull", folder + "/.muh-disk/registry.git", str(db))

@@ -285,7 +285,8 @@ func (p *panel) button(g G, id, text string, fn func()) D {
 	}
 	if b.Clicked(g) {
 		fn()
-		p.win.Invalidate()
+		// Rows for this frame already exist. Request a frame for the new page.
+		g.Execute(op.InvalidateCmd{})
 	}
 	s := material.Button(p.th, b, text)
 	s.TextSize = 14
@@ -339,6 +340,7 @@ func (p *panel) draw(g G) D {
 	if p.page != "Repositories" || p.full {
 		if _, ok := g.Event(key.Filter{Name: key.NameBack}); ok {
 			p.back()
+			g.Execute(op.InvalidateCmd{})
 		}
 	}
 	if p.full {
@@ -375,6 +377,7 @@ func (p *panel) logPane(g G) D {
 			b := p.click("togglelog")
 			if b.Clicked(g) {
 				p.full = !p.full
+				g.Execute(op.InvalidateCmd{})
 				p.logs.Position = layout.Position{}
 			}
 			return material.Button(p.th, b, toggle).Layout(g)
