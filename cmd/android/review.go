@@ -9,6 +9,7 @@ import (
 	"gioui.org/widget/material"
 	"gioui.org/x/explorer"
 	"github.com/UberDever/muh-disk/internal/replica"
+	"mime"
 	"sort"
 	"strings"
 )
@@ -96,6 +97,9 @@ func (p *panel) commitRows(r *replica.Repo) {
 			return
 		}
 		p.action(func() error {
+			if err := mime.AddExtensionType(".muh-any", "*/*"); err != nil {
+				return err
+			}
 			f, e := p.picker.ChooseFile(".muh-any")
 			if errors.Is(e, explorer.ErrUserDecline) {
 				return nil

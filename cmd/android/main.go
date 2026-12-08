@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"gioui.org/app"
+	"gioui.org/font/gofont"
 	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/paint"
+	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -18,7 +20,6 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 	"image/color"
 	"io"
-	"mime"
 	"net"
 	"os"
 	"path/filepath"
@@ -44,7 +45,7 @@ type panel struct {
 	btn                                                map[string]*widget.Clickable
 	selects                                            map[string]*widget.Bool
 	list, logs                                         widget.List
-	full, busy                                         bool
+	full, busy, loading                                bool
 	completed                                          chan func()
 	rows                                               []layout.Widget
 	name, device, invitation, peerName, filePath, note widget.Editor
@@ -66,15 +67,13 @@ func main() {
 	app.Main()
 }
 func run(w *app.Window) error {
-	dir, e := app.DataDir()
-	if e != nil {
-		return e
+	p := &panel{
+		win: w, th: material.NewTheme(), picker: explorer.NewExplorer(w),
+		page: "Repositories", loading: true,
+		btn: make(map[string]*widget.Clickable), selects: make(map[string]*widget.Bool),
+		completed: make(chan func(), 4), journal: &replica.Journal{Notify: w.Invalidate},
 	}
-	p := &panel{win: w, th: material.NewTheme(), picker: explorer.NewExplorer(w), root: filepath.Join(dir, "repositories"), page: "Repositories", repos: map[string]*replica.Repo{}, btn: map[string]*widget.Clickable{}, selects: map[string]*widget.Bool{}, completed: make(chan func(), 4), journal: &replica.Journal{Notify: w.Invalidate}}
-	p.detached = map[string]string{}
-	if e = mime.AddExtensionType(".muh-any", "*/*"); e != nil {
-		return e
-	}
+	p.th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
 	p.th.Palette.Fg = color.NRGBA{R: 29, G: 44, B: 51, A: 255}
 	p.th.Palette.ContrastBg = color.NRGBA{R: 14, G: 100, B: 91, A: 255}
 	for _, ed := range []*widget.Editor{&p.name, &p.device, &p.invitation, &p.peerName, &p.filePath} {
@@ -83,32 +82,7 @@ func run(w *app.Window) error {
 	p.list.Axis = layout.Vertical
 	p.logs.Axis = layout.Vertical
 	p.logs.ScrollToEnd = true
-	if e = os.MkdirAll(p.root, 0700); e != nil {
-		return e
-	}
-	dirs, e := os.ReadDir(p.root)
-	if e != nil {
-		return e
-	}
-	for _, d := range dirs {
-		if !d.IsDir() {
-			continue
-		}
-		root := filepath.Join(p.root, d.Name())
-		if _, err := os.Stat(filepath.Join(root, "detached")); err == nil {
-			var cfg replica.Config
-			if raw, e := os.ReadFile(filepath.Join(root, "repo.json")); e == nil && json.Unmarshal(raw, &cfg) == nil {
-				p.detached[root] = cfg.Name
-			}
-			continue
-		}
-		r, err := replica.Open(root, d.Name(), p.journal)
-		if err != nil {
-			p.journal.Add(root, "error", err.Error())
-			continue
-		}
-		p.repos[root] = r
-	}
+	firstFrame := true
 	var ops op.Ops
 	for {
 		ev := w.Event()
@@ -133,9 +107,71 @@ func run(w *app.Window) error {
 			paint.Fill(g.Ops, color.NRGBA{R: 249, G: 250, B: 247, A: 255})
 			layout.UniformInset(12).Layout(g, p.draw)
 			ev.Frame(g.Ops)
+			if firstFrame {
+				firstFrame = false
+				go p.loadRepositories()
+				go func() {
+					shaper := text.NewShaper(text.WithCollection(gofont.Regular()))
+					p.completed <- func() { p.th.Shaper = shaper }
+					w.Invalidate()
+				}()
+			}
 		}
 	}
 }
+
+// loadRepositories runs after the first frame. Only the event loop installs
+// the result, so it can still draw the log while existing replicas open.
+func (p *panel) loadRepositories() {
+	dir, repos, detached, err := readRepositories(p.journal)
+	p.completed <- func() {
+		p.loading = false
+		if err != nil {
+			p.log("error", "Could not open repositories: "+err.Error())
+			return
+		}
+		p.root, p.repos, p.detached = dir, repos, detached
+	}
+	p.win.Invalidate()
+}
+
+func readRepositories(journal *replica.Journal) (string, map[string]*replica.Repo, map[string]string, error) {
+	dir, err := app.DataDir()
+	if err != nil {
+		return "", nil, nil, err
+	}
+	dir = filepath.Join(dir, "repositories")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", nil, nil, err
+	}
+	dirs, err := os.ReadDir(dir)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	repos := make(map[string]*replica.Repo)
+	detached := make(map[string]string)
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		root := filepath.Join(dir, d.Name())
+		if _, err := os.Stat(filepath.Join(root, "detached")); err == nil {
+			var cfg replica.Config
+			if raw, e := os.ReadFile(filepath.Join(root, "repo.json")); e == nil && json.Unmarshal(raw, &cfg) == nil {
+				detached[root] = cfg.Name
+			}
+			continue
+		}
+		r, err := replica.Open(root, d.Name(), journal)
+		if err != nil {
+			journal.Add(root, "error", err.Error())
+			continue
+		}
+		repos[root] = r
+	}
+	return dir, repos, detached, nil
+}
+
 func (p *panel) scope() string {
 	if p.current != nil {
 		return p.current.Root
@@ -360,6 +396,17 @@ func (p *panel) pageRows() {
 	r := p.current
 	switch p.page {
 	case "Repositories":
+		if p.loading {
+			p.label("Opening repositories…")
+			return
+		}
+		if p.root == "" {
+			p.addButton("retry-open", "Retry opening repositories", func() {
+				p.loading = true
+				go p.loadRepositories()
+			})
+			return
+		}
 		var roots []string
 		for k := range p.repos {
 			roots = append(roots, k)

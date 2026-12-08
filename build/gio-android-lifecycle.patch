@@ -1,0 +1,73 @@
+--- a/app/os_android.go
++++ b/app/os_android.go
+@@ -499,10 +499,11 @@
+ 		w.callbacks.SetDriver(w)
+ 		cnf.apply(unit.Metric{}, wopts.options)
+ 		windows[wopts.window] = w
++		// Only newWindow waits for an acknowledgement. Activity recreation reuses w.
++		mainWindow.windows <- struct{}{}
+ 	} else {
+ 		cnf = w.config
+ 	}
+-	mainWindow.windows <- struct{}{}
+ 	if w.view != 0 {
+ 		w.detach(env)
+ 	}
+@@ -802,6 +803,8 @@
+ }
+ 
+ func (w *window) detach(env *C.JNIEnv) {
++	w.visible = false
++	w.win = nil
+ 	callVoidMethod(env, w.view, gioView.unregister)
+ 	w.processEvent(AndroidViewEvent{})
+ 	w.handle.Delete()
+@@ -846,7 +849,7 @@
+ 
+ func (w *window) SetAnimating(anim bool) {
+ 	w.animating = anim
+-	if anim {
++	if anim && w.view != 0 {
+ 		runInJVM(javaVM(), func(env *C.JNIEnv) {
+ 			callVoidMethod(env, w.view, gioView.postFrameCallback)
+ 		})
+@@ -1147,6 +1150,9 @@
+ }
+ 
+ func (w *window) EditorStateChanged(old, new editorState) {
++	if w.view == 0 {
++		return
++	}
+ 	runInJVM(javaVM(), func(env *C.JNIEnv) {
+ 		if old.Snippet != new.Snippet {
+ 			callVoidMethod(env, w.view, gioView.restartInput)
+@@ -1169,6 +1175,9 @@
+ }
+ 
+ func (w *window) ShowTextInput(show bool) {
++	if w.view == 0 {
++		return
++	}
+ 	runInJVM(javaVM(), func(env *C.JNIEnv) {
+ 		if show {
+ 			callVoidMethod(env, w.view, gioView.showTextInput)
+@@ -1180,6 +1189,9 @@
+ 
+ func (w *window) SetInputHint(mode key.InputHint) {
+ 	w.inputHint = mode
++	if w.view == 0 {
++		return
++	}
+ 
+ 	// Constants defined at https://developer.android.com/reference/android/text/InputType.
+ 	const (
+@@ -1396,6 +1408,9 @@
+ func (w *window) Perform(system.Action) {}
+ 
+ func (w *window) SetCursor(cursor pointer.Cursor) {
++	if w.view == 0 {
++		return
++	}
+ 	runInJVM(javaVM(), func(env *C.JNIEnv) {
+ 		setCursor(env, w.view, cursor)
+ 	})

@@ -11,4 +11,4 @@ build/cache/android-debug.p12:
 android: build/cache/android-debug.p12
 	build/libgit2.sh android-arm64
 	mkdir -p build/out
-	PKG_CONFIG_LIBDIR="$(CURDIR)/build/cache/prefix-android-arm64/lib/pkgconfig" gogio -signkey build/cache/android-debug.p12 -signpass android -target android -arch arm64 -minsdk 30 -targetsdk 35 -appid dev.uberdever.muhdisk.v03 -name muh-disk -version 0.3.0.1 -o build/out/muh-disk.apk ./cmd/android
+	PKG_CONFIG_LIBDIR="$(CURDIR)/build/cache/prefix-android-arm64/lib/pkgconfig" build/android.sh
