@@ -19,26 +19,35 @@ def shell(*args):
     return adb("shell", *args).decode().strip()
 
 
+def label_position(shot, label, page_mode):
+    result = subprocess.run(
+        ["tesseract", "stdin", "stdout", "--psm", page_mode, "tsv"],
+        input=shot, capture_output=True, check=True, timeout=10,
+    )
+    lines = {}
+    for word in csv.DictReader(io.StringIO(result.stdout.decode()), delimiter="\t"):
+        if word["text"].strip():
+            key = (word["block_num"], word["par_num"], word["line_num"])
+            lines.setdefault(key, []).append(word)
+    n = len(label.split())
+    for words in lines.values():
+        for i, word in enumerate(words):
+            phrase = " ".join(w["text"] for w in words[i:i+n])
+            if phrase.casefold() == label.casefold():
+                return (int(word["left"]) + int(word["width"]) // 2,
+                        int(word["top"]) + int(word["height"]) // 2)
+    return None
+
+
 def wait_for(label):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         shot = adb("exec-out", "screencap", "-p")
-        result = subprocess.run(
-            ["tesseract", "stdin", "stdout", "--psm", "6", "tsv"],
-            input=shot, capture_output=True, check=True, timeout=10,
-        )
-        lines = {}
-        for word in csv.DictReader(io.StringIO(result.stdout.decode()), delimiter="\t"):
-            if word["text"].strip():
-                key = (word["block_num"], word["par_num"], word["line_num"])
-                lines.setdefault(key, []).append(word)
-        for words in lines.values():
-            for i, word in enumerate(words):
-                n = len(label.split())
-                phrase = " ".join(w["text"] for w in words[i:i+n])
-                if phrase.casefold() == label.casefold():
-                    return (int(word["left"]) + int(word["width"]) // 2,
-                            int(word["top"]) + int(word["height"]) // 2)
+        # A filled button and a plain heading can need different segmentation.
+        for mode in ("3", "6", "11"):
+            point = label_position(shot, label, mode)
+            if point:
+                return point
         time.sleep(1)
     Path(os.getenv("TMPDIR", "/tmp"), "muh-disk-launch.png").write_bytes(shot)
     raise RuntimeError(f"Screen did not show {label!r}")

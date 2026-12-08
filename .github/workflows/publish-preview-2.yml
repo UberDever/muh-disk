@@ -66,7 +66,9 @@ jobs:
           export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_AVD_HOME="$d"
           adb start-server
           nohup "$sdk/emulator/emulator" -avd preview -port 5554 -accel on -gpu software -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
-          if ! command -v tesseract >/dev/null; then sudo apt-get -qq update && sudo apt-get -qq install tesseract-ocr; fi
+          if ! command -v tesseract >/dev/null; then
+            sudo apt-get -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          fi
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -qx 1; do sleep 3; done'
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
