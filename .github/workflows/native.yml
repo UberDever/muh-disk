@@ -1,8 +1,6 @@
-name: Native Linux and Android prototype
+name: Build Linux and Android
 
 on:
-  push:
-    tags: [native-ci-1]
   workflow_dispatch:
 
 permissions:

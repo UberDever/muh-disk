@@ -1,8 +1,8 @@
-# muh-disk native prototype
+# Linux and Android guide
 
-Use two native devices on the same LAN. Each owns a Git worktree. A repo commit records and shares local changes. By default, small text files go straight into Git. Media and files at least 8 MiB get a pointer in Git and can be downloaded separately. A metadata sync exchanges commits. Choose **Receive all** on the receiving device for an immediate download, or set a daily automatic update for that repo.
+Use two devices on the same LAN. Each owns a Git worktree. A repo commit records and shares local changes. By default, small text files go straight into Git. Media and files at least 8 MiB get a pointer in Git and can be downloaded separately. A metadata sync exchanges commits. Choose **Receive files → Receive pending** on the receiving device to queue missing files, or set a daily automatic update for that repo.
 
-Start with a fresh worktree on each device. To try files from the Termux prototype, copy the user files into the new worktree and commit them there.
+Start with a fresh worktree on each device. [Download the Linux CLI or Android APK](../README.md#install).
 
 ## Linux
 
@@ -74,21 +74,21 @@ muh-disk repo update --schedule off   # when you want to disable it
 
 On Android, open the repo’s **Repository settings → Daily schedule**, enter **Local time (24 hour)** and tap **Save schedule**. Use **Turn off schedule** to disable it. Both platforms use the device’s local 24-hour clock. The next occurrence is shown in `repo update schedule show`. A missed run catches up when the daemon can reach a paired peer on the LAN.
 
-Each run fetches from reachable paired peers, commits newly added local files, publishes metadata, and downloads missing blobs. Local edits, removals, restored names awaiting approval, staged changes and disputed files stay available for manual review. Unrelated new files continue syncing. When two 0.1.5 devices use the same scheduled time, each also receives a late publication from the other’s run. A matching local TTL removal stays removed. Paused and cancelled downloads stay under your control. Full-retention receivers record delivery receipts for the next metadata exchange.
+Each run fetches from reachable paired peers, commits newly added local files, publishes metadata, and downloads missing blobs. Local edits, removals, restored names awaiting approval, staged changes and disputed files stay available for manual review. Unrelated new files continue syncing. When two devices use the same scheduled time, each also receives a late publication from the other’s run. A matching local TTL removal stays removed. Paused and cancelled downloads stay under your control. Full-retention receivers record delivery receipts for the next metadata exchange.
 
 Use **Status and commit** or `muh-disk repo status` for changes the schedule left for you. Use **Sync metadata with peers** or `muh-disk repo sync` any time for a manual exchange.
 
 ## Pair and transfer
 
-1. On each device, open the repo. Open **Peers → This device** and tap **Copy invitation** beside the reachable LAN address, or run `muh-disk whoami` on Linux. The full invitation includes the IP, port, `#` and device fingerprint.
-2. On Linux, enter `muh-disk repo peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk repo peer pair 'HOST:PORT#ID'` with the other device’s address. On Android open **Peers → Add a peer**, enter the Linux IP, tap **Find peer**, compare the ID, then tap **Trust this peer**. If you paste a full invitation, tap **Trust this pairing address**. Pair both directions for this repo.
+1. On each device, open the repo. Open **Manage peers → This device** and tap **Copy invitation** beside the reachable LAN address, or run `muh-disk whoami` on Linux. The full invitation includes the IP, port, `#` and device fingerprint.
+2. On Linux, enter `muh-disk repo peer pair IP` and compare the fingerprint at the prompt with the device in front of you. You can also run `muh-disk repo peer pair 'HOST:PORT#ID'` with the other device’s address. On Android open **Manage peers → Add a peer**, enter the Linux IP, tap **Find peer**, compare the ID, then tap **Trust this peer**. If you paste a full invitation, tap **Trust this pairing address**. Pair both directions for this repo.
 3. Put a photo in the source repo. Run `muh-disk repo commit` or tap **Status and commit → Commit reviewed changes**. This fetches, commits your edits and publishes. Keep the source daemon or serving Android app available.
 4. On the receiver, run `muh-disk repo sync` or tap **Sync metadata with peers** to exchange committed changes. Then run `muh-disk repo blob pull` or tap **Receive files → Receive pending** to download the files.
 5. The next **Sync metadata with peers** shares receipts from a full-retention receiver. A receiver with expiry enabled downloads without issuing a receipt.
 
 On both platforms, sync shows the old and new commit IDs when local history changes. A push reports how many peers received it. If local history stayed the same and there was nothing to publish, you see `No metadata changes`. A failed exchange shows the peer error and leaves the work pending.
 
-To select individual files or patterns on Android, tap **Receive files → Choose files**. Tap **Download** by a file, or enter a **Filename pattern** and tap **Receive matching files**. The repo’s **Transfer jobs** screen shows bytes received for each active file. You can switch apps during a transfer. If Android stops the process, reopen muh-disk to resume saved jobs.
+On Android, open **Receive files** and tap a pending file to queue it. To select a pattern, expand **Receive by filename pattern**, enter the pattern and tap **Receive matching files**. The repo’s **Transfer jobs** screen shows bytes received for each active file. You can switch apps during a transfer. If Android stops the process, reopen muh-disk to resume saved jobs.
 
 On Linux, pass paths or quoted patterns.
 
@@ -102,7 +102,7 @@ muh-disk repo blob pull 'clips/*.mp4' cover.png # Combine patterns and exact pat
 
 Run `muh-disk repo blob pull` to receive missing blobs. Bulk pulls skip occupied paths and report how many files they created locally. A repeat can report `Created 0 locally. Skipped 87 existing.` Quote wildcards to select registry paths rather than letting the shell expand them. A single exact path explicitly verifies an existing copy and applies this repo’s receipt policy.
 
-Quote patterns so muh-disk can match files that are still missing locally. Exact paths are relative to the worktree root.
+Exact paths are relative to the worktree root.
 
 Several addresses carrying the same fingerprint are different ways to reach the same device on this repo. Choose one reachable address for that device. **Peers trusted by this repository** lists the distinct devices you have added.
 
@@ -110,7 +110,7 @@ Pair each device that should exchange files directly. For a phone, laptop and ta
 
 ## Working offline
 
-On Android, **Commit reviewed changes** starts a repo worker and returns to the repo immediately. You can navigate or background the app. **Full log** shows staging counts, then fetch, local commit and publish. New blobs still need time to read and stage on the device. After staging and saving the pending metadata work, the daemon can retry after a restart. If Android kills the process earlier, review and submit again.
+On Android, **Commit reviewed changes** starts a repo worker and returns to the repo immediately. You can navigate or background the app. **Full log** shows staging counts, then fetch, local commit and publish. New blobs still need time to read and stage on the device. The app saves the request before staging. After a restart, the daemon resumes saved work.
 
 `repo commit` stages local changes immediately. If a peer is unavailable, you can leave the pending work to the daemon. Repeated commit requests use the latest staged changes. Each repo runs its pending metadata work in fetch, commit, push order.
 
@@ -136,8 +136,6 @@ muh-disk -v repo blob pull                      # live transfer details on stder
 ```
 
 A job can have several tags. An unsuccessful attempt awaiting retry is both `failed` and `waiting`. Completed jobs distinguish `acked`, `no-ack`, and `ack-unknown` for older records. Use `repo job list --tag acked` to see receipts for the latest local download attempt. `repo status` omits delivery receipts. Use `-v` or `--verbose` before any CLI command. On Android, **Transfer jobs → Filter** selects a tag. **Recent events** keeps outcomes, transfer totals and errors. **Full log** includes operation starts, individual paths and metadata phases.
-
-If an older version reported a conflict while syncing identical copies, tap **Sync metadata with peers** or run `muh-disk repo sync` to retry the whole repo. Existing files that match incoming Git content stay in place.
 
 ## File routing
 
@@ -217,13 +215,13 @@ You can also act on a peer tip that has already been fetched:
 
 Reset and rebase require a clean committed worktree and index. Commit any manual conflict edits first. The old branch tip is retained under `refs/muh-disk/recovery/<old-tip>`. A Git installation can inspect it with `git for-each-ref refs/muh-disk/recovery` and name it with `git branch recovered refs/muh-disk/recovery/<old-tip>`.
 
-## Prototype storage and network
+## Storage and network
 
-The prototype fetches full Git history. Outgoing media stages are stored by CID under `.git/muh-disk-native/staging/`. An upgrade starts the TTL clock for eligible older native stages when it migrates them. Stages survive restarts, and partially received blocks can be reused after interruption. Account for both the worktree bytes and the blockstore when choosing free space. Peers connect directly over the LAN using the configured port and mutual TLS. This version exchanges verified IPFS UnixFS blocks over that connection.
+Each repo fetches full Git history. Outgoing media stages are stored by CID under `.git/muh-disk-native/staging/`. An upgrade starts the TTL clock for eligible older native stages when it migrates them. Stages survive restarts, and partially received blocks can be reused after interruption. Account for both the worktree bytes and the blockstore when choosing free space. Peers connect directly over the LAN using the configured port and mutual TLS. This version exchanges verified IPFS UnixFS blocks over that connection.
 
 ## Shared metadata format
 
-Run `muh-disk repo status` or open **Settings** on Android to see the shared format version. In **format 2**, every blob pointer, deletion record and delivery receipt starts with a tagged version field inside the S-expression. For example, this deletion record names `abunch.jpg`:
+Run `muh-disk repo status` or open **Repository settings** on Android to see the shared format version. In **format 2**, every blob pointer, deletion record and delivery receipt starts with a tagged version field inside the S-expression. For example, this deletion record names `abunch.jpg`:
 
 ```text
 d(v[1B]2[10B]abunch.jpg)

@@ -1,7 +1,2 @@
-/build/
-/android/.gradle/
-/android/.kotlin/
-/android/app/build/
-/android/local.properties
 /native/build/cache/
 /native/build/out/
