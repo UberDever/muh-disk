@@ -14,9 +14,9 @@ jobs:
     env:
       GH_REPO: UberDever/muh-disk
       GH_TOKEN: ${{ github.token }}
-      APK_OBJECT: 885c02e37f0f3d0fe7e59019574e660ade6f7918163f5a33ef775af86c8d60d0
-      SOURCE_COMMIT: 570544d90995b9d1ad3172d0da4aaa3ca842c804f4e57e61b7a9be6eba6bd485
-      APK_SHA: 8496105b131a51315e59b9ea263668a177dfdf8fa7cc647831a73d01ffe6b4cb
+      APK_OBJECT: c7d0f8b8fe3703d65d8344e80fe581299029a65876a6d57697d45347220a5458
+      SOURCE_COMMIT: 3c87a78b21411b06bc28d9c8765ac7f570383ed3d881c6dd8b09e19cd0c4f793
+      APK_SHA: 64139d678078c139c0835ed0345e2cfd748fa99460e12ffc80a2ebeed17e59f4
       RELEASE_TAG: v0.3.0-preview.2
       ANDROID_SERIAL: emulator-5554
     steps:
@@ -72,28 +72,11 @@ jobs:
           adb shell wm dismiss-keyguard
           adb shell settings put system screen_off_timeout 1800000
           adb shell getprop ro.build.version.release
-      - name: Capture the Android startup trace
+      - name: Test upgrade, launch and Activity recreation
         run: |
           set -euo pipefail
-          gh api "repos/$GH_REPO/git/blobs/ed46432e13fd3454aec5e2922e9631fdb4e9086f67516726b770230d1aa95a2c" --jq .content | base64 --decode > trace.apk
-          echo 'a5b96fd71e7b66fdfe5409be7585f2edc660d86afdbd2e45da76433fa478a992  trace.apk' | sha256sum --check
-          adb root
-          adb wait-for-device
-          adb install trace.apk
-          adb shell am start -W -n dev.uberdever.muhdisk.v03/org.gioui.GioActivity
-          sleep 14
-          pid=$(adb shell pidof dev.uberdever.muhdisk.v03 | tr -d '\r' || true)
-          if [[ -n "$pid" ]]; then
-            adb logcat -d --pid="$pid" | tail -850
-            timeout 12 adb shell debuggerd -b "$pid" > "$RUNNER_TEMP/native-stacks" || true
-            head -120 "$RUNNER_TEMP/native-stacks"
-          fi
-          timeout 8 adb shell uiautomator dump /sdcard/preview.xml && adb shell cat /sdcard/preview.xml || true
-          adb exec-out screencap -p > /tmp/trace.png
-          tesseract /tmp/trace.png stdout --psm 6
-          adb uninstall dev.uberdever.muhdisk.v03
-      - name: Test launch and Activity recreation
-        run: |
+          gh release download v0.3.0-preview.1 -p muh-disk.apk -O preview1.apk
+          adb install preview1.apk
           adb install -r muh-disk.apk
           python3 build/test-android-launch.py
       - name: Show runtime logs on failure
@@ -107,13 +90,11 @@ jobs:
         if: failure()
         with:
           name: preview-2-launch-diagnostics
-          path: |
-            /tmp/muh-disk-launch.png
-            /tmp/trace.png
+          path: /tmp/muh-disk-launch.png
           if-no-files-found: ignore
       - name: Publish the tested APK
         run: |
           gh release create "$RELEASE_TAG" --target "$SOURCE_COMMIT" \
             --prerelease --latest=false --title 'muh-disk 0.3 Android preview 2' \
-            --notes "Fixes the blank screen when Android recreates the Activity. Repository startup runs after the first frame. Tested on the Android 17 emulator." \
+            --notes "Fixes blank screens at first launch and when Android recreates the Activity. Tested the update from preview 1, the repository screen, and log controls on the Android 17 emulator." \
             muh-disk.apk SHA256SUMS
