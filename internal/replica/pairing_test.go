@@ -33,6 +33,39 @@ func TestConcurrentFirstIdentity(t *testing.T) {
 	}
 }
 
+func TestRetryFolderAfterIdentitySetupFails(t *testing.T) {
+	folder, failedRoot := t.TempDir(), t.TempDir()
+	log := new(Journal)
+	must(t, os.WriteFile(filepath.Join(folder, "note.txt"), []byte("keep me"), 0600))
+	// Fail at the identity step, after the shared Git registry has been created.
+	must(t, os.Mkdir(filepath.Join(failedRoot, "identity.pem"), 0700))
+	if r, err := OpenFolder(failedRoot, folder, log); err == nil {
+		r.Close()
+		t.Fatal("folder opened without a usable identity")
+	} else if !strings.Contains(err.Error(), "load peer identity") {
+		t.Fatal(err)
+	}
+	headPath := filepath.Join(folder, ".muh-disk", "registry.git", "HEAD")
+	before, err := os.Stat(headPath)
+	must(t, err)
+
+	// The folder picker allocates a new private root on the next attempt.
+	root := t.TempDir()
+	r, err := OpenFolder(root, folder, log)
+	must(t, err)
+	id := r.ID
+	r.Close()
+	r, err = OpenFolder(root, folder, log)
+	must(t, err)
+	defer r.Close()
+	after, err := os.Stat(headPath)
+	must(t, err)
+	if !os.SameFile(before, after) || id == "" || r.ID != id {
+		t.Fatal("retry replaced the shared registry or reopening changed the peer ID")
+	}
+	wantFile(t, r, "note.txt", "keep me")
+}
+
 func TestUpdateKeepsPairedInvitation(t *testing.T) {
 	dir, folder := t.TempDir(), filepath.Join(t.TempDir(), "photos")
 	root := filepath.Join(dir, "phone")

@@ -64,13 +64,23 @@ func createIdentity(path string) ([]byte, error) {
 		return nil, err
 	}
 	b := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...)
-	// Link the completed private file once. Simultaneous creators use the
-	// winner. saveCfg syncs this directory before the listener can start.
-	err = atomicPublish(path, b, os.Link)
-	if os.IsExist(err) {
+	// Publish only a complete key. A concurrent opener uses the winning key.
+	// saveCfg syncs the private directory before the listener starts.
+	err = atomicPublish(path, b, func(from, to string) error {
+		dir, err := os.OpenRoot(filepath.Dir(to))
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		return renameExclusive(dir, filepath.Base(from), filepath.Base(to))
+	})
+	if errors.Is(err, os.ErrExist) {
 		return os.ReadFile(path)
 	}
-	return b, err
+	if err != nil {
+		return nil, &os.PathError{Op: "save peer identity", Path: path, Err: err}
+	}
+	return b, nil
 }
 func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 	defer ln.Close()

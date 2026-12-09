@@ -1,6 +1,6 @@
 # muh-disk 0.3 for Android
 
-[Download muh disk 0.3.10 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.10/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.10/SHA256SUMS)
+[Download muh disk 0.3.11 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.11/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.11/SHA256SUMS)
 
 Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, tap **Open** beside its name and choose its shared folder.
 
