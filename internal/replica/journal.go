@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -44,11 +45,80 @@ func (j *Journal) StartDisk(dir string) error {
 		return err
 	}
 	j.disk = d
-	for _, e := range j.events {
+	for _, e := range j.events[len(j.events)-j.unsaved:] {
 		d.add(e)
 	}
+	j.unsaved = 0
 	go d.run()
 	return nil
+}
+
+// RestoreHistory runs when the log window becomes available. A cold job only
+// appends to disk. Read newest first and stop as soon as both views are full.
+func (j *Journal) RestoreHistory() error {
+	j.mu.Lock()
+	d := j.disk
+	j.mu.Unlock()
+	if d == nil {
+		return errors.New("device logs are not open")
+	}
+	d.fileMu.Lock()
+	defer d.fileMu.Unlock()
+	d.flushLocked()
+	if d.err != nil {
+		return d.err
+	}
+	var all, recent []Event
+	for i := 0; i < logSegments && (len(all) < 2000 || len(recent) < 200); i++ {
+		b, err := os.ReadFile(filepath.Join(d.dir, d.name(i)))
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		for lines := bytes.TrimSuffix(b, []byte{'\n'}); len(lines) > 0 && (len(all) < 2000 || len(recent) < 200); {
+			at := bytes.LastIndexByte(lines, '\n')
+			line := lines[at+1:]
+			lines = lines[:max(0, at)]
+			var e Event
+			if json.Unmarshal(line, &e) != nil {
+				continue
+			}
+			if len(all) < 2000 {
+				all = append(all, e)
+			}
+			if e.Level != "detail" && len(recent) < 200 {
+				recent = append(recent, e)
+			}
+		}
+	}
+	slices.Reverse(all)
+	slices.Reverse(recent)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.disk == d {
+		j.events = appendLiveEvents(all, j.events, 2000)
+		j.recent = appendLiveEvents(recent, j.recent, 200)
+	}
+	return nil
+}
+
+// While history loads, the UI can still read live events and workers can add
+// new ones. The last event in the disk snapshot identifies the overlap.
+func appendLiveEvents(history, live []Event, limit int) []Event {
+	if len(history) > 0 {
+		last := history[len(history)-1]
+		for i := len(live) - 1; i >= 0; i-- {
+			e := live[i]
+			if e.At.Equal(last.At) && e.Repo == last.Repo && e.Level == last.Level && e.Message == last.Message {
+				live = live[i+1:]
+				break
+			}
+		}
+	}
+	all := append(history, live...)
+	return all[max(0, len(all)-limit):]
 }
 
 func (d *diskLogs) add(e Event) {

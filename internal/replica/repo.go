@@ -23,16 +23,19 @@ import (
 
 type Peer struct{ Address, ID, Name string }
 type Config struct {
-	LocalRemovalsMigrated bool   `json:",omitempty"`
-	Folder                string `json:",omitempty"`
-	ArchiveFolder         string `json:",omitempty"`
-	ArchiveDays           int    `json:",omitempty"`
-	ArchiveLastRun        int64  `json:",omitempty"`
-	ArchiveNextRun        int64  `json:",omitempty"`
-	Session               []string
-	Name, Device          string
-	Port                  int
-	Peers                 []Peer
+	CheckoutCheckpointMigrated bool         `json:",omitempty"`
+	SyncSchedule               SyncSchedule `json:",omitzero"`
+	LastSyncSlot               int64        `json:",omitempty"`
+	LocalRemovalsMigrated      bool         `json:",omitempty"`
+	Folder                     string       `json:",omitempty"`
+	ArchiveFolder              string       `json:",omitempty"`
+	ArchiveDays                int          `json:",omitempty"`
+	ArchiveLastRun             int64        `json:",omitempty"`
+	ArchiveNextRun             int64        `json:",omitempty"`
+	Session                    []string
+	Name, Device               string
+	Port                       int
+	Peers                      []Peer
 }
 type Draft struct {
 	Base           string
@@ -46,11 +49,12 @@ type Event struct {
 	Repo, Level, Message string
 }
 type Journal struct {
-	disk   *diskLogs
-	mu     sync.Mutex
-	events []Event
-	recent []Event
-	Notify func()
+	disk    *diskLogs
+	mu      sync.Mutex
+	events  []Event
+	recent  []Event
+	unsaved int
+	Notify  func()
 }
 
 func (j *Journal) Add(repo, level, msg string) {
@@ -62,11 +66,19 @@ func (j *Journal) Add(repo, level, msg string) {
 	}
 	if j.disk != nil {
 		j.disk.add(e)
+	} else {
+		j.unsaved = min(j.unsaved+1, len(j.events))
 	}
+	notify := j.Notify
 	j.mu.Unlock()
-	if j.Notify != nil {
-		j.Notify()
+	if notify != nil {
+		notify()
 	}
+}
+func (j *Journal) SetNotify(fn func()) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.Notify = fn
 }
 func appendBounded(entries []Event, e Event, limit int) []Event {
 	if len(entries) == limit {
@@ -92,6 +104,7 @@ func (j *Journal) Events(repo string, limit int) []Event {
 }
 
 type Repo struct {
+	peerWake     peerWakeState
 	mu           sync.Mutex
 	archiveMu    sync.Mutex
 	revision     atomic.Uint64
@@ -116,6 +129,7 @@ type Repo struct {
 	db            gitdb.DB
 	blocks        string
 	index         *blockIndex
+	initIndex     func() error
 	cert          tls.Certificate
 	identityPEM   []byte
 	ctx           context.Context
@@ -149,6 +163,16 @@ func OpenForArchive(root string, log *Journal) (*Repo, error) {
 }
 
 func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*Repo, error) {
+	return openReplica(root, name, folder, log, network, false)
+}
+
+// OpenScheduled starts the saved listener. Discovery alone needs neither
+// the blob locators nor a checkout of the working folder.
+func OpenScheduled(root string, log *Journal) (*Repo, error) {
+	return openReplica(root, "", "", log, scheduledPeerNetwork(), true)
+}
+
+func openReplica(root, name, folder string, log *Journal, network *peerNetwork, scheduled bool) (*Repo, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
@@ -163,6 +187,9 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 	}
 	if network == nil && cfg.Folder == "" {
 		return nil, errors.New("archive requires an existing shared repository")
+	}
+	if scheduled && cfg.Folder == "" {
+		return nil, errors.New("scheduled sync requires a registered shared folder")
 	}
 	if folder != "" && cfg.Folder != "" && folder != cfg.Folder {
 		return nil, errors.New("replica already has a folder")
@@ -210,10 +237,15 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 			return nil, e
 		}
 	} else {
-		var err error
-		r.index, err = openBlockIndex(root)
-		if err != nil {
-			return nil, err
+		r.initIndex = sync.OnceValue(func() error {
+			index, err := openBlockIndex(root)
+			r.index = index
+			return err
+		})
+		if !scheduled || !cfg.LocalRemovalsMigrated {
+			if err := r.prepareIndex(); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if e := readJSON(filepath.Join(root, "review.json"), &r.drafts); e != nil && !os.IsNotExist(e) {
@@ -237,8 +269,9 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 		r.cfg.LocalRemovalsMigrated = true
 	}
 	var e error
-	if network == nil {
-		r.configView.Store(&cfg)
+	if network == nil || (scheduled && cfg.LocalRemovalsMigrated && len(state.IdentityPEM) != 0) {
+		view := r.cfg
+		r.configView.Store(&view)
 	} else {
 		if e = r.saveCfg(r.cfg); e != nil {
 			return nil, e
@@ -260,6 +293,9 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 	r.registryHead.Store(&head)
 	r.checkpoint.Store(&old)
 	r.ctx, r.stop = context.WithCancel(context.Background())
+	if scheduled {
+		r.primeScheduled()
+	}
 	if network == nil {
 		return r, nil
 	}
@@ -275,14 +311,30 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 		go r.checkoutLoop()
 	}
 	r.event("done", "Repository open")
-	r.mu.Lock()
-	e = r.planLocked()
-	r.mu.Unlock()
-	if e != nil {
+	if scheduled {
+		return r, nil
+	}
+	if e = r.ResumeCheckout(); e != nil {
 		r.Close()
 		return nil, e
 	}
 	return r, nil
+}
+
+func (r *Repo) prepareIndex() error {
+	if r.initIndex != nil {
+		return r.initIndex()
+	}
+	return nil
+}
+
+func (r *Repo) ResumeCheckout() error {
+	if err := r.prepareIndex(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.planLocked()
 }
 func readJSON(p string, v any) error {
 	b, e := os.ReadFile(p)

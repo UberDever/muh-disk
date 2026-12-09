@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,7 +75,7 @@ func (p *panel) attachFolder() {
 			p.current = repo
 			p.goTo("Repository")
 		}
-		return updateArchiveJob()
+		return errors.Join(updateArchiveJob(), updateSyncJob())
 	})
 }
 
@@ -106,7 +107,7 @@ func (p *panel) forgetRows(root string, cfg replica.Config) {
 					p.goTo("Repositories")
 				}
 			}
-			return updateArchiveJob()
+			return errors.Join(updateArchiveJob(), updateSyncJob())
 		})
 	})
 	p.addButton("cancel/"+id, "Cancel", func() { p.confirm = "" })

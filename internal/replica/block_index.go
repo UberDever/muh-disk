@@ -310,6 +310,9 @@ func readChunk(f *os.File, at location, want string) []byte {
 }
 
 func (r *Repo) localBlock(id string, limit int64) ([]byte, error) {
+	if err := r.prepareIndex(); err != nil {
+		return nil, err
+	}
 	if r.index != nil {
 		raw, offsets := r.index.lookup(id)
 		if raw != nil && int64(len(raw)) <= limit {

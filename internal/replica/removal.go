@@ -70,6 +70,9 @@ func (r *Repo) resumeFileRemovals() error {
 		if d.Erase == "" {
 			continue
 		}
+		if err := r.prepareIndex(); err != nil {
+			return err
+		}
 		root, err := os.OpenRoot(r.Folder)
 		if err != nil {
 			return err

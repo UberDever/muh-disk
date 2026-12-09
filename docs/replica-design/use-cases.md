@@ -19,6 +19,8 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 
 **Actors and trigger.** The owner taps **Commit staged files + sync** or **Sync selected peers** on one device.
 
+Android can also start UC2 during this repository’s UTC sync window. Each replica opens its listener and checks its saved peers on Wi-Fi. A reachable peer can start the exchange from either end. Local drafts stay in review. The log records the result.
+
 **Main flow**
 
 1. One replica fetches the commits from the available peers. It integrates their changes and publishes the resulting commit to those peers.
@@ -44,6 +46,6 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 1. The job selects committed blobs by their time on this tablet. For a 90-day limit, each blob needs 90 days of verified local residence.
 2. The job copies each eligible blob to its relative path in the plain directory `photos-history` outside the repository.
 3. The job reads the archive copy and verifies its size and SHA-256. It commits a removal only if the current node still refers to those bytes.
-4. The tablet keeps the source copy for UC3. The phone receives the removal at the next manual sync and can delete its matching copy.
+4. The tablet keeps the source copy for UC3. The phone receives the removal at the next sync and can delete its matching copy.
 
 **Alternative.** If the source is missing or verification fails, the job keeps the file node. A later run can reuse a verified archive copy.

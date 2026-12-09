@@ -636,6 +636,9 @@ func (r *Repo) FileAction(p, action string) error {
 				}
 				// The owner requested these bytes again. An empty checkout
 				// baseline lets the normal worker fetch them into the missing path.
+				if err := r.invalidateCheckoutLocked(s.head); err != nil {
+					return err
+				}
 				delete(s.previous, p)
 				if err := writeJSON(filepath.Join(r.Root, "checkout.json"), s.previous); err != nil {
 					return err
@@ -707,6 +710,8 @@ func (r *Repo) checkoutLoop() {
 			return
 		case <-r.checkout:
 			if err := r.checkoutFiles(); err != nil {
+				head, _ := r.Heads()
+				r.peerWake.fail(head, err)
 				r.event("error", "Update shared folder: "+err.Error())
 			}
 		}
@@ -714,9 +719,37 @@ func (r *Repo) checkoutLoop() {
 }
 
 func (r *Repo) checkoutFiles() error {
+	r.peerWake.startWork()
+	defer r.peerWake.endWork()
 	r.treeMu.Lock()
 	defer r.treeMu.Unlock()
 	return r.reconcile()
+}
+
+// An explicit restore may need network bytes without changing Git HEAD.
+// Make the existing verified-content checkpoint durable across a restart.
+func (r *Repo) invalidateCheckoutLocked(head string) error {
+	if head == "" || *r.checkpoint.Load() != head {
+		return nil
+	}
+	if err := r.db.ClearCheckpoint(); err != nil {
+		return err
+	}
+	empty := ""
+	r.checkpoint.Store(&empty)
+	r.peerWake.notify()
+	return nil
+}
+
+func (r *Repo) markCheckpointMigratedLocked() error {
+	if r.cfg.CheckoutCheckpointMigrated {
+		return nil
+	}
+	cfg := r.cfg
+	cfg.CheckoutCheckpointMigrated = true
+	err := r.saveCfg(cfg)
+	r.peerWake.notify()
+	return err
 }
 
 func (r *Repo) reconcile() error {
@@ -832,22 +865,38 @@ func (r *Repo) reconcile() error {
 	if err != nil {
 		return err
 	}
-	if head != s.head || r.target != head || !blobsReady {
+	if head != s.head || r.target != head {
 		return nil
 	}
-	for _, j := range r.jobs {
-		if j.State != "Complete" {
-			return nil
+	if !blobsReady {
+		if err := r.invalidateCheckoutLocked(head); err != nil {
+			return err
 		}
 	}
+	for _, j := range r.jobs {
+		if j.State == "Failed" || j.State == "Cancelled" {
+			r.peerWake.fail(head, fmt.Errorf("%s: %s", j.Path, j.State))
+			return nil
+		}
+		if j.State != "Complete" {
+			blobsReady = false
+		}
+	}
+	if !blobsReady {
+		return nil
+	}
 	old, err := r.db.Ref(gitdb.Checkpoint)
-	if err != nil || old == head {
+	if err != nil {
 		return err
 	}
-	if err = r.db.SetRef(gitdb.Checkpoint, head); err == nil {
+	if old != head {
+		if err = r.db.SetRef(gitdb.Checkpoint, head); err != nil {
+			return err
+		}
 		r.checkpoint.Store(&head)
+		r.peerWake.notify()
 		r.revision.Add(1)
 		r.event("done", "Updated shared folder")
 	}
-	return err
+	return r.markCheckpointMigratedLocked()
 }

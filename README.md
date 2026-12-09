@@ -1,6 +1,6 @@
 # muh-disk 0.3 for Android
 
-[Download muh disk 0.3.8 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.8/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.8/SHA256SUMS)
+[Download muh disk 0.3.9 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.9/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.9/SHA256SUMS)
 
 Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, tap **Open** beside its name and choose its shared folder.
 
@@ -13,13 +13,21 @@ Choose **Create repository** or **Open existing folder**. Enter a folder under `
 
 **Delete** erases the selected local files. Both actions clean up empty parent folders. To clear a folder left empty by an older build, open its **…** menu and select **Delete empty folder**. **Unstage** keeps the working copy.
 
+### Scheduled sync
+
+Open **Repository info → Sync schedule** on each device. Set the UTC start time, the hours between windows, and the listening time in minutes. The defaults open ten-minute windows at 00:00, 06:00, 12:00, and 18:00 UTC. Set the same times on both replicas. **Disable schedule** turns it off for this repository on this device.
+
+Android can start a window with the screen off. The replica listens on Wi-Fi and probes its saved peers. It exchanges published commits and transfers missing blobs. Staged edits wait for your next commit. The listener can close early once all peers finish. Active transfers can continue past the discovery window while Android permits. Android can delay or interrupt a job. Two sleeping devices need overlapping windows to meet. If you use Android’s **Force stop**, open the app once to resume its jobs.
+
+Open **Full log** to see scheduled runs after you return. **Export logs** includes these events.
+
 ### GC and archive
 
 In **Browse**, **Pending GC** marks retired bytes still on this device, including copies left by older builds or by an archive. Use **Add** to keep that file in the repository again. On the repository screen, open **Garbage collection** and tap **Run GC**. GC removes unused completed blobs when sync is idle and `OLD_HEAD` equals `HEAD`. It can clear abandoned transfer files during sync. It keeps active transfers, pending additions, and local edits.
 
 On the tablet, open **Repository info → Archive (TTL)**. Choose a plain folder outside the repository, such as `/storage/emulated/0/photos-history`. Enter the number of days to keep each blob and tap **Save schedule**. Use **Run saved schedule now** for a manual run. These settings apply to this device.
 
-Each blob has its own clock. For a 90-day limit, a photo becomes eligible after the tablet has held its verified bytes for 90 days. The tablet remembers this date across restarts. On upgrade, a blob without a recorded arrival date starts its clock at its first verification. The job preserves relative paths and checks the archive copy before it commits a removal. It leaves inline notes in Git. Other replicas receive the commit on the next manual sync.
+Each blob has its own clock. For a 90-day limit, a photo becomes eligible after the tablet has held its verified bytes for 90 days. The tablet remembers this date across restarts. On upgrade, a blob without a recorded arrival date starts its clock at its first verification. The job preserves relative paths and checks the archive copy before it commits a removal. It leaves inline notes in Git. Other replicas receive the commit on the next sync.
 
 ### Storage and transfer
 
@@ -39,7 +47,7 @@ Git stores this record under `registry.git/objects/`. Its `muh-sexpr` fields are
 
 The app can read earlier JSON pointers and legacy blob caches. GC checks the old `.muh-disk/blocks` and `.muh-disk/files` caches for data that live blobs still need. A peer can serve a committed photo while it has bytes that match its file node. If the last copy changes before a transfer, the transfer reports the photo missing.
 
-The app listens on Wi-Fi while its process runs. Android must permit access to the local network when a VPN is active. Tap **Sync selected peers** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place. On **Repositories**, tap **Forget** beside a detached or missing repository to remove its entry from this device. You can then use the same path for a new repository.
+The app listens on Wi-Fi when a repository is open in the app or its scheduled window is active. Android must permit access to the local network when a VPN is active. Tap **Sync selected peers** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place. On **Repositories**, tap **Forget** beside a detached or missing repository to remove its entry from this device. You can then use the same path for a new repository.
 
 ### Build
 

@@ -117,6 +117,17 @@ func (d DB) SetRef(ref, id string) error {
 		return update(r, ref, c)
 	})
 }
+func (d DB) ClearCheckpoint() error {
+	return d.with(false, func(r *C.git_repository) error {
+		p, done := str(Checkpoint)
+		defer done()
+		rc := C.git_reference_remove(r, p)
+		if rc == C.GIT_ENOTFOUND {
+			return nil
+		}
+		return check(rc)
+	})
+}
 func makeCommit(r *C.git_repository, idx *C.git_index, name, msg string, a, b *C.git_commit) error {
 	n, f := str(name)
 	defer f()

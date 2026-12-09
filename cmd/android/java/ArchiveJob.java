@@ -1,27 +1,19 @@
 package org.gioui;
 
 import android.app.job.JobInfo;
-import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
-import android.app.job.JobService;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Handler;
-import android.os.Looper;
-import android.util.Log;
-import android.util.SparseArray;
 
 import java.util.concurrent.TimeUnit;
 
-public final class ArchiveJob extends JobService {
+public final class ArchiveJob extends RepositoryJob {
     // Install the successor before finishing the current job. Reusing the
     // executing ID here would tell JobScheduler to stop the worker itself.
     private static final int FIRST = 41001;
     private static final int SECOND = 41002;
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private final SparseArray<Work> workers = new SparseArray<>();
 
     public static synchronized void schedule(Context context, long due, int finishing) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
@@ -54,68 +46,9 @@ public final class ArchiveJob extends JobService {
         }
     }
 
-    @Override public boolean onStartJob(JobParameters params) {
-        Work work = new Work(params);
-        workers.put(params.getJobId(), work);
-        new Thread(work, "muh-disk-archive").start();
-        return true;
+    @Override boolean runRepositoryJob(long token, Context context, String dataDir, int jobID) {
+        return runDue(token, context, dataDir, jobID);
     }
 
-    @Override public boolean onStopJob(JobParameters params) {
-        Work work = workers.get(params.getJobId());
-        if (work != null) {
-            workers.remove(params.getJobId());
-            work.stop();
-        }
-        return true;
-    }
-
-    private final class Work implements Runnable {
-        final JobParameters params;
-        private boolean stopped;
-        private long token;
-
-        Work(JobParameters params) { this.params = params; }
-
-        synchronized void stop() {
-            stopped = true;
-            if (token != 0) cancel(token, false);
-        }
-
-        @Override public void run() {
-            boolean retry = true;
-            try {
-                // Loading a Go shared library initializes its packages. Only
-                // Gio.init starts Go main and creates a window for an Activity.
-                System.loadLibrary("gio");
-                long handle = prepare();
-                synchronized (this) {
-                    token = handle;
-                    if (stopped) return;
-                }
-                Context context = getApplicationContext();
-                retry = !runDue(handle, context, context.getFilesDir().getAbsolutePath(), params.getJobId());
-            } catch (RuntimeException | LinkageError err) {
-                Log.e("muh-disk", "Scheduled archive failed", err);
-            } finally {
-                synchronized (this) {
-                    if (token != 0) cancel(token, true);
-                    token = 0;
-                }
-                final boolean reschedule = retry;
-                main.post(new Runnable() {
-                    @Override public void run() {
-                        if (workers.get(params.getJobId()) == Work.this) {
-                            workers.remove(params.getJobId());
-                            jobFinished(params, reschedule);
-                        }
-                    }
-                });
-            }
-        }
-    }
-
-    private static native long prepare();
-    private static native void cancel(long token, boolean release);
     private static native boolean runDue(long token, Context context, String dataDir, int jobID);
 }

@@ -97,6 +97,9 @@ func (r *Repo) runArchive(caller context.Context, onlyDue bool, now time.Time) e
 	if onlyDue && cfg.ArchiveNextRun > now.Unix() {
 		return nil
 	}
+	if err := r.prepareIndex(); err != nil {
+		return err
+	}
 	if r.index == nil || !validArchiveDays(cfg.ArchiveDays) {
 		return errors.New("invalid archive configuration")
 	}

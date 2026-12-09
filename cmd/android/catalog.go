@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,14 +15,16 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 )
 
-// The Activity and JobService share one Android process. Hold mu for the
-// lifetime of a job's borrowed (or headless) repo so attach, detach and cold
-// startup can never open another instance against the same files.
+// The Activity and jobs share one listener and one log writer per device.
+// A window owns its repo until it finishes, even if the Activity closes.
 type mobileCatalog struct {
-	mu      sync.Mutex
-	live    map[string]*replica.Repo
-	journal *replica.Journal
-	running atomic.Pointer[archiveAttempt]
+	mu          sync.Mutex
+	live        map[string]*replica.Repo
+	journal     *replica.Journal
+	running     atomic.Pointer[archiveAttempt]
+	deviceLog   replica.Journal
+	windows     map[string]*syncWindow
+	wakeChanged chan struct{}
 }
 
 var deviceRepos mobileCatalog
@@ -59,12 +62,21 @@ func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Jo
 		}
 		return r, nil
 	}
-	r, err := replica.OpenFolder(root, folder, journal)
+	var r *replica.Repo
+	if w := c.windows[root]; w != nil {
+		r = w.repo
+		replica.ObserveForegroundWiFi()
+		err = r.ResumeCheckout()
+	} else {
+		r, err = replica.OpenFolder(root, folder, journal)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if err := os.Remove(filepath.Join(root, "detached")); err != nil && !os.IsNotExist(err) {
-		r.Close()
+		if c.windows[root] == nil {
+			r.Close()
+		}
 		return nil, err
 	}
 	if c.live == nil {
@@ -81,8 +93,16 @@ func (c *mobileCatalog) detach(r *replica.Repo) error {
 	if err := os.WriteFile(filepath.Join(r.Root, "detached"), nil, 0600); err != nil {
 		return err
 	}
-	r.Close()
 	delete(c.live, r.Root)
+	if len(c.live) == 0 {
+		replica.ReleaseForegroundWiFi()
+	}
+	if w := c.windows[r.Root]; w != nil {
+		w.cancel()
+	} else {
+		r.Close()
+	}
+	c.signalWindowsLocked()
 	return nil
 }
 
@@ -90,17 +110,61 @@ func (c *mobileCatalog) forget(dir, root string) error {
 	c.stopArchive(root)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if w := c.windows[root]; w != nil {
+		w.cancel()
+	}
+	c.signalWindowsLocked()
 	return replica.ForgetRegistration(dir, root)
 }
 
 func (c *mobileCatalog) close(journal *replica.Journal) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, r := range c.live {
-		r.Close()
+	for root, r := range c.live {
+		if c.windows[root] == nil {
+			r.Close()
+		}
 	}
 	c.live, c.journal = nil, nil
-	return journal.CloseDisk()
+	replica.ReleaseForegroundWiFi()
+	if c.wakeChanged == nil {
+		return journal.CloseDisk()
+	}
+	return nil
+}
+
+// Caller holds mu. Promote an active background listener instead of opening
+// the same repository a second time when the owner opens the app mid-window.
+func (c *mobileCatalog) openForegroundLocked(dir string, journal *replica.Journal) (map[string]*replica.Repo, replica.InactiveRegistrations, error) {
+	attached, inactive, err := replica.ReadRegistrations(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	active := make(map[string]*replica.Repo)
+	for _, root := range slices.Sorted(maps.Keys(attached)) {
+		cfg := attached[root]
+		r := c.live[root]
+		if r == nil {
+			if w := c.windows[root]; w != nil {
+				r = w.repo
+				replica.ObserveForegroundWiFi()
+				err = r.ResumeCheckout()
+			} else {
+				r, err = replica.Open(root, cfg.Name, journal)
+			}
+			if err != nil {
+				journal.Add(root, "error", err.Error())
+				inactive[root] = cfg
+				continue
+			}
+		}
+		active[root] = r
+	}
+	c.live = maps.Clone(active)
+	if len(active) == 0 {
+		replica.ReleaseForegroundWiFi()
+	}
+	return active, inactive, nil
 }
 
 // Zero means the initial observation is due now. A negative time cancels the
@@ -139,11 +203,13 @@ func (c *mobileCatalog) scheduledArchives(ctx context.Context, dataDir string, s
 	}
 	journal := c.journal
 	if journal == nil {
-		journal = new(replica.Journal)
+		journal = &c.deviceLog
 		if err := journal.StartDisk(filepath.Join(dataDir, "logs")); err != nil {
 			log.Print(err)
 		}
-		defer func() { err = errors.Join(err, journal.CloseDisk()) }()
+		if c.wakeChanged == nil {
+			defer func() { err = errors.Join(err, journal.CloseDisk()) }()
+		}
 	}
 	retry := make(map[string]int64)
 	for root, cfg := range attached {
@@ -177,6 +243,9 @@ func (c *mobileCatalog) scheduledArchives(ctx context.Context, dataDir string, s
 
 func (c *mobileCatalog) archive(ctx context.Context, root string, journal *replica.Journal) error {
 	r := c.live[root]
+	if r == nil && c.windows[root] != nil {
+		r = c.windows[root].repo
+	}
 	if r == nil {
 		var err error
 		r, err = replica.OpenForArchive(root, journal)

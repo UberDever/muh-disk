@@ -53,21 +53,21 @@ func scheduleArchiveJNI(e jni.Env, class jni.Class, appCtx jni.Object, at int64,
 	return jni.CallStaticVoidMethod(e, class, schedule, jni.Value(appCtx), jni.Value(at), jni.Value(finishing))
 }
 
-type archiveRun struct {
+type repositoryJobRun struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-//export Java_org_gioui_ArchiveJob_prepare
-func Java_org_gioui_ArchiveJob_prepare(env *C.JNIEnv, class C.jclass) C.jlong {
+//export Java_org_gioui_RepositoryJob_prepare
+func Java_org_gioui_RepositoryJob_prepare(env *C.JNIEnv, class C.jclass) C.jlong {
 	ctx, cancel := context.WithCancel(context.Background())
-	return C.jlong(cgo.NewHandle(archiveRun{ctx, cancel}))
+	return C.jlong(cgo.NewHandle(repositoryJobRun{ctx, cancel}))
 }
 
-//export Java_org_gioui_ArchiveJob_cancel
-func Java_org_gioui_ArchiveJob_cancel(env *C.JNIEnv, class C.jclass, token C.jlong, release C.jboolean) {
+//export Java_org_gioui_RepositoryJob_cancel
+func Java_org_gioui_RepositoryJob_cancel(env *C.JNIEnv, class C.jclass, token C.jlong, release C.jboolean) {
 	h := cgo.Handle(token)
-	h.Value().(archiveRun).cancel()
+	h.Value().(repositoryJobRun).cancel()
 	if release != 0 {
 		h.Delete()
 	}
@@ -77,7 +77,7 @@ func Java_org_gioui_ArchiveJob_cancel(env *C.JNIEnv, class C.jclass, token C.jlo
 func Java_org_gioui_ArchiveJob_runDue(env *C.JNIEnv, class C.jclass, token C.jlong, appCtx C.jobject, path C.jstring, id C.jint) C.jboolean {
 	e := jni.EnvFor(uintptr(unsafe.Pointer(env)))
 	dir := jni.GoString(e, jni.String(path))
-	ctx := cgo.Handle(token).Value().(archiveRun).ctx
+	ctx := cgo.Handle(token).Value().(repositoryJobRun).ctx
 	err := deviceRepos.scheduledArchives(ctx, dir, func(next int64) error {
 		return scheduleArchiveJNI(e, jni.Class(class), jni.Object(appCtx), next, int(id))
 	})

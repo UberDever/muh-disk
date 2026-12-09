@@ -22,7 +22,6 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 	"image/color"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -70,6 +69,7 @@ type panel struct {
 	rows                                 []layout.Widget
 	folder, device, invitation, peerName widget.Editor
 	archiveFolder, archiveDays           widget.Editor
+	syncStart, syncHours, syncMinutes    widget.Editor
 
 	sortMode, groupMode int
 	confirm             string
@@ -78,12 +78,13 @@ type panel struct {
 
 func main() {
 	go func() {
-		w := new(app.Window)
-		w.Option(app.Title("muh disk"), app.StatusColor(diskPalette.Bg), app.NavigationColor(diskPalette.Bg))
-		if err := run(w); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+		for {
+			w := new(app.Window)
+			w.Option(app.Title("muh disk"), app.StatusColor(diskPalette.Bg), app.NavigationColor(diskPalette.Bg))
+			if err := run(w); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
 		}
-		os.Exit(0)
 	}()
 	app.Main()
 }
@@ -92,17 +93,18 @@ func run(w *app.Window) error {
 		win: w, th: material.NewTheme(),
 		page: "Repositories", loading: true,
 		btn: make(map[string]*widget.Clickable), selects: make(map[string]*widget.Bool),
-		completed: make(chan func(), 4), journal: &replica.Journal{}, picker: explorer.NewExplorer(w), syncStatus: make(map[*replica.Repo]string),
+		completed: make(chan func(), 4), journal: &deviceRepos.deviceLog, picker: explorer.NewExplorer(w), syncStatus: make(map[*replica.Repo]string),
 	}
 	// Batch log redraws without calling into Android while a replica holds a lock.
 	wake, stop := make(chan struct{}, 1), make(chan struct{})
 	defer close(stop)
-	p.journal.Notify = func() {
+	p.journal.SetNotify(func() {
 		select {
 		case wake <- struct{}{}:
 		default:
 		}
-	}
+	})
+	defer p.journal.SetNotify(nil)
 	go func() {
 		for {
 			select {
@@ -116,9 +118,11 @@ func run(w *app.Window) error {
 	}()
 	p.th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
 	p.th.Palette = diskPalette
-	for _, ed := range []*widget.Editor{&p.folder, &p.device, &p.invitation, &p.peerName, &p.archiveFolder, &p.archiveDays} {
+	for _, ed := range []*widget.Editor{&p.folder, &p.device, &p.invitation, &p.peerName, &p.archiveFolder, &p.archiveDays, &p.syncStart, &p.syncHours, &p.syncMinutes} {
 		ed.SingleLine = true
 	}
+	p.syncHours.InputHint = key.HintNumeric
+	p.syncMinutes.InputHint = key.HintNumeric
 	p.list.Axis = layout.Vertical
 	p.logs.Axis = layout.Vertical
 	p.logs.ScrollToEnd = true
@@ -190,13 +194,18 @@ func readRepositories(journal *replica.Journal) (string, map[string]*replica.Rep
 	if err := journal.StartDisk(filepath.Join(dir, "logs")); err != nil {
 		journal.Add("", "error", "Could not open device logs: "+err.Error())
 	} else {
+		if err := journal.RestoreHistory(); err != nil {
+			journal.Add("", "error", "Read device log history: "+err.Error())
+		}
 		journal.Add("", "info", "muh disk "+versionName+" · opened device logs")
 	}
 	dir = filepath.Join(dir, "repositories")
-	repos, detached, err := replica.OpenRegistered(dir, journal)
+	repos, detached, err := deviceRepos.openForegroundLocked(dir, journal)
 	if err == nil {
-		deviceRepos.live = maps.Clone(repos)
 		if err := scheduleArchiveFromSettings(dir); err != nil {
+			journal.Add("", "error", err.Error())
+		}
+		if err := scheduleSyncFromSettings(dir); err != nil {
 			journal.Add("", "error", err.Error())
 		}
 	}
@@ -275,7 +284,7 @@ func (p *panel) back() {
 		p.goTo("Repositories")
 		return
 	}
-	if p.page == "Archive (TTL)" {
+	if p.page == "Archive (TTL)" || p.page == "Sync schedule" {
 		p.goTo("Repository info")
 		return
 	}
@@ -543,27 +552,37 @@ func (p *panel) pageRows(g G) {
 		p.input(&p.peerName, "Peer name")
 		p.input(&p.invitation, "Peer invitation · host:port#fingerprint")
 		p.addButton("pair", "Add peer", func() {
-			addr, id, ok := strings.Cut(strings.TrimSpace(p.invitation.Text()), "#")
+			invitation, peerName := p.invitation.Text(), p.peerName.Text()
+			addr, id, ok := strings.Cut(strings.TrimSpace(invitation), "#")
 			if !ok {
 				p.log("error", "Paste the invitation from the other replica")
 				return
 			}
-			name := strings.TrimSpace(p.peerName.Text())
+			name := strings.TrimSpace(peerName)
 			if name == "" {
 				name = addr
 			}
-			if e := r.Peer(replica.Peer{Address: addr, ID: id, Name: name}, false); e != nil {
-				p.log("error", e.Error())
-				return
-			}
-			p.invitation.SetText("")
-			p.peerName.SetText("")
+			p.action(func() error {
+				if err := r.Peer(replica.Peer{Address: addr, ID: id, Name: name}, false); err != nil {
+					return err
+				}
+				p.completed <- func() {
+					if p.current == r && p.invitation.Text() == invitation && p.peerName.Text() == peerName {
+						p.invitation.SetText("")
+						p.peerName.SetText("")
+					}
+				}
+				return updateSyncJob()
+			})
 		})
 		for _, peer := range c.Peers {
 			p.addButton(peer.ID, "Remove "+peer.Name, func() {
-				if e := r.Peer(peer, true); e != nil {
-					p.log("error", e.Error())
-				}
+				p.action(func() error {
+					if err := r.Peer(peer, true); err != nil {
+						return err
+					}
+					return updateSyncJob()
+				})
 			})
 		}
 	case "Repository info":
@@ -581,6 +600,7 @@ func (p *panel) pageRows(g G) {
 				p.log("done", "Saved device name")
 			}
 		})
+		p.navButton("sync-schedule", "Sync schedule", func() { p.openSyncSchedule(r) })
 		p.navButton("archive", "Archive (TTL)", func() { p.openArchive(r) })
 		p.addButton("detach", "Detach repository", func() { p.confirm = "detach" })
 		if p.confirm == "detach" {
@@ -598,7 +618,7 @@ func (p *panel) pageRows(g G) {
 							p.goTo("Repositories")
 						}
 					}
-					return updateArchiveJob()
+					return errors.Join(updateSyncJob(), updateArchiveJob())
 				})
 			})
 		}
@@ -613,5 +633,7 @@ func (p *panel) pageRows(g G) {
 		p.addButton("run-gc", "Run GC", func() { p.action(r.CollectGarbage) })
 	case "Archive (TTL)":
 		p.archiveRows(r)
+	case "Sync schedule":
+		p.syncScheduleRows(r)
 	}
 }

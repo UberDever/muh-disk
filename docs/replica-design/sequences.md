@@ -25,6 +25,8 @@ sequenceDiagram
     T->>T: Advance OLD_HEAD to the target after all transfers finish
 ```
 
+During scheduled sync, the phone can open its listener before the tablet wakes. When the tablet opens its window, it probes the phone and starts the same exchange using published commits. Each device records the result in its log.
+
 ### Retry after a disconnect
 
 ```mermaid

@@ -12,3 +12,9 @@ func systemPeerNetwork() *peerNetwork {
 	n.set(peerRoute{handle: 1, iface: "lo", ips: []netip.Addr{netip.MustParseAddr("127.0.0.1")}})
 	return n
 }
+
+func scheduledPeerNetwork() *peerNetwork { return systemPeerNetwork() }
+
+// The host loopback route has no platform callbacks to retain.
+func ObserveForegroundWiFi() {}
+func ReleaseForegroundWiFi() {}

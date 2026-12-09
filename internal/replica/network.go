@@ -48,6 +48,13 @@ func (n *peerNetwork) current() (peerRoute, context.Context) {
 	return n.route, n.live
 }
 
+// ScheduledWiFiProblem checks the job's physical route without opening a
+// repository or starting another network observer.
+func ScheduledWiFiProblem() string {
+	route, _ := scheduledPeerNetwork().current()
+	return route.problem
+}
+
 func (n *peerNetwork) set(route peerRoute) {
 	n.mu.Lock()
 	defer n.mu.Unlock()

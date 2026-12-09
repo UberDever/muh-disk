@@ -33,7 +33,11 @@ func (r *Repo) block(ctx context.Context, id string, peers []Peer, max int64) ([
 		return b, nil
 	}
 	var last error
+	window, _ := ctx.Value(windowContextKey{}).(*peerWindow)
 	for _, peer := range peers {
+		if window != nil && !r.peerWake.canFetch(window, peer.ID) {
+			continue
+		}
 		b, _, e := r.request(ctx, peer, "GET", "/ipfs/"+id+"?format=raw", "", nil, max)
 		if e == nil && blockID(b) != id {
 			e = errors.New("IPFS block hash mismatch")
@@ -53,6 +57,9 @@ func (r *Repo) block(ctx context.Context, id string, peers []Peer, max int64) ([
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if window != nil && response == nil {
+			r.peerWake.disconnected(window, peer.ID)
 		}
 	}
 	if last != nil {
@@ -150,13 +157,53 @@ func (r *Repo) transfersLocked() []Transfer {
 // An equal-HEAD sync can finish while this device checks any pending blobs.
 func (r *Repo) requestPlan() {
 	head, old := r.Heads()
-	if head == old {
+	if !r.checkoutPending(head, old) {
 		return
 	}
 	select {
 	case r.replan <- struct{}{}:
 	default:
 	}
+}
+
+func (r *Repo) checkoutPending(head, old string) bool {
+	return head != old || (head != "" && r.Folder != "" && !r.configView.Load().CheckoutCheckpointMigrated)
+}
+
+func (r *Repo) planPendingLocked() error {
+	head, old := r.Heads()
+	if !r.checkoutPending(head, old) {
+		return nil
+	}
+	if head == old {
+		// Before 0.3.9 Restore could remove a checkout record while leaving
+		// the verified ref at HEAD. Inspect that older bookkeeping once.
+		previous, err := r.checkoutBaseline()
+		if err != nil {
+			return err
+		}
+		entries, err := r.db.Entries(head)
+		if err != nil {
+			return err
+		}
+		for p, b := range entries {
+			if d := r.drafts[p]; d.Staged && d.Remove {
+				continue
+			}
+			want, err := contentID(p, b)
+			if err != nil {
+				return err
+			}
+			if checkedOutHash(previous[p]) != want {
+				if err := r.invalidateCheckoutLocked(head); err != nil {
+					return err
+				}
+				return r.planLocked()
+			}
+		}
+		return r.markCheckpointMigratedLocked()
+	}
+	return r.planLocked()
 }
 func (r *Repo) planLoop() {
 	defer r.checkoutWG.Done()
@@ -166,15 +213,23 @@ func (r *Repo) planLoop() {
 			return
 		case <-r.replan:
 			r.mu.Lock()
-			err := r.planLocked()
+			err := r.planPendingLocked()
 			r.mu.Unlock()
 			if err != nil {
+				head, _ := r.Heads()
+				r.peerWake.fail(head, err)
 				r.event("error", "Plan blob transfers: "+err.Error())
 			}
 		}
 	}
 }
-func (r *Repo) planLocked() error {
+func (r *Repo) planLocked() (err error) {
+	defer func() {
+		if err != nil {
+			head, _ := r.Heads()
+			r.peerWake.fail(head, err)
+		}
+	}()
 	target, e := r.db.Ref("HEAD")
 	if e != nil || target == "" {
 		return e
@@ -183,7 +238,11 @@ func (r *Repo) planLocked() error {
 	if e != nil {
 		return e
 	}
+	r.peerWake.fail("", nil)
 	if r.Folder != "" {
+		if e := r.prepareIndex(); e != nil {
+			return e
+		}
 		if r.target != target {
 			entries, err := r.db.Entries(target)
 			if err != nil {
@@ -286,12 +345,16 @@ func (r *Repo) finishLocked() error {
 	}
 	old := r.target
 	r.checkpoint.Store(&old)
+	r.peerWake.notify()
 	r.event("done", fmt.Sprintf("Blob sync complete · %.8s", r.target))
 	return nil
 }
 func (r *Repo) Control(paths []string, retry bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if retry {
+		r.peerWake.manualSync()
+	}
 	for _, p := range paths {
 		j := r.jobs[p]
 		if j == nil || j.State == "Complete" {
@@ -305,15 +368,17 @@ func (r *Repo) Control(paths []string, retry bool) {
 			r.startLocked(j)
 		} else {
 			j.State = "Cancelled"
+			r.peerWake.fail(r.target, fmt.Errorf("transfer cancelled: %s", p))
 			r.event("waiting", "Cancelled "+p)
 		}
 	}
 }
 func (r *Repo) startLocked(j *task) {
-	if r.ctx.Err() != nil {
+	parent := r.peerWake.transferContext(r.ctx)
+	if parent.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(r.ctx)
+	ctx, cancel := context.WithCancel(parent)
 	j.cancel = cancel
 	j.run++
 	generation := j.run
@@ -325,10 +390,20 @@ func (r *Repo) startLocked(j *task) {
 	// A cancelled or superseded worker can still own an open transfer file.
 	r.activity.RLock()
 	r.workers.Add(1)
+	r.peerWake.startWork()
 	go func() {
 		defer r.workers.Done()
 		defer r.activity.RUnlock()
 		defer cancel()
+		defer func() {
+			r.mu.Lock()
+			if ctx.Err() != nil && j.run == generation && r.jobs[j.Path] == j {
+				j.State = "Cancelled"
+				r.peerWake.fail(r.target, ctx.Err())
+			}
+			r.mu.Unlock()
+			r.peerWake.endWork()
+		}()
 		select {
 		case r.slots <- struct{}{}:
 			defer func() { <-r.slots }()
@@ -353,6 +428,9 @@ func (r *Repo) startLocked(j *task) {
 					return
 				}
 				j.Done = done
+				r.peerWake.mu.Lock()
+				r.peerWake.progress++
+				r.peerWake.mu.Unlock()
 				pct := done * 100 / max(int64(1), j.Size)
 				if pct/25 != last {
 					last = pct / 25
@@ -384,12 +462,14 @@ func (r *Repo) startLocked(j *task) {
 		if e != nil {
 			j.State = "Failed"
 			j.Error = e.Error()
+			r.peerWake.fail(r.target, e)
 			r.event("error", j.Path+": "+e.Error())
 			return
 		}
 		j.State = "Complete"
 		r.event("done", "Verified "+j.Path)
 		if e = r.finishLocked(); e != nil {
+			r.peerWake.fail(r.target, e)
 			r.event("error", e.Error())
 		}
 	}()
