@@ -22,11 +22,11 @@ func (r *Repo) CollectGarbage() (err error) {
 	var waiting string
 	defer func() {
 		msg := fmt.Sprintf("Garbage collection · removed %d blob files, %d cache blocks, %d temporary files (%d bytes)", counts.files, counts.blocks, counts.temps, counts.bytes)
-		level := "done"
+		level := "result"
 		if err != nil {
 			level, msg = "error", msg+" · "+err.Error()
 		} else if waiting != "" {
-			level, msg = "waiting", msg+" · "+waiting
+			level, msg = "warning", msg+" · "+waiting
 		}
 		r.event(level, msg)
 	}()

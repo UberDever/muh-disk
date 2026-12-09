@@ -346,7 +346,7 @@ func (r *Repo) finishLocked() error {
 	old := r.target
 	r.checkpoint.Store(&old)
 	r.peerWake.notify()
-	r.event("done", fmt.Sprintf("Blob sync complete · %.8s", r.target))
+	r.event("result", fmt.Sprintf("Blob sync complete · %.8s", r.target))
 	return nil
 }
 func (r *Repo) Control(paths []string, retry bool) {
@@ -369,7 +369,7 @@ func (r *Repo) Control(paths []string, retry bool) {
 		} else {
 			j.State = "Cancelled"
 			r.peerWake.fail(r.target, fmt.Errorf("transfer cancelled: %s", p))
-			r.event("waiting", "Cancelled "+p)
+			r.event("warning", "Cancelled "+p)
 		}
 	}
 }

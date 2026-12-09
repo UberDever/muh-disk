@@ -7,14 +7,61 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 const logSegmentSize = 1 << 20
 const logSegments = 4
+
+// Keep one event with its complete diagnostic for Full log and export.
+// The compact view can name a failed connection without the nested HTTP error.
+func (j *Journal) AddError(repo string, err error) {
+	e := Event{At: time.Now(), Repo: repo, Level: "error", Message: err.Error()}
+	var request *url.Error
+	if errors.As(err, &request) {
+		if u, parseErr := url.Parse(request.URL); parseErr == nil && u.Host != "" {
+			var networkError net.Error
+			switch {
+			case errors.As(request.Err, &networkError) && networkError.Timeout():
+				e.Summary = "Connection to " + u.Host + " timed out"
+			case errors.Is(request.Err, syscall.ECONNREFUSED):
+				e.Summary = "Connection refused by " + u.Host
+			default:
+				e.Summary = "Peer request failed · " + u.Host
+			}
+		}
+	}
+	j.record(e)
+}
+
+func (e Event) isRecent() bool {
+	if e.Level == "result" || e.Level == "warning" || e.Level == "error" {
+		return true
+	}
+	// Older releases used the same levels for results and diagnostics.
+	if e.Level != "info" && e.Level != "done" && e.Level != "waiting" {
+		return false
+	}
+	if strings.HasPrefix(e.Message, "Staged ") && strings.HasSuffix(e.Message, " file changes") {
+		return true
+	}
+	for _, prefix := range []string{"Committed ", "Git sync complete ·", "Blob sync complete ·",
+		"Paired ", "Removed peer ", "Garbage collection ·", "Archived ", "Scheduled sync · exchanged with",
+		"Scheduled sync · no peers reached", "Saved ", "Resolved Git conflict"} {
+		if strings.HasPrefix(e.Message, prefix) {
+			return true
+		}
+	}
+	return false
+}
 
 // The producer only appends in memory. A single writer owns rotation.
 // Export takes a snapshot before it writes to a potentially slow Android provider.
@@ -88,7 +135,7 @@ func (j *Journal) RestoreHistory() error {
 			if len(all) < 2000 {
 				all = append(all, e)
 			}
-			if e.Level != "detail" && len(recent) < 200 {
+			if len(recent) < 200 && e.isRecent() {
 				recent = append(recent, e)
 			}
 		}

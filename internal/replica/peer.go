@@ -303,6 +303,9 @@ func (r *Repo) Sync(peers []Peer) error {
 		return e
 	}
 	_, err := r.sync(r.ctx, peers, false)
+	if err == nil && len(peers) == 0 {
+		r.event("result", "No peers selected for sync")
+	}
 	return err
 }
 func interrupted(err error) bool {
@@ -383,8 +386,12 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 	r.event("info", fmt.Sprintf("Sync with %d selected peers", len(peers)))
 	start := time.Now()
 	defer func() {
-		if err == nil {
-			r.event("done", fmt.Sprintf("Git sync complete · %d peers · %s", len(peers), time.Since(start).Round(time.Millisecond)))
+		if err == nil && len(peers) > 0 {
+			level := "result"
+			if bestEffort {
+				level = "detail" // The scheduled window reports its final outcome.
+			}
+			r.event(level, fmt.Sprintf("Git sync complete · %d peers · %s", len(peers), time.Since(start).Round(time.Millisecond)))
 		}
 	}()
 	matched = make(map[string]string)
@@ -507,7 +514,7 @@ func (r *Repo) ResolveEdited(side int, edits map[string][]byte) error {
 	}
 	r.registryHead.Store(&head)
 	r.revision.Add(1)
-	r.event("done", "Resolved Git conflict")
+	r.event("result", "Resolved Git conflict")
 	return r.planLocked()
 }
 

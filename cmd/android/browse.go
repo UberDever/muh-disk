@@ -96,7 +96,7 @@ func (p *panel) forgetRows(root string, cfg replica.Config) {
 			if err := deviceRepos.forget(catalog, root); err != nil {
 				return err
 			}
-			p.journal.Add(root, "done", "Removed "+cfg.Name+" from the repository list")
+			p.journal.Add(root, "result", "Removed "+cfg.Name+" from the repository list")
 			p.completed <- func() {
 				delete(p.detached, root)
 				p.confirm = ""
@@ -254,8 +254,15 @@ func (p *panel) itemMenu(r *replica.Repo, f replica.WorkFile) {
 					}
 				}
 				if removesFiles && folder != nil {
-					return r.DeleteEmptyFolders(folder)
+					if err := r.DeleteEmptyFolders(folder); err != nil {
+						return err
+					}
 				}
+				message := action + " · " + f.Path
+				if f.Directory {
+					message += " · " + count
+				}
+				p.journal.Add(r.Root, "result", message)
 				return nil
 			})
 		}

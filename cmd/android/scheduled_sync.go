@@ -171,7 +171,7 @@ func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now t
 		start, end := timing.Window(now)
 		slot := windowSlot{timing, start}
 		if wifiProblem != "" {
-			journal.Add(root, "waiting", "Skipped scheduled sync · "+cfg.Name+" · "+wifiProblem)
+			journal.Add(root, "warning", "Skipped scheduled sync · "+cfg.Name+" · "+wifiProblem)
 			skipped[root] = slot
 			next = earlierDue(next, start.Add(timing.Period()))
 			continue
@@ -196,14 +196,14 @@ func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now t
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			if work.Err() != nil {
-				journal.Add(root, "waiting", "Scheduled sync interrupted")
+				journal.Add(root, "warning", "Scheduled sync interrupted")
 			} else {
 				skipped[root] = slot
 				if _, saveErr := r.FinishSyncWindow(start, timing); saveErr != nil {
 					err = errors.Join(err, saveErr)
 				}
 				if err != nil {
-					journal.Add(root, "error", "Scheduled sync: "+err.Error())
+					journal.AddError(root, fmt.Errorf("scheduled sync: %w", err))
 				}
 			}
 			cancel()

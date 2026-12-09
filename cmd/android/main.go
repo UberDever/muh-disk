@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"gioui.org/app"
 	"gioui.org/font/gofont"
-	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/UberDever/muh-disk/internal/replica"
 	"image/color"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,7 +42,7 @@ var diskPalette = material.Palette{
 type panel struct {
 	picker                               *explorer.Explorer
 	exporting                            bool
-	syncStatus                           map[*replica.Repo]string
+	peer                                 replica.Peer
 	transferView                         []replica.Transfer
 	mergeEditors                         map[string]*widget.Editor
 	mergePeer                            map[string]string
@@ -93,7 +91,7 @@ func run(w *app.Window) error {
 		win: w, th: material.NewTheme(),
 		page: "Repositories", loading: true,
 		btn: make(map[string]*widget.Clickable), selects: make(map[string]*widget.Bool),
-		completed: make(chan func(), 4), journal: &deviceRepos.deviceLog, picker: explorer.NewExplorer(w), syncStatus: make(map[*replica.Repo]string),
+		completed: make(chan func(), 4), journal: &deviceRepos.deviceLog, picker: explorer.NewExplorer(w),
 	}
 	// Batch log redraws without calling into Android while a replica holds a lock.
 	wake, stop := make(chan struct{}, 1), make(chan struct{})
@@ -118,6 +116,7 @@ func run(w *app.Window) error {
 	}()
 	p.th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
 	p.th.Palette = diskPalette
+	p.th.TextSize *= 1.2
 	for _, ed := range []*widget.Editor{&p.folder, &p.device, &p.invitation, &p.peerName, &p.archiveFolder, &p.archiveDays, &p.syncStart, &p.syncHours, &p.syncMinutes} {
 		ed.SingleLine = true
 	}
@@ -228,7 +227,7 @@ func (p *panel) action(fn func() error) {
 	go func() {
 		e := fn()
 		if e != nil {
-			p.journal.Add(scope, "error", e.Error())
+			p.journal.AddError(scope, e)
 		}
 		p.completed <- func() { p.busy = false; p.refresh = true }
 		p.win.Invalidate()
@@ -259,7 +258,7 @@ func (p *panel) goTo(page string) {
 }
 func (p *panel) back() {
 	if p.full {
-		p.full = false
+		p.toggleLog()
 		return
 	}
 	if p.page == "Repositories" {
@@ -286,6 +285,10 @@ func (p *panel) back() {
 	}
 	if p.page == "Archive (TTL)" || p.page == "Sync schedule" {
 		p.goTo("Repository info")
+		return
+	}
+	if p.page == "Peer details" {
+		p.goTo("Peers")
 		return
 	}
 	if p.page == "Repository" {
@@ -317,10 +320,18 @@ func (p *panel) activeButton(g G, id, text string, fn func()) D {
 		// Rows for this frame already exist. Request a frame for the new page.
 		g.Execute(op.InvalidateCmd{})
 	}
-	s := material.Button(p.th, b, text)
-	s.TextSize = 14
-	s.Inset = layout.Inset{Top: 8, Bottom: 8, Left: 12, Right: 12}
-	return s.Layout(g)
+	// A 33 dp button at the old text size becomes 40 dp. Allow the same
+	// extra space on every button when Android enlarges system fonts.
+	h := min(g.Constraints.Max.Y, max(g.Dp(40), g.Sp(40)))
+	g.Constraints.Min.Y, g.Constraints.Max.Y = h, h
+	return material.ButtonLayout(p.th, b).Layout(g, func(g G) D {
+		return layout.Inset{Left: 12, Right: 12}.Layout(g, func(g G) D {
+			label := material.Body2(p.th, text)
+			label.Color = p.th.Palette.ContrastFg
+			label.MaxLines = 1
+			return label.Layout(g)
+		})
+	})
 }
 func (p *panel) addButton(id, text string, fn func()) {
 	p.rows = append(p.rows, func(g G) D { return p.button(g, id, text, fn) })
@@ -394,28 +405,16 @@ func (p *panel) draw(g G) D {
 	}))
 }
 func (p *panel) logPane(g G) D {
-	limit := 200
 	title, toggle := "Recent events", "Full log"
+	var events []replica.Event
 	if p.full {
-		limit = 2000
 		title, toggle = "Full log", "Collapse"
+		events = p.journal.Events(p.scope(), 2000)
+	} else {
+		events = p.journal.RecentEvents(p.scope())
 	}
-	events := p.journal.Events(p.scope(), limit)
 	return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(func(g G) D {
-		return layout.Flex{Alignment: layout.Middle}.Layout(g, layout.Flexed(1, material.Body1(p.th, title).Layout), layout.Rigid(func(g G) D {
-			if p.exporting {
-				g = g.Disabled()
-			}
-			return p.activeButton(g, "export-logs", "Export logs", p.exportLogs)
-		}), layout.Rigid(func(g G) D {
-			b := p.click("togglelog")
-			if b.Clicked(g) {
-				p.full = !p.full
-				g.Execute(op.InvalidateCmd{})
-				p.logs.Position = layout.Position{}
-			}
-			return material.Button(p.th, b, toggle).Layout(g)
-		}))
+		return p.logHeader(g, title, toggle)
 	}), layout.Flexed(1, func(g G) D {
 		return material.List(p.th, &p.logs).Layout(g, len(events), func(g G, i int) D {
 			e := events[len(events)-i-1]
@@ -429,13 +428,20 @@ func (p *panel) logPane(g G) D {
 					repo = " · " + r.Config().Name
 				}
 			}
-			s := material.Label(p.th, unit.Sp(13), e.At.Format(clock)+repo+" · "+e.Message)
+			message := e.Message
+			if !p.full && e.Summary != "" {
+				message = e.Summary
+			}
+			s := material.Label(p.th, p.th.TextSize*13/16, e.At.Format(clock)+repo+" · "+message)
+			if !p.full {
+				s.MaxLines = 2
+			}
 			switch e.Level {
 			case "error":
 				s.Color = color.NRGBA{R: 255, G: 181, B: 167, A: 255}
-			case "waiting":
+			case "waiting", "warning":
 				s.Color = color.NRGBA{R: 245, G: 202, B: 128, A: 255}
-			case "done":
+			case "done", "result":
 				s.Color = p.th.Palette.ContrastBg
 			default:
 				s.Color = color.NRGBA{R: 156, G: 205, B: 242, A: 255}
@@ -443,6 +449,38 @@ func (p *panel) logPane(g G) D {
 			return layout.Inset{Top: 3}.Layout(g, s.Layout)
 		})
 	}))
+}
+func (p *panel) logHeader(g G, title, toggle string) D {
+	const gap unit.Dp = 6
+	// Reserve the same width for both actions, including when Full log
+	// changes to Collapse. Stack the heading when a narrow screen needs it.
+	width := min(g.Dp(24)+g.Sp(86), max(0, (g.Constraints.Max.X-g.Dp(gap))/2))
+	actions := func(g G) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(g,
+			layout.Rigid(func(g G) D {
+				g.Constraints.Min.X, g.Constraints.Max.X = width, width
+				if p.exporting {
+					g = g.Disabled()
+				}
+				return p.activeButton(g, "export-logs", "Export logs", p.exportLogs)
+			}),
+			layout.Rigid(layout.Spacer{Width: gap}.Layout),
+			layout.Rigid(func(g G) D {
+				g.Constraints.Min.X, g.Constraints.Max.X = width, width
+				return p.activeButton(g, "togglelog", toggle, p.toggleLog)
+			}))
+	}
+	heading := material.Body1(p.th, title).Layout
+	if g.Constraints.Max.X < 2*width+2*g.Dp(gap)+g.Sp(p.th.TextSize*4) {
+		return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(heading),
+			layout.Rigid(func(g G) D { return layout.E.Layout(g, actions) }))
+	}
+	return layout.Flex{Alignment: layout.Middle}.Layout(g, layout.Flexed(1, heading),
+		layout.Rigid(layout.Spacer{Width: gap}.Layout), layout.Rigid(actions))
+}
+func (p *panel) toggleLog() {
+	p.full = !p.full
+	p.logs.Position = layout.Position{}
 }
 func (p *panel) exportLogs() {
 	p.exporting = true
@@ -455,7 +493,7 @@ func (p *panel) exportLogs() {
 		}
 		switch {
 		case err == nil:
-			p.journal.Add(scope, "done", "Saved log archive · "+name)
+			p.journal.Add(scope, "result", "Saved log archive · "+name)
 		case !errors.Is(err, explorer.ErrUserDecline):
 			p.journal.Add(scope, "error", "Export logs: "+err.Error())
 		}
@@ -535,56 +573,9 @@ func (p *panel) pageRows(g G) {
 			})
 		}
 	case "Peers":
-		c := r.Config()
-		invite, status := r.Invitation()
-		if invite == "" {
-			p.label(status)
-		} else {
-			p.label("This replica · " + invite)
-			p.rows = append(p.rows, func(g G) D {
-				return p.button(g, "copy", "Copy invitation", func() {
-					if current, _ := r.Invitation(); current != "" {
-						g.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(current))})
-					}
-				})
-			})
-		}
-		p.input(&p.peerName, "Peer name")
-		p.input(&p.invitation, "Peer invitation · host:port#fingerprint")
-		p.addButton("pair", "Add peer", func() {
-			invitation, peerName := p.invitation.Text(), p.peerName.Text()
-			addr, id, ok := strings.Cut(strings.TrimSpace(invitation), "#")
-			if !ok {
-				p.log("error", "Paste the invitation from the other replica")
-				return
-			}
-			name := strings.TrimSpace(peerName)
-			if name == "" {
-				name = addr
-			}
-			p.action(func() error {
-				if err := r.Peer(replica.Peer{Address: addr, ID: id, Name: name}, false); err != nil {
-					return err
-				}
-				p.completed <- func() {
-					if p.current == r && p.invitation.Text() == invitation && p.peerName.Text() == peerName {
-						p.invitation.SetText("")
-						p.peerName.SetText("")
-					}
-				}
-				return updateSyncJob()
-			})
-		})
-		for _, peer := range c.Peers {
-			p.addButton(peer.ID, "Remove "+peer.Name, func() {
-				p.action(func() error {
-					if err := r.Peer(peer, true); err != nil {
-						return err
-					}
-					return updateSyncJob()
-				})
-			})
-		}
+		p.peerRows(r)
+	case "Peer details":
+		p.peerDetails(r)
 	case "Repository info":
 		c := r.Config()
 		p.label(c.Name)
@@ -597,7 +588,7 @@ func (p *panel) pageRows(g G) {
 			if e := r.Rename(p.device.Text()); e != nil {
 				p.log("error", e.Error())
 			} else {
-				p.log("done", "Saved device name")
+				p.log("result", "Saved device name")
 			}
 		})
 		p.navButton("sync-schedule", "Sync schedule", func() { p.openSyncSchedule(r) })

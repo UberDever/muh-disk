@@ -47,6 +47,7 @@ type Draft struct {
 type Event struct {
 	At                   time.Time
 	Repo, Level, Message string
+	Summary              string `json:",omitempty"`
 }
 type Journal struct {
 	disk    *diskLogs
@@ -58,10 +59,12 @@ type Journal struct {
 }
 
 func (j *Journal) Add(repo, level, msg string) {
+	j.record(Event{At: time.Now(), Repo: repo, Level: level, Message: msg})
+}
+func (j *Journal) record(e Event) {
 	j.mu.Lock()
-	e := Event{time.Now(), repo, level, msg}
 	j.events = appendBounded(j.events, e, 2000)
-	if level != "detail" {
+	if e.isRecent() {
 		j.recent = appendBounded(j.recent, e, 200)
 	}
 	if j.disk != nil {
@@ -90,10 +93,14 @@ func appendBounded(entries []Event, e Event, limit int) []Event {
 func (j *Journal) Events(repo string, limit int) []Event {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	events := j.events
-	if limit <= 200 {
-		events = j.recent
-	}
+	return scopedEvents(j.events, repo, limit)
+}
+func (j *Journal) RecentEvents(repo string) []Event {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return scopedEvents(j.recent, repo, len(j.recent))
+}
+func scopedEvents(events []Event, repo string, limit int) []Event {
 	var out []Event
 	for i := len(events) - 1; i >= 0 && len(out) < limit; i-- {
 		if repo == "" || events[i].Repo == repo {
@@ -425,9 +432,9 @@ func (r *Repo) Peer(p Peer, remove bool) error {
 		return e
 	}
 	if remove {
-		r.event("info", "Removed peer "+p.Name)
+		r.event("result", "Removed peer "+p.Name)
 	} else {
-		r.event("info", "Paired "+p.Name+" at "+p.Address)
+		r.event("result", "Paired "+p.Name+" at "+p.Address)
 	}
 	return nil
 }
@@ -487,7 +494,7 @@ func (r *Repo) Add(p string, src io.Reader) error {
 	defer r.mu.Unlock()
 	e = r.updateDrafts(func(m map[string]Draft) error { m[p] = Draft{Data: b}; return nil })
 	if e == nil {
-		r.event("done", "Added for review: "+p)
+		r.event("result", "Added for review: "+p)
 	}
 	return e
 }
@@ -563,7 +570,7 @@ func (r *Repo) Mark(paths []string, action string) error {
 		return nil
 	})
 	if e == nil {
-		r.event("info", fmt.Sprintf("%s · %d selected", action, len(paths)))
+		r.event("result", fmt.Sprintf("%s · %d selected", action, len(paths)))
 		for _, p := range paths {
 			r.event("detail", action+" · "+p)
 		}
@@ -668,7 +675,7 @@ func (r *Repo) commit() error {
 	}); e != nil {
 		return e
 	}
-	r.event("done", fmt.Sprintf("Committed %d paths · %.8s", len(changes), h))
+	r.event("result", fmt.Sprintf("Committed %d paths · %.8s", len(changes), h))
 	for p, data := range changes {
 		if data == nil {
 			r.event("detail", fmt.Sprintf("Committed Git removal · %s · %.8s", p, h))

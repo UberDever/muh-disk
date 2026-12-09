@@ -206,10 +206,13 @@ func (r *Repo) listenPeers(ready chan struct{}) {
 		}
 		old := r.service.Swap(s)
 		if old == nil || old.invite != s.invite || old.status != s.status {
-			if s.invite == "" {
-				r.event("waiting", status)
-			} else {
+			switch {
+			case s.invite != "":
 				r.event("info", "Listening for peers on Wi-Fi · "+listeners[0].Addr().String())
+			case status == wifiUnavailable:
+				r.event("waiting", status)
+			case status != "" && ctx.Err() == nil:
+				r.event("warning", status)
 			}
 		}
 		if ready != nil {

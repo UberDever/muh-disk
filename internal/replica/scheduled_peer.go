@@ -679,9 +679,9 @@ func (r *Repo) ScheduledWindow(ctx context.Context, until time.Time) (err error)
 		case err != nil:
 			r.event("waiting", fmt.Sprintf("Scheduled sync · %d/%d peers · %v", count, len(w.peers), err))
 		case count == 0:
-			r.event("waiting", "Scheduled sync · no peers reached")
+			r.event("warning", "Scheduled sync · no peers reached")
 		default:
-			r.event("done", fmt.Sprintf("Scheduled sync · exchanged with %d/%d peers", count, len(w.peers)))
+			r.event("result", fmt.Sprintf("Scheduled sync · exchanged with %d/%d peers", count, len(w.peers)))
 		}
 	}()
 	if err := ctx.Err(); err != nil {

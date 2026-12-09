@@ -50,9 +50,9 @@ func (r *Repo) ConfigureArchive(folder string, days int) error {
 		return err
 	}
 	if folder == "" {
-		r.event("info", "Disabled scheduled archive")
+		r.event("result", "Disabled scheduled archive")
 	} else {
-		r.event("info", fmt.Sprintf("Archive after %d days on this device · %s", days, folder))
+		r.event("result", fmt.Sprintf("Archive after %d days on this device · %s", days, folder))
 	}
 	return nil
 }
@@ -123,7 +123,7 @@ func (r *Repo) runArchive(caller context.Context, onlyDue bool, now time.Time) e
 	if err == nil {
 		current.ArchiveLastRun = now.Unix()
 	} else {
-		r.event("waiting", "Archive will retry · "+err.Error())
+		r.event("warning", "Archive will retry · "+err.Error())
 	}
 	return errors.Join(err, r.saveCfg(current))
 }
@@ -197,7 +197,7 @@ func (r *Repo) archiveFiles(ctx context.Context, cfg Config, now int64, next *in
 			}
 		}
 		if err != nil {
-			r.event("waiting", fmt.Sprintf("Kept %s · %v", p, err))
+			r.event("warning", fmt.Sprintf("Kept %s · %v", p, err))
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s: %w", p, err)
 			}
@@ -211,7 +211,7 @@ func (r *Repo) archiveFiles(ctx context.Context, cfg Config, now int64, next *in
 		}
 	}
 	err = commitBatch()
-	r.event("info", fmt.Sprintf("Archive checked %d blobs · %d removals committed", len(paths), total))
+	r.event("result", fmt.Sprintf("Archive checked %d blobs · %d removals committed", len(paths), total))
 	return errors.Join(firstErr, err)
 }
 
@@ -271,12 +271,12 @@ func (r *Repo) commitArchive(ctx context.Context, cfg Config, cutoff int64, veri
 			return 0, err
 		}
 		if _, draft := r.drafts[p]; draft || !sameNode(p, entries[p], copy.node) {
-			r.event("waiting", "Kept changed registry entry · "+p)
+			r.event("warning", "Kept changed registry entry · "+p)
 			continue
 		}
 		since := r.index.residentSince(p, copy.node)
 		if since == 0 || since > cutoff || !stillArchiveFile(src, p, copy.source) {
-			r.event("waiting", "Kept changed source · "+p)
+			r.event("warning", "Kept changed source · "+p)
 			continue
 		}
 		dir, err := archiveSubdir(dst, filepath.Dir(p), false)
@@ -288,7 +288,7 @@ func (r *Repo) commitArchive(ctx context.Context, cfg Config, cutoff int64, veri
 		}
 		if err != nil {
 			skipped = fmt.Errorf("%s: %w", p, err)
-			r.event("waiting", "Kept "+skipped.Error())
+			r.event("warning", "Kept "+skipped.Error())
 			continue
 		}
 		changes[p] = nil
@@ -315,7 +315,7 @@ func (r *Repo) commitArchive(ctx context.Context, cfg Config, cutoff int64, veri
 	for p, hash := range retired {
 		r.event("detail", fmt.Sprintf("Verified archive copy · %s · SHA-256 %s · Git removal %.8s", filepath.Join(cfg.ArchiveFolder, p), hash, head))
 	}
-	r.event("done", fmt.Sprintf("Archived %d blobs · %.8s", len(changes), head))
+	r.event("detail", fmt.Sprintf("Archived %d blobs · %.8s", len(changes), head))
 	// Cold maintenance opens read/write local state only. The next foreground
 	// open reconciles this commit through the usual planning and checkout path.
 	if r.network != nil {

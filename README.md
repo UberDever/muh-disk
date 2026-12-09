@@ -1,13 +1,13 @@
 # muh-disk 0.3 for Android
 
-[Download muh disk 0.3.9 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.9/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.9/SHA256SUMS)
+[Download muh disk 0.3.10 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.10/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.10/SHA256SUMS)
 
 Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, tap **Open** beside its name and choose its shared folder.
 
 1. Put files in the folder with your usual apps. In **Commit + sync**, tap **Stage all** to stage additions, edits, and deletions.
 2. Tap **Browse** to change the selection. Tap a folder to enter it. Tap a file for its actions. Hold a folder or tap **…** for actions on its files. Use the Android Back gesture or key to leave a menu or screen.
-3. In **Peers**, exchange invitations between devices. In **Commit + sync**, select the peers and tap **Commit staged files + sync**. Leave the peer list empty for a local commit.
-4. Open **Transfers** for progress, retry, and cancel. The bottom log shows recent events. Tap **Full log** for details.
+3. In **Peers**, exchange invitations between devices. Tap a saved peer to copy its name, address, fingerprint, or invitation, or to remove it. In **Commit + sync**, select peers and tap **Commit staged files + sync**. Leave the peer list empty for a local commit.
+4. Open **Transfers** for progress, retry, and cancel. **Recent events** shows results and problems. Tap **Full log** for connection details, transfer progress, and complete errors. **Export logs** saves the current and rotated logs.
 
 **Remove** erases the tracked file on this device and stages its removal in Git. **Commit + sync** publishes that change. A peer deletes its matching copy and keeps any local edit. **Restore** cancels a staged removal. It can read a note from Git. A photo needs a matching local or peer copy. The log shows the local deletion, the commit, and the incoming deletion separately.
 

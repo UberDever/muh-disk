@@ -98,7 +98,7 @@ func (r *Repo) finishPendingRemovals(root *os.Root, entries map[string][]byte) e
 			return fmt.Errorf("invalid removal path %q", p)
 		}
 		if entryID(entries, p) != d.Base {
-			r.event("waiting", "Git entry changed before local removal · "+p)
+			r.event("warning", "Git entry changed before local removal · "+p)
 		} else {
 			if err := r.index.forgetResidence(p, d.Erase); err != nil {
 				return err
@@ -111,7 +111,7 @@ func (r *Repo) finishPendingRemovals(root *os.Root, entries map[string][]byte) e
 			case err != nil:
 				return fmt.Errorf("remove local file %s: %w", p, err)
 			case info == nil:
-				r.event("waiting", "Kept changed local file · "+p)
+				r.event("warning", "Kept changed local file · "+p)
 			default:
 				r.event("done", fmt.Sprintf("Removed local file · %s · %d bytes · SHA-256 %s", p, info.Size(), d.Erase))
 				pruneEmptyParents(root, path.Dir(p))

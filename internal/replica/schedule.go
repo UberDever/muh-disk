@@ -83,9 +83,9 @@ func (r *Repo) ConfigureSyncSchedule(s SyncSchedule) error {
 		return err
 	}
 	if s.Disabled {
-		r.event("info", "Disabled scheduled sync on this device")
+		r.event("result", "Disabled scheduled sync on this device")
 	} else {
-		r.event("done", fmt.Sprintf("Saved sync schedule · %02d:%02d UTC, every %dh, listen %dm", s.StartMinuteUTC/60, s.StartMinuteUTC%60, s.EveryHours, s.ListenMinutes))
+		r.event("result", fmt.Sprintf("Saved sync schedule · %02d:%02d UTC, every %dh, listen %dm", s.StartMinuteUTC/60, s.StartMinuteUTC%60, s.EveryHours, s.ListenMinutes))
 	}
 	return nil
 }

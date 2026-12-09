@@ -569,7 +569,7 @@ func (r *Repo) StageAll() error {
 		return nil
 	})
 	if err == nil {
-		r.event("done", fmt.Sprintf("Staged %d file changes", len(next)))
+		r.event("result", fmt.Sprintf("Staged %d file changes", len(next)))
 	}
 	return err
 }
@@ -798,7 +798,7 @@ func (r *Repo) reconcile() error {
 			pruneEmptyParents(root, path.Dir(p))
 			r.event("done", fmt.Sprintf("Applied incoming Git removal · %s · %d bytes · SHA-256 %s", p, info.Size(), old))
 		default:
-			r.event("waiting", "Incoming Git removal kept a changed local file · "+p)
+			r.event("warning", "Incoming Git removal kept a changed local file · "+p)
 		}
 		delete(baseline, p)
 		changed = true
@@ -835,7 +835,7 @@ func (r *Repo) reconcile() error {
 		}
 		current, err := diskID(root, p)
 		if errors.Is(err, errFileType) {
-			r.event("waiting", "Kept local file type · "+p)
+			r.event("warning", "Kept local file type · "+p)
 			baseline[p] = want
 			changed = true
 			continue
@@ -848,7 +848,7 @@ func (r *Repo) reconcile() error {
 				return err
 			}
 		} else if current != want {
-			r.event("waiting", "Kept local change · "+p)
+			r.event("warning", "Kept local change · "+p)
 		}
 		baseline[p] = want
 		changed = true
@@ -896,7 +896,7 @@ func (r *Repo) reconcile() error {
 		r.checkpoint.Store(&head)
 		r.peerWake.notify()
 		r.revision.Add(1)
-		r.event("done", "Updated shared folder")
+		r.event("result", "Updated shared folder")
 	}
 	return r.markCheckpointMigratedLocked()
 }

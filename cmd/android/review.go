@@ -4,12 +4,14 @@ package main
 
 import (
 	"fmt"
+	"sort"
+	"time"
+
 	"gioui.org/op"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+
 	"github.com/UberDever/muh-disk/internal/replica"
-	"sort"
-	"time"
 )
 
 func (p *panel) commitRows(r *replica.Repo) {
@@ -37,11 +39,14 @@ func (p *panel) commitRows(r *replica.Repo) {
 		}
 		return peers
 	}
-	p.addButton("commit", "Commit staged files + sync", func() { ps := chosen(); p.syncAction(r, "Committing…", func() error { return r.CommitSync(ps) }) })
-	p.addButton("sync", "Sync selected peers", func() { ps := chosen(); p.syncAction(r, "Checking peer HEADs…", func() error { return r.Sync(ps) }) })
-	if status := p.syncStatus[r]; status != "" {
-		p.label(status)
-	}
+	p.addButton("commit", "Commit staged files + sync", func() {
+		peers := chosen()
+		p.action(func() error { return r.CommitSync(peers) })
+	})
+	p.addButton("sync", "Sync selected peers", func() {
+		peers := chosen()
+		p.action(func() error { return r.Sync(peers) })
+	})
 	if r.Conflict() {
 		p.label("Git conflict")
 		for _, path := range r.ConflictFiles() {
@@ -67,7 +72,8 @@ func (p *panel) commitRows(r *replica.Repo) {
 			}
 		}
 		if len(p.mergeEditors) > 0 {
-			p.addButton("resolveEdited", "Save edited notes and keep other conflicts local", func() {
+			p.label("Saving keeps your local version of the other conflicts.")
+			p.addButton("resolveEdited", "Save merged notes", func() {
 				ps := chosen()
 				edits := map[string][]byte{}
 				for k, ed := range p.mergeEditors {
@@ -95,22 +101,6 @@ func (p *panel) commitRows(r *replica.Repo) {
 			})
 		}
 	}
-
-}
-func (p *panel) syncAction(r *replica.Repo, status string, work func() error) {
-	p.syncStatus[r] = status
-	p.action(func() error {
-		err := work()
-		status := "Git sync complete"
-		if head, _ := r.Heads(); head != "" {
-			status += fmt.Sprintf(" · %.8s", head)
-		}
-		if err != nil {
-			status = "Sync stopped · " + err.Error()
-		}
-		p.completed <- func() { p.syncStatus[r] = status }
-		return err
-	})
 }
 func sizeText(n int64) string {
 	if n >= 1<<20 {
@@ -168,9 +158,6 @@ func (p *panel) transferRows(g G, r *replica.Repo) {
 		}
 		p.check("job/"+j.Path, fmt.Sprintf("%s · %s · %s / %s", j.Path, j.State, sizeText(j.Done), sizeText(j.Size)))
 		p.rows = append(p.rows, material.ProgressBar(p.th, fraction(j)).Layout)
-		if j.Error != "" {
-			p.label(j.Error)
-		}
 	}
 }
 func fraction(j replica.Transfer) float32 {

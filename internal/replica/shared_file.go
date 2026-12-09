@@ -432,7 +432,7 @@ func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, 
 			}
 			j.run++
 			j.State, j.Error = "Failed", conflict
-			r.event("waiting", conflict)
+			r.event("warning", conflict)
 		}
 	} else if j.State == "" || j.State == "Complete" {
 		r.startLocked(j)
