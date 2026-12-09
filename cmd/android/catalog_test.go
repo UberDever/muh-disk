@@ -12,6 +12,32 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 )
 
+func TestAttachFindsTheSavedPairing(t *testing.T) {
+	dir, folder := t.TempDir(), filepath.Join(t.TempDir(), "photos")
+	log := new(replica.Journal)
+	var c mobileCatalog
+	first, err := c.attach(dir, "", folder, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := first.Invitation()
+	if err := c.close(log); err != nil {
+		t.Fatal(err)
+	}
+	// The folder picker can have an empty or stale list of registrations.
+	r, err := c.attach(dir, "", folder, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close(log)
+	if got, _ := r.Invitation(); want == "" || got != want || r.Root != first.Root {
+		t.Fatal("opening the same saved folder created another pairing")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatal("the folder has a second private registration")
+	}
+}
+
 func TestArchiveJobFollowsEarliestAttachedSchedule(t *testing.T) {
 	dir := t.TempDir()
 	at := time.Now().Add(time.Hour).Unix()
@@ -59,10 +85,9 @@ func TestScheduledArchivesWithAndWithoutActivity(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			data, volume := t.TempDir(), t.TempDir()
 			dir := filepath.Join(data, "repositories")
-			root := filepath.Join(dir, "tablet")
 			journal := new(replica.Journal)
 			c := &mobileCatalog{journal: journal}
-			r, err := c.attach(root, filepath.Join(volume, "photos"), journal)
+			r, err := c.attach(dir, "", filepath.Join(volume, "photos"), journal)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,7 +109,7 @@ func TestScheduledArchivesWithAndWithoutActivity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg := attached[root]
+			cfg := attached[r.Root]
 			if cfg.ArchiveLastRun == 0 || next <= time.Now().Unix() || cfg.ArchiveNextRun != next {
 				t.Fatalf("job did not run and schedule its successor: cfg=%+v next=%d", cfg, next)
 			}
@@ -113,11 +138,11 @@ func TestScheduledArchivesWithAndWithoutActivity(t *testing.T) {
 
 func TestScheduledArchiveWaitsForMissingFolderAndHonorsStop(t *testing.T) {
 	data, volume := t.TempDir(), t.TempDir()
-	root := filepath.Join(data, "repositories", "tablet")
+	dir := filepath.Join(data, "repositories")
 	folder := filepath.Join(volume, "photos")
 	journal := new(replica.Journal)
 	c := new(mobileCatalog)
-	r, err := c.attach(root, folder, journal)
+	r, err := c.attach(dir, "", folder, journal)
 	if err != nil {
 		t.Fatal(err)
 	}

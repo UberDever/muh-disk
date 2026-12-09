@@ -2,11 +2,30 @@ package replica
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 )
+
+// Private device state. Keep the key out of Config, which the UI can read.
+type registration struct {
+	Config
+	Fingerprint string `json:",omitempty"`
+	IdentityPEM []byte `json:",omitempty"`
+}
+
+func readRegistration(root string) (registration, error) {
+	var s registration
+	err := readJSON(filepath.Join(root, "pairing.json"), &s)
+	if os.IsNotExist(err) {
+		err = readJSON(filepath.Join(root, "repo.json"), &s)
+	} else if err == nil && (len(s.IdentityPEM) == 0 || s.Fingerprint == "") {
+		err = errors.New("incomplete saved peer identity")
+	}
+	return s, err
+}
 
 // An inactive registration can be detached or have a temporarily unavailable folder.
 type InactiveRegistrations map[string]Config
@@ -28,9 +47,17 @@ func ReadRegistrations(dir string) (map[string]Config, InactiveRegistrations, er
 			continue
 		}
 		root := filepath.Join(dir, d.Name())
-		var cfg Config
-		if err := readJSON(filepath.Join(root, "repo.json"), &cfg); err != nil {
+		state, err := readRegistration(root)
+		if os.IsNotExist(err) {
 			continue
+		}
+		cfg := state.Config
+		if err != nil {
+			// Keep the entry visible. Opening it reports the error and cannot
+			// issue a new identity. A readable legacy file identifies the folder.
+			if e := readJSON(filepath.Join(root, "repo.json"), &cfg); e != nil || cfg.Name == "" {
+				cfg.Name = d.Name()
+			}
 		}
 		if _, err := os.Stat(filepath.Join(root, "detached")); !os.IsNotExist(err) || cfg.Folder == "" {
 			inactive[root] = cfg
@@ -100,9 +127,12 @@ func ForgetRegistration(catalog, registration string) error {
 	if !info.IsDir() {
 		return errors.New("invalid repository registration")
 	}
-	err = dir.Remove(filepath.Join(name, "repo.json"))
-	if os.IsNotExist(err) {
-		return nil
+	// pairing.json is authoritative. Remove it last so an interrupted
+	// Forget either leaves the full registration or completes the removal.
+	for _, file := range []string{"repo.json", "pairing.json"} {
+		if err = dir.Remove(filepath.Join(name, file)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("forget %s: %w", name, err)
+		}
 	}
-	return err
+	return nil
 }

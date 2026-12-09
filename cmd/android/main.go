@@ -471,13 +471,20 @@ func (p *panel) pageRows(g G) {
 			return
 		}
 		var roots []string
-		for k := range p.repos {
+		names := make(map[string]int, len(p.repos))
+		for k, repo := range p.repos {
 			roots = append(roots, k)
+			names[repo.Config().Name]++
 		}
-		sort.Slice(roots, func(i, j int) bool { return p.repos[roots[i]].Config().Name < p.repos[roots[j]].Config().Name })
+		sort.Strings(roots)
+		sort.SliceStable(roots, func(i, j int) bool { return p.repos[roots[i]].Config().Name < p.repos[roots[j]].Config().Name })
 		for _, k := range roots {
 			repo := p.repos[k]
-			p.navButton(k, repo.Config().Name, func() { p.current = repo; p.goTo("Repository") })
+			label := repo.Config().Name
+			if names[label] > 1 {
+				label = fmt.Sprintf("%s · %.12s", repo.Folder, repo.ID)
+			}
+			p.navButton(k, label, func() { p.current = repo; p.goTo("Repository") })
 		}
 		roots = roots[:0]
 		for root := range p.detached {

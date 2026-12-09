@@ -24,34 +24,53 @@ import (
 	"time"
 )
 
-func identity(root string) (tls.Certificate, string, error) {
-	p := filepath.Join(root, "identity.pem")
-	b, e := os.ReadFile(p)
-	if os.IsNotExist(e) {
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return tls.Certificate{}, "", err
+func (r *Repo) loadIdentity(registered bool) error {
+	b := r.identityPEM
+	if len(b) == 0 {
+		p := filepath.Join(r.Root, "identity.pem")
+		var err error
+		b, err = os.ReadFile(p)
+		if os.IsNotExist(err) && !registered {
+			b, err = createIdentity(p)
 		}
-		template := x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(30, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature}
-		der, err := x509.CreateCertificate(rand.Reader, &template, &template, pub, priv)
 		if err != nil {
-			return tls.Certificate{}, "", err
+			return err
 		}
-		key, err := x509.MarshalPKCS8PrivateKey(priv)
-		if err != nil {
-			return tls.Certificate{}, "", err
-		}
-		b = append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...)
-		e = atomicWrite(p, b)
 	}
-	if e != nil {
-		return tls.Certificate{}, "", e
+	cert, err := tls.X509KeyPair(b, b)
+	if err != nil {
+		return err
 	}
-	c, e := tls.X509KeyPair(b, b)
-	if e != nil {
-		return c, "", e
+	id := digest(cert.Certificate[0])
+	if r.ID != "" && r.ID != id {
+		return errors.New("certificate does not match the saved fingerprint")
 	}
-	return c, digest(c.Certificate[0]), nil
+	r.identityPEM, r.cert, r.ID = b, cert, id
+	return nil
+}
+
+func createIdentity(path string) ([]byte, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	template := x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(30, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, pub, priv)
+	if err != nil {
+		return nil, err
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, err
+	}
+	b := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...)
+	// Link the completed private file once. Simultaneous creators use the
+	// winner. saveCfg syncs this directory before the listener can start.
+	err = atomicPublish(path, b, os.Link)
+	if os.IsExist(err) {
+		return os.ReadFile(path)
+	}
+	return b, err
 }
 func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 	defer ln.Close()

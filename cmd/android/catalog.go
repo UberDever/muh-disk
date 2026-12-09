@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -37,9 +38,21 @@ func (c *mobileCatalog) stopArchive(root string) {
 	}
 }
 
-func (c *mobileCatalog) attach(root, folder string, journal *replica.Journal) (*replica.Repo, error) {
+func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Journal) (*replica.Repo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	attached, inactive, err := replica.ReadRegistrations(dir)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(inactive, attached)
+	root, err := inactive.ForFolder(selected, folder)
+	if err != nil {
+		return nil, err
+	}
+	if root == "" {
+		root = filepath.Join(dir, replica.RandomID())
+	}
 	if r := c.live[root]; r != nil {
 		if r.Folder != folder {
 			return nil, errors.New("replica already has a folder")

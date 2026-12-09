@@ -38,6 +38,10 @@ func safePath(p string) bool {
 	return p != "" && p != "." && p != ".." && utf8.ValidString(p) && len(p) <= 2048 && path.Clean(p) == p && !path.IsAbs(p) && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00\r\n") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.git/") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.muh-disk/")
 }
 func atomicWrite(p string, b []byte) error {
+	return atomicPublish(p, b, installTemp)
+}
+
+func atomicPublish(p string, b []byte, publish func(string, string) error) error {
 	f, e := os.CreateTemp(filepath.Dir(p), ".write-*")
 	if e != nil {
 		return e
@@ -52,7 +56,7 @@ func atomicWrite(p string, b []byte) error {
 		e = ce
 	}
 	if e == nil {
-		e = installTemp(f.Name(), p)
+		e = publish(f.Name(), p)
 	}
 	return e
 }

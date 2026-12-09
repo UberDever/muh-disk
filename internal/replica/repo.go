@@ -117,6 +117,7 @@ type Repo struct {
 	blocks        string
 	index         *blockIndex
 	cert          tls.Certificate
+	identityPEM   []byte
 	ctx           context.Context
 	stop          context.CancelFunc
 	network       *peerNetwork
@@ -151,9 +152,14 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	cfg := Config{Name: name, Device: "Android"}
-	if err := readJSON(filepath.Join(root, "repo.json"), &cfg); err != nil && !os.IsNotExist(err) {
-		return nil, err
+	state, err := readRegistration(root)
+	registered := err == nil
+	if !registered && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read saved registration %s: %w", root, err)
+	}
+	cfg := state.Config
+	if !registered {
+		cfg = Config{Name: name, Device: "Android"}
 	}
 	if network == nil && cfg.Folder == "" {
 		return nil, errors.New("archive requires an existing shared repository")
@@ -188,6 +194,12 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 		cfg.Folder = folder
 	}
 	r := &Repo{network: network, slots: make(chan struct{}, 2), checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
+	r.identityPEM, r.ID = state.IdentityPEM, state.Fingerprint
+	if network != nil {
+		if err := r.loadIdentity(registered); err != nil {
+			return nil, fmt.Errorf("load peer identity for %s: %w", cfg.Name, err)
+		}
+	}
 	if folder == "" {
 		for _, d := range []string{r.blocks, filepath.Join(store, "files")} {
 			if e := os.MkdirAll(d, 0700); e != nil {
@@ -228,13 +240,14 @@ func openRepo(root, name, folder string, log *Journal, network *peerNetwork) (*R
 	if network == nil {
 		r.configView.Store(&cfg)
 	} else {
-		r.cert, r.ID, e = identity(root)
-		if e != nil {
-			return nil, e
-		}
 		if e = r.saveCfg(r.cfg); e != nil {
 			return nil, e
 		}
+		event := "Loaded peer ID "
+		if !registered {
+			event = "Created peer ID "
+		}
+		r.event("info", event+r.ID+" · "+r.cfg.Folder)
 	}
 	head, err := r.db.Ref("HEAD")
 	if err != nil {
@@ -302,8 +315,17 @@ func (r *Repo) Config() Config {
 	return c
 }
 func (r *Repo) saveCfg(c Config) error {
-	if e := writeJSON(filepath.Join(r.Root, "repo.json"), c); e != nil {
-		return e
+	state := registration{Config: c, Fingerprint: r.ID}
+	if err := writeJSON(filepath.Join(r.Root, "repo.json"), state); err != nil {
+		return err
+	}
+	// Commit the certificate, saved port and trusted peers together before
+	// exposing the new settings or advertising the first invitation.
+	if len(r.identityPEM) != 0 {
+		state.IdentityPEM = r.identityPEM
+		if err := writeJSON(filepath.Join(r.Root, "pairing.json"), state); err != nil {
+			return err
+		}
 	}
 	r.cfg = c
 	r.configView.Store(&c)

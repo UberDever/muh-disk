@@ -1,6 +1,6 @@
 # muh-disk 0.3 for Android
 
-[Download muh disk 0.3.7 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.7/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.7/SHA256SUMS)
+[Download muh disk 0.3.8 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.8/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.8/SHA256SUMS)
 
 Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, tap **Open** beside its name and choose its shared folder.
 
@@ -23,7 +23,9 @@ Each blob has its own clock. For a 90-day limit, a photo becomes eligible after 
 
 ### Storage and transfer
 
-The shared folder holds the photo bytes at their usual paths. Stage all records a photo’s identity. During a download the app writes a temporary file beside the destination, verifies it, and renames it. Android removes the app’s private device identity, peer settings, and staging data on uninstall. The shared folder survives. Open it again and pair the device.
+The shared folder holds the photo bytes at their usual paths. Stage all records a photo’s identity. During a download the app writes a temporary file beside the destination, verifies it, and renames it.
+
+Each repository keeps its peer certificate, Wi-Fi port, and trusted peers together in private app storage. Install an update over the current app to keep its pairing. A new Wi-Fi address can change the address in the invitation. Android removes private app data on uninstall. The shared folder survives. Open it again and pair the device.
 
 The file extension selects a fixed MIME type. UTF-8 notes up to 1 MiB use `.txt`, `.md`, `.csv`, `.json`, `.yaml`, `.yml`, `.toml`, or `.xml`. Other files use blob storage. Unknown extensions use `application/octet-stream`.
 

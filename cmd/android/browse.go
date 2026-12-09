@@ -56,31 +56,24 @@ func (p *panel) attachFolder() {
 			return
 		}
 	}
-	for root, r := range p.repos {
-		if folder == r.Folder {
-			p.current = p.repos[root]
-			p.goTo("Repository")
-			return
-		}
+	for _, r := range p.repos {
 		if strings.HasPrefix(r.Folder, folder+"/") {
 			p.log("error", "This folder contains another repository")
 			return
 		}
 	}
-	state, err := p.detached.ForFolder(p.attachRoot, folder)
-	if err != nil {
-		p.log("error", err.Error())
-		return
-	}
-	if state == "" {
-		state = filepath.Join(p.root, replica.RandomID())
-	}
+	dir, selected := p.root, p.attachRoot
 	p.action(func() error {
-		repo, err := deviceRepos.attach(state, folder, p.journal)
+		repo, err := deviceRepos.attach(dir, selected, folder, p.journal)
 		if err != nil {
 			return err
 		}
-		p.completed <- func() { delete(p.detached, state); p.repos[state] = repo; p.current = repo; p.goTo("Repository") }
+		p.completed <- func() {
+			delete(p.detached, repo.Root)
+			p.repos[repo.Root] = repo
+			p.current = repo
+			p.goTo("Repository")
+		}
 		return updateArchiveJob()
 	})
 }
