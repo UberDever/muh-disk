@@ -1,0 +1,22 @@
+name: Upload signed Android 0.3.12
+on:
+  push:
+    branches: [ci/v0.3-android-apk]
+    paths: [.github/workflows/publish-0.3.12.yml]
+permissions:
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      GH_REPO: UberDever/muh-disk
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify and upload the locally built APK
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/blobs/1eb32c9fcb73a55c2179f1b4aaac9d8c7b7c3eb978fb040b32a39c7de47c4cfa" --jq .content | base64 --decode > muh-disk.apk
+          echo "d7e73522a15ec73a5122c8280e5cded9b7aadc9f8dc9e35c28b1f432cb890eca  muh-disk.apk" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release upload v0.3.12 muh-disk.apk SHA256SUMS
