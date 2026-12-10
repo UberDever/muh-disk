@@ -432,7 +432,7 @@ func (p *panel) logPane(g G) D {
 			if !p.full && e.Summary != "" {
 				message = e.Summary
 			}
-			s := material.Label(p.th, p.th.TextSize*13/16, e.At.Format(clock)+repo+" · "+message)
+			s := material.Label(p.th, p.th.TextSize*13/16, e.At.UTC().Format(clock)+" UTC"+repo+" · "+message)
 			if !p.full {
 				s.MaxLines = 2
 			}

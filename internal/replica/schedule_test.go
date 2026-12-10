@@ -22,6 +22,8 @@ func TestSyncScheduleUTCWindows(t *testing.T) {
 		inside     bool
 	}{
 		{"default midnight", defaults, "2026-04-04T20:00:00-04:00", "2026-04-05T00:00:00Z", "2026-04-05T00:10:00Z", "2026-04-05T06:00:00Z", true},
+		{"03:27 UTC listener event", defaults, "2026-12-10T03:27:03Z", "2026-12-10T00:00:00Z", "2026-12-10T00:10:00Z", "2026-12-10T06:00:00Z", false},
+		{"09:00 on the UTC+3 clock", defaults, "2026-12-10T09:00:07+03:00", "2026-12-10T06:00:00Z", "2026-12-10T06:10:00Z", "2026-12-10T12:00:00Z", true},
 		{"exclusive end", defaults, "2026-04-05T00:10:00Z", "2026-04-05T00:00:00Z", "2026-04-05T00:10:00Z", "2026-04-05T06:00:00Z", false},
 		{"before US clock change", defaults, "2026-03-08T01:59:59-05:00", "2026-03-08T06:00:00Z", "2026-03-08T06:10:00Z", "2026-03-08T12:00:00Z", false},
 		{"after US clock change", defaults, "2026-03-08T03:00:00-04:00", "2026-03-08T06:00:00Z", "2026-03-08T06:10:00Z", "2026-03-08T12:00:00Z", false},

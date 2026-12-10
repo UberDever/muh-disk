@@ -396,12 +396,12 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 	r.event("info", fmt.Sprintf("Sync with %d selected peers", len(peers)))
 	start := time.Now()
 	defer func() {
-		if err == nil && len(peers) > 0 {
+		if err == nil && len(matched) > 0 {
 			level := "result"
 			if bestEffort {
 				level = "detail" // The scheduled window reports its final outcome.
 			}
-			r.event(level, fmt.Sprintf("Git sync complete · %d peers · %s", len(peers), time.Since(start).Round(time.Millisecond)))
+			r.event(level, fmt.Sprintf("Git sync complete · %d peers · %s", len(matched), time.Since(start).Round(time.Millisecond)))
 		}
 	}()
 	matched = make(map[string]string)
@@ -413,7 +413,9 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 			if !bestEffort || ctx.Err() != nil {
 				return matched, e
 			}
-			problems = append(problems, fmt.Errorf("fetch from %s: %w", p.Name, e))
+			if !r.retryWindowConnection(ctx, p, e) {
+				problems = append(problems, fmt.Errorf("fetch from %s: %w", p.Name, e))
+			}
 			continue
 		}
 		seen[p.ID] = id
@@ -466,7 +468,9 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 			if !bestEffort || ctx.Err() != nil {
 				return matched, e
 			}
-			problems = append(problems, e)
+			if !r.retryWindowConnection(ctx, p, e) {
+				problems = append(problems, e)
+			}
 			continue
 		}
 		matched[p.ID] = id

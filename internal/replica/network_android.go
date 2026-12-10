@@ -3,42 +3,15 @@ package replica
 /*
 #cgo LDFLAGS: -landroid
 #include <android/multinetwork.h>
-#include <errno.h>
 #include <jni.h>
-#include <linux/filter.h>
-#include <net/if.h>
-#include <string.h>
-#include <sys/socket.h>
-
-// Network binding selects egress and asks netd to check this UID's access.
-// Bind ingress as well: Linux can accept a local address on another interface.
-static int bind_peer_socket(net_handle_t network, int fd, const char *iface) {
-	if (android_setsocknetwork(network, fd) < 0) return errno;
-	if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, iface, strlen(iface) + 1) == 0) return 0;
-	if (errno != EPERM && errno != EACCES) return errno;
-	// Older Android kernels require a capability for SO_BINDTODEVICE. On those
-	// kernels restrict incoming packets by ifindex on the network-bound socket.
-	unsigned int idx = if_nametoindex(iface);
-	if (idx == 0) return errno ? errno : ENODEV;
-	struct sock_filter instructions[] = {
-		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, SKF_AD_OFF + SKF_AD_IFINDEX),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, idx, 0, 1),
-		BPF_STMT(BPF_RET | BPF_K, UINT32_MAX),
-		BPF_STMT(BPF_RET | BPF_K, 0),
-	};
-	struct sock_fprog filter = {.len = 4, .filter = instructions};
-	return setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &filter, sizeof(filter)) == 0 ? 0 : errno;
-}
 */
 import "C"
 
 import (
-	"context"
 	"log"
 	"net/netip"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"gioui.org/app"
@@ -106,35 +79,14 @@ func setForegroundWiFi(observe bool) {
 // SyncJob has already registered the callbacks with its Application context.
 func scheduledPeerNetwork() *peerNetwork { return androidNetwork }
 
-// WaitForScheduledWiFi gives the initial availability, link and policy callbacks
-// a chance to arrive. The coordinator records the ordinary unavailable outcome
-// if the route stays unusable. Subsequent route changes still cancel bound I/O.
-func WaitForScheduledWiFi(ctx context.Context) {
-	timer := time.NewTimer(4 * time.Second)
-	defer timer.Stop()
-	for {
-		route, changed := androidNetwork.current()
-		if route.handle != 0 || route.problem == wifiBlocked {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			return
-		case <-changed.Done():
-		}
-	}
-}
-
 func bindWifiSocket(route peerRoute, fd uintptr) error {
 	if route.handle == 0 || route.iface == "" {
 		return syscall.ENETUNREACH
 	}
-	iface := C.CString(route.iface)
-	defer C.free(unsafe.Pointer(iface))
-	if code := C.bind_peer_socket(C.net_handle_t(route.handle), C.int(fd), iface); code != 0 {
-		return syscall.Errno(code)
+	// Android's Network.bindSocket checks this UID's permission for the
+	// physical network. Listeners also bind to its specific local addresses.
+	if rc, err := C.android_setsocknetwork(C.net_handle_t(route.handle), C.int(fd)); rc != 0 {
+		return err
 	}
 	return nil
 }

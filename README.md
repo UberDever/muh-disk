@@ -1,6 +1,6 @@
 # muh-disk 0.3 for Android
 
-[Download muh disk 0.3.11 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.11/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.11/SHA256SUMS)
+[Download muh disk 0.3.12 for Android ARM64](https://github.com/UberDever/muh-disk/releases/download/v0.3.12/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/download/v0.3.12/SHA256SUMS)
 
 Choose **Create repository** or **Open existing folder**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, tap **Open** beside its name and choose its shared folder.
 
@@ -17,7 +17,7 @@ Choose **Create repository** or **Open existing folder**. Enter a folder under `
 
 Open **Repository info → Sync schedule** on each device. Set the UTC start time, the hours between windows, and the listening time in minutes. The defaults open ten-minute windows at 00:00, 06:00, 12:00, and 18:00 UTC. Set the same times on both replicas. **Disable schedule** turns it off for this repository on this device.
 
-Android can start a window with the screen off. The replica listens on Wi-Fi and probes its saved peers. It exchanges published commits and transfers missing blobs. Staged edits wait for your next commit. The listener can close early once all peers finish. Active transfers can continue past the discovery window while Android permits. Android can delay or interrupt a job. Two sleeping devices need overlapping windows to meet. If you use Android’s **Force stop**, open the app once to resume its jobs.
+Android can start a window with the screen off. During the window, the replica waits for direct Wi-Fi and probes its saved peers. It retries when Wi-Fi returns and checks missing peers every 30 seconds while Wi-Fi is available. The log shows when each scheduled run starts and ends in UTC. It exchanges published commits and transfers missing blobs. Staged edits wait for your next commit. The listener can close early once all peers finish. Active transfers can continue past the discovery window while Android permits. Android can delay or interrupt a job. Two sleeping devices need overlapping windows to meet. If you use Android’s **Force stop**, open the app once to resume its jobs.
 
 Open **Full log** to see scheduled runs after you return. **Export logs** includes these events.
 

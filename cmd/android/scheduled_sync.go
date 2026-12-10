@@ -156,7 +156,6 @@ func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now t
 	}
 	next := int64(-1)
 	var startWorkers []func()
-	wifiProblem := replica.ScheduledWiFiProblem()
 	for _, root := range slices.Sorted(maps.Keys(attached)) {
 		if c.windows[root] != nil {
 			continue
@@ -170,12 +169,6 @@ func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now t
 		timing := cfg.SyncTiming()
 		start, end := timing.Window(now)
 		slot := windowSlot{timing, start}
-		if wifiProblem != "" {
-			journal.Add(root, "warning", "Skipped scheduled sync · "+cfg.Name+" · "+wifiProblem)
-			skipped[root] = slot
-			next = earlierDue(next, start.Add(timing.Period()))
-			continue
-		}
 		r := c.live[root]
 		if r == nil {
 			r, err = replica.OpenScheduled(root, journal)

@@ -117,7 +117,7 @@ public final class SyncJob extends RepositoryJob {
             } catch (RuntimeException err) {
                 Log.w("muh-disk", "Could not observe Wi-Fi for the sync window", err);
             }
-            return runDue(token, context, dataDir, jobID, observing);
+            return runDue(token, context, dataDir, jobID);
         } finally {
             if (observing) PeerWifi.release();
         }
@@ -133,5 +133,5 @@ public final class SyncJob extends RepositoryJob {
         }
     }
 
-    private static native boolean runDue(long token, Context context, String dataDir, int jobID, boolean observing);
+    private static native boolean runDue(long token, Context context, String dataDir, int jobID);
 }

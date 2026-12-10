@@ -48,13 +48,6 @@ func (n *peerNetwork) current() (peerRoute, context.Context) {
 	return n.route, n.live
 }
 
-// ScheduledWiFiProblem checks the job's physical route without opening a
-// repository or starting another network observer.
-func ScheduledWiFiProblem() string {
-	route, _ := scheduledPeerNetwork().current()
-	return route.problem
-}
-
 func (n *peerNetwork) set(route peerRoute) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -98,7 +91,10 @@ func (n *peerNetwork) socketControl(route peerRoute) func(string, string, syscal
 			return err
 		}
 		if bindErr != nil {
-			return fmt.Errorf("could not bind to Wi-Fi %s. Check the VPN’s local network policy (%w)", route.iface, bindErr)
+			if errors.Is(bindErr, syscall.EPERM) || errors.Is(bindErr, syscall.EACCES) {
+				return fmt.Errorf("Android denied direct Wi-Fi on %s. Check the app’s network permission and the VPN’s LAN setting (%w)", route.iface, bindErr)
+			}
+			return fmt.Errorf("bind to Wi-Fi %s: %w", route.iface, bindErr)
 		}
 		return nil
 	}
@@ -205,6 +201,9 @@ func (r *Repo) listenPeers(ready chan struct{}) {
 			serving.Go(func() { r.serve(ctx, ln) })
 		}
 		old := r.service.Swap(s)
+		if s.invite != "" && (old == nil || old.invite != s.invite || old.live != s.live) {
+			r.peerWake.notify()
+		}
 		if old == nil || old.invite != s.invite || old.status != s.status {
 			switch {
 			case s.invite != "":
@@ -212,7 +211,11 @@ func (r *Repo) listenPeers(ready chan struct{}) {
 			case status == wifiUnavailable:
 				r.event("waiting", status)
 			case status != "" && ctx.Err() == nil:
-				r.event("warning", status)
+				if status == wifiBlocked {
+					r.event("warning", "Wi-Fi listener · "+status)
+				} else {
+					r.event("warning", status)
+				}
 			}
 		}
 		if ready != nil {

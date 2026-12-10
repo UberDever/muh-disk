@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"time"
 )
 
 const (
-	probeTimeout = 2 * time.Second
-	checkoutWait = 30 * time.Second
+	probeTimeout  = 2 * time.Second
+	probeInterval = 30 * time.Second
+	checkoutWait  = 30 * time.Second
 	// A mismatched Git exchange or a checkout making no observable progress
 	// must eventually release a job, even if its partner never finishes.
 	stalledCheckout = 5 * time.Minute
@@ -377,14 +379,46 @@ func (s *peerWakeState) disconnected(w *peerWindow, id string) {
 	}
 }
 
-// Probe all saved addresses once. Only an authenticated response or an
-// incoming Git exchange makes a peer eligible as a blob source in this wake.
+// A successful ping can be followed by a failed Git connection. Put that
+// peer back into discovery; Git conflicts and content errors are terminal.
+func (r *Repo) retryWindowConnection(ctx context.Context, p Peer, err error) bool {
+	w, _ := ctx.Value(windowContextKey{}).(*peerWindow)
+	var netErr *net.OpError
+	if w == nil || (!errors.As(err, &netErr) && !interrupted(err)) {
+		return false
+	}
+	s := &r.peerWake
+	s.mu.Lock()
+	peer := w.peers[p.ID]
+	retry := s.window == w && w.discovering && peer != nil && !peer.exchanged
+	if retry {
+		peer.online, peer.initiate, peer.attempted = false, false, false
+		s.notifyLocked()
+	}
+	s.mu.Unlock()
+	if retry {
+		r.event("detail", fmt.Sprintf("Scheduled sync will retry %s · %v", p.Name, err))
+	}
+	return retry
+}
+
+// Only an authenticated response or an incoming Git exchange makes a peer
+// eligible as a blob source. Leave completed and terminal attempts alone.
 func (r *Repo) probeWindow(w *peerWindow, until time.Time) {
 	ctx, cancel := context.WithDeadline(w.ctx, until)
 	defer cancel()
 	var probes sync.WaitGroup
 	slots := make(chan struct{}, 8)
+	s := &r.peerWake
+	s.mu.Lock()
+	var pending []*windowPeer
 	for _, p := range w.peers {
+		if !p.attempted && !p.exchanged && p.incoming == 0 {
+			pending = append(pending, p)
+		}
+	}
+	s.mu.Unlock()
+	for _, p := range pending {
 		probes.Go(func() {
 			select {
 			case slots <- struct{}{}:
@@ -400,7 +434,6 @@ func (r *Repo) probeWindow(w *peerWindow, until time.Time) {
 				r.event("detail", "Scheduled ping · "+p.Name+" · "+err.Error())
 				return
 			}
-			s := &r.peerWake
 			s.mu.Lock()
 			p.online = true
 			if header.Get("Muh-Initiator") != p.ID {
@@ -431,7 +464,6 @@ func (r *Repo) syncWindowGroup(w *peerWindow, group []Peer) error {
 }
 
 func (r *Repo) discoverWindow(w *peerWindow, until time.Time) error {
-	r.probeWindow(w, until)
 	timer := time.NewTimer(time.Until(until))
 	defer timer.Stop()
 	// Give an elected lower-ID initiator the first metadata exchange.
@@ -440,9 +472,12 @@ func (r *Repo) discoverWindow(w *peerWindow, until time.Time) error {
 	var turn <-chan time.Time
 	yielded := false
 	var errs []error
-	invite, _ := r.Invitation()
-	expired := invite == ""
+	var lastListener *peerService
+	var retry <-chan time.Time
+	probeDue := true
+	expired := false
 	for w.ctx.Err() == nil {
+		expired = expired || !time.Now().Before(until)
 		s := &r.peerWake
 		s.mu.Lock()
 		var group []Peer
@@ -477,6 +512,7 @@ func (r *Repo) discoverWindow(w *peerWindow, until time.Time) error {
 			w.discovering = false
 		}
 		changed := s.listenLocked()
+		listener := r.service.Load()
 		s.mu.Unlock()
 		if len(group) > 0 {
 			if err := r.syncWindowGroup(w, group); err != nil {
@@ -487,11 +523,19 @@ func (r *Repo) discoverWindow(w *peerWindow, until time.Time) error {
 		if finished {
 			break
 		}
+		if !expired && missing && (probeDue || (listener != nil && listener.invite != "" && listener != lastListener)) {
+			lastListener, probeDue = listener, false
+			r.probeWindow(w, until)
+			retry = time.After(probeInterval)
+			continue
+		}
 		select {
 		case <-w.ctx.Done():
 		case <-changed:
 		case <-turn:
 			yielded = true
+		case <-retry:
+			probeDue = true
 		case <-timer.C:
 			expired = true
 		}
@@ -661,48 +705,77 @@ func (r *Repo) ScheduledWindow(ctx context.Context, until time.Time) (err error)
 		s.mu.Unlock()
 		return errors.New("scheduled window is already active")
 	}
-	w.active = true
-	s.mu.Unlock()
-	defer func() {
+	reached := make(map[string]bool)
+	for {
+		w.active = true
+		s.mu.Unlock()
+		changed, runErr := r.runWindowOnWiFi(ctx, w, until)
 		s.mu.Lock()
-		count := 0
-		for _, p := range w.peers {
-			if p.exchanged {
-				count++
+		retry := changed && ctx.Err() == nil && r.ctx.Err() == nil && time.Now().Before(until)
+		for id, p := range w.peers {
+			if p.exchanged && (!retry || p.settled && p.waitErr == nil) {
+				reached[id] = true
 			}
 		}
 		w.cancel()
+		if retry {
+			// Requests and transfers on the old network were cancelled. Start
+			// fresh discovery inside the same UTC window and keep the peer IDs.
+			w = r.newWindowLocked()
+			s.notifyLocked()
+			continue
+		}
 		s.window = nil
 		s.notifyLocked()
 		s.mu.Unlock()
-		switch {
-		case err != nil:
-			r.event("waiting", fmt.Sprintf("Scheduled sync · %d/%d peers · %v", count, len(w.peers), err))
-		case count == 0:
-			r.event("warning", "Scheduled sync · no peers reached")
-		default:
-			r.event("result", fmt.Sprintf("Scheduled sync · exchanged with %d/%d peers", count, len(w.peers)))
+		err = runErr
+		break
+	}
+	switch {
+	case err != nil:
+		r.event("waiting", fmt.Sprintf("Scheduled sync · %d/%d peers · %v", len(reached), len(w.peers), err))
+	case len(reached) == 0:
+		message := "Scheduled sync · no peers reached"
+		if invite, why := r.Invitation(); invite == "" && why != "" {
+			message += " · " + why
 		}
-	}()
-	if err := ctx.Err(); err != nil {
-		return err
+		r.event("warning", message)
+	default:
+		r.event("result", fmt.Sprintf("Scheduled sync · exchanged with %d/%d peers", len(reached), len(w.peers)))
 	}
-	if len(w.peers) == 0 {
-		return nil
-	}
-	route, live := r.network.current()
-	if route.handle == 0 {
-		r.event("waiting", route.problem)
-		return nil
+	return err
+}
+
+// Wait on Android's network callback while there is no permitted Wi-Fi.
+// A route change cancels all work on that generation, including blob waits.
+func (r *Repo) runWindowOnWiFi(ctx context.Context, w *peerWindow, until time.Time) (changed bool, err error) {
+	if ctx.Err() != nil || len(w.peers) == 0 {
+		return false, ctx.Err()
 	}
 	stopJob := context.AfterFunc(ctx, w.cancel)
 	defer stopJob()
-	stopRoute := context.AfterFunc(live, w.cancel)
-	defer stopRoute()
-
-	gitErr := r.discoverWindow(w, until)
-	if err := w.ctx.Err(); err != nil {
-		return errors.Join(gitErr, err)
+	deadline := time.NewTimer(time.Until(until))
+	defer deadline.Stop()
+	for {
+		route, live := r.network.current()
+		if w.ctx.Err() != nil {
+			return false, w.ctx.Err()
+		}
+		if route.handle != 0 {
+			stopRoute := context.AfterFunc(live, w.cancel)
+			defer stopRoute()
+			err := r.discoverWindow(w, until)
+			if w.ctx.Err() == nil {
+				err = errors.Join(err, r.finishWindow(w))
+			}
+			return live.Err() != nil, errors.Join(err, w.ctx.Err())
+		}
+		select {
+		case <-w.ctx.Done():
+			return false, w.ctx.Err()
+		case <-deadline.C:
+			return false, nil
+		case <-live.Done():
+		}
 	}
-	return errors.Join(gitErr, r.finishWindow(w))
 }

@@ -35,7 +35,7 @@ func (p *panel) syncScheduleRows(r *replica.Repo) {
 			p.label("Next sync window starts " + due.Format(utcDate))
 		} else {
 			_, end := s.Window(now)
-			p.label("Current sync window ends " + end.Format(utcDate))
+			p.label("Scheduled window ends " + end.Format(utcDate))
 		}
 	}
 	p.label("Match this repository’s UTC settings on paired devices. Android can delay or miss a window.")

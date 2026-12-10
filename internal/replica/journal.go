@@ -50,6 +50,9 @@ func (e Event) isRecent() bool {
 	if e.Level != "info" && e.Level != "done" && e.Level != "waiting" {
 		return false
 	}
+	if strings.HasPrefix(e.Message, "Scheduled sync · ") && strings.Contains(e.Message, " · window ") {
+		return true
+	}
 	if strings.HasPrefix(e.Message, "Staged ") && strings.HasSuffix(e.Message, " file changes") {
 		return true
 	}

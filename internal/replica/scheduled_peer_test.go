@@ -3,10 +3,13 @@ package replica
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -185,6 +188,128 @@ func TestScheduledWindowStopsIdleListener(t *testing.T) {
 	if err := windowResult(t, done); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stop: %v", err)
 	}
+}
+
+func TestScheduledWindowRecoversWiFi(t *testing.T) {
+	for _, mode := range []string{"blocked at start", "route changes", "listener recovers"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var denied atomic.Bool
+			n := newPeerNetwork(func(peerRoute, uintptr) error {
+				if denied.Load() {
+					return syscall.EPERM
+				}
+				return nil
+			})
+			route := peerRoute{handle: 1, iface: "lo", ips: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
+			n.set(route)
+			phone, err := openReplica(t.TempDir(), "phone", t.TempDir(), &Journal{}, n, false)
+			must(t, err)
+			defer phone.Close()
+			tablet := sharedTest(t)
+			must(t, tablet.Peer(peerFor(phone), false))
+			must(t, phone.Peer(peerFor(tablet), false))
+			putFile(t, tablet, "note.txt", "published")
+			putFile(t, tablet, "photo.jpg", "photo")
+			must(t, tablet.StageAll())
+			must(t, tablet.CommitSync(nil))
+			putFile(t, phone, "draft.txt", "wait for my commit")
+			must(t, phone.StageAll())
+
+			denied.Store(true)
+			if mode == "blocked at start" {
+				n.set(peerRoute{problem: wifiBlocked})
+			} else {
+				n.policyChanged()
+			}
+			until := time.Now().Add(18 * time.Second)
+			done := startWindow(phone, t.Context(), until)
+			if mode != "blocked at start" {
+				for deadline := time.Now().Add(2 * time.Second); ; {
+					var failed bool
+					for _, e := range phone.log.Events("", 20) {
+						failed = failed || strings.HasPrefix(e.Message, "Scheduled ping")
+					}
+					if failed {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("missing failed probe")
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			if mode == "route changes" {
+				n.set(peerRoute{problem: wifiBlocked})
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("closed the window on the first failure: %v", err)
+			case <-time.After(30 * time.Millisecond):
+			}
+			denied.Store(false)
+			n.set(route) // Identical in the listener-only case. Its normal retry signals recovery.
+			select {
+			case err := <-done:
+				must(t, err)
+			case <-time.After(time.Until(until)):
+				t.Fatal("missed the peer after Wi-Fi recovered")
+			}
+			wantFile(t, phone, "note.txt", "published")
+			wantFile(t, phone, "photo.jpg", "photo")
+			wantFile(t, phone, "draft.txt", "wait for my commit")
+			h, old := phone.Heads()
+			target, _ := tablet.Heads()
+			if h != target || old != target || phone.StagedCount() != 1 {
+				t.Fatal("incomplete checkout or published draft")
+			}
+		})
+	}
+}
+
+func TestBlockedWindowEndsAtDeadline(t *testing.T) {
+	n := newPeerNetwork(func(peerRoute, uintptr) error {
+		t.Error("attempted network access while Wi-Fi was blocked")
+		return syscall.EPERM
+	})
+	n.set(peerRoute{problem: wifiBlocked})
+	r, err := openReplica(t.TempDir(), "phone", t.TempDir(), &Journal{}, n, false)
+	must(t, err)
+	defer r.Close()
+	must(t, r.Peer(peerFor(sharedTest(t)), false))
+	end := time.Now().Add(70 * time.Millisecond)
+	must(t, windowResult(t, startWindow(r, t.Context(), end)))
+	events := r.log.RecentEvents(r.Root)
+	if time.Now().Before(end) || len(events) == 0 || !strings.Contains(events[0].Message, "no peers reached") || !strings.Contains(events[0].Message, "blocked") {
+		t.Fatal("missing timed window outcome", events)
+	}
+}
+
+func TestScheduledGitRetriesAfterSuccessfulPing(t *testing.T) {
+	t.Parallel()
+	var armed atomic.Bool
+	var calls atomic.Int32
+	n := newPeerNetwork(func(peerRoute, uintptr) error {
+		if armed.Load() && calls.Add(1) == 2 {
+			return syscall.EPERM // Discovery succeeded. The first HEAD request fails.
+		}
+		return nil
+	})
+	n.set(peerRoute{handle: 1, iface: "lo", ips: []netip.Addr{netip.MustParseAddr("127.0.0.1")}})
+	a, err := openReplica(t.TempDir(), "phone", t.TempDir(), &Journal{}, n, false)
+	must(t, err)
+	defer a.Close()
+	b := sharedTest(t)
+	must(t, a.Peer(peerFor(b), false))
+	must(t, b.Peer(peerFor(a), false))
+	putFile(t, b, "late.txt", "after the next probe")
+	must(t, b.StageAll())
+	must(t, b.CommitSync(nil))
+	armed.Store(true)
+	ctx, cancel := context.WithTimeout(t.Context(), probeInterval+8*time.Second)
+	defer cancel()
+	must(t, a.ScheduledWindow(ctx, time.Now().Add(probeInterval+5*time.Second)))
+	wantFile(t, a, "late.txt", "after the next probe")
 }
 
 func TestColdScheduledWindowRecoversOldRestoreThenSkipsVerifiedIndex(t *testing.T) {
