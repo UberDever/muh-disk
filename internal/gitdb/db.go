@@ -185,7 +185,7 @@ func (d DB) CommitFrom(parent string, changes map[string]*[]byte, name, message 
 }
 
 // ChangedFiles compares tree entries without loading file contents.
-func (d DB) ChangedFiles(old, head string) (count int, err error) {
+func (d DB) ChangedFiles(old, head string) (count int, sample []string, err error) {
 	err = d.with(false, func(r *C.git_repository) error {
 		var trees [2]*C.git_tree
 		for i, ref := range []string{old, head} {
@@ -211,6 +211,10 @@ func (d DB) ChangedFiles(old, head string) (count int, err error) {
 		}
 		defer C.git_diff_free(diff)
 		count = int(C.git_diff_num_deltas(diff))
+		for i := 0; i < min(count, 2); i++ {
+			delta := C.git_diff_get_delta(diff, C.size_t(i))
+			sample = append(sample, C.GoString(delta.new_file.path))
+		}
 		return nil
 	})
 	return

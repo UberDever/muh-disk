@@ -47,6 +47,15 @@ func TestRepeatSyncReportsPeerResult(t *testing.T) {
 	must(t, a.CommitSync([]Peer{pb}))
 	h, _ := a.Heads()
 	must(t, a.Sync([]Peer{pb}))
+	served := false
+	for _, e := range b.log.RecentEvents(b.Root) {
+		if e.Message == "Serving Git HEAD "+h[:8] {
+			served = true
+		}
+	}
+	if !served {
+		t.Fatal("Recent events omitted the served HEAD")
+	}
 	for _, e := range a.log.Events("", 200) {
 		if strings.Contains(e.Message, "up to date") && strings.Contains(e.Message, h[:8]) && strings.Contains(e.Message, pb.Name) {
 			return

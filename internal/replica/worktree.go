@@ -897,8 +897,15 @@ func (r *Repo) reconcile() error {
 		r.peerWake.notify()
 		r.revision.Add(1)
 		message := fmt.Sprintf("Checkout complete · %.8s", head)
-		if count, countErr := r.db.ChangedFiles(old, head); countErr == nil {
-			message += fmt.Sprintf(" · %d changed paths", count)
+		if count, sample, countErr := r.db.ChangedFiles(old, head); countErr == nil {
+			message = fmt.Sprintf("Checkout complete · %d changed paths", count)
+			if len(sample) > 0 {
+				message += " · " + strings.Join(sample, ", ")
+			}
+			if count > len(sample) {
+				message += fmt.Sprintf(" (+%d)", count-len(sample))
+			}
+			message += fmt.Sprintf(" · %.8s", head)
 		}
 		r.event("result", message)
 	}

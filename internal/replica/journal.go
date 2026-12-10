@@ -56,7 +56,7 @@ func (e Event) isRecent() bool {
 	if strings.HasPrefix(e.Message, "Staged ") && strings.HasSuffix(e.Message, " file changes") {
 		return true
 	}
-	for _, prefix := range []string{"Committed ", "Git sync complete ·", "Blob sync complete ·",
+	for _, prefix := range []string{"Serving Git HEAD ", "Committed ", "Git sync complete ·", "Blob sync complete ·",
 		"Paired ", "Removed peer ", "Garbage collection ·", "Archived ", "Scheduled sync · exchanged with",
 		"Scheduled sync · no peers reached", "Saved ", "Resolved Git conflict"} {
 		if strings.HasPrefix(e.Message, prefix) {

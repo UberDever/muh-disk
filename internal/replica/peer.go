@@ -110,7 +110,9 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		}
 		w.Header().Set("Muh-Head", id)
 		r.writeCheckoutHeader(w.Header())
-		r.event("info", fmt.Sprintf("Serving Git HEAD %.8s", id))
+		if id != "" {
+			r.event("info", fmt.Sprintf("Serving Git HEAD %.8s", id))
+		}
 		_, err := w.Write(pack)
 		if err == nil {
 			err = http.NewResponseController(w).Flush()
@@ -476,7 +478,7 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 		return matched, errors.Join(problems...)
 	}
 	for _, p := range publish {
-		r.event("info", fmt.Sprintf("Publishing %.8s to %s · %d metadata bytes", id, p.Name, len(pack)))
+		r.event("info", fmt.Sprintf("Serving Git HEAD %.8s to %s · %d metadata bytes", id, p.Name, len(pack)))
 		if e = r.publishHead(ctx, p, id, pack); e != nil {
 			e = fmt.Errorf("local HEAD %.8s, publish to %s: %w", id, p.Name, e)
 			if !bestEffort || ctx.Err() != nil {

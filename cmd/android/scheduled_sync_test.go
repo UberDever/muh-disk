@@ -121,7 +121,7 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 	var received, applied bool
 	for _, e := range log.RecentEvents(tablet.Root) {
 		received = received || strings.HasPrefix(e.Message, "Received HEAD "+head[:8]+" from ")
-		applied = applied || e.Message == "Checkout complete · "+head[:8]+" · 2 changed paths"
+		applied = applied || e.Message == "Checkout complete · 2 changed paths · note.txt, photo.jpg · "+head[:8]
 	}
 	if !received || !applied {
 		t.Fatal("missing received HEAD or file summary in recent events", received, applied)
