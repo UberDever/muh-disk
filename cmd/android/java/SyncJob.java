@@ -38,6 +38,29 @@ public final class SyncJob extends RepositoryJob {
         }
     }
 
+    // Read before registration can replace an overdue job and erase its history.
+    public static String pending(Context context) {
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        StringBuilder text = new StringBuilder();
+        for (int id : new int[]{FIRST, SECOND}) {
+            JobInfo job = scheduler.getPendingJob(id);
+            if (job == null) continue;
+            if (text.length() > 0) text.append(", ");
+            long due = job.getExtras().getLong(DUE, 0);
+            text.append(id).append(" due ").append(due == 0 ? "on restore" : java.time.Instant.ofEpochSecond(due));
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                text.append(" · Android reason ").append(scheduler.getPendingJobReason(id));
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                for (android.app.job.PendingJobReasonsInfo entry : scheduler.getPendingJobReasonsHistory(id)) {
+                    text.append(" · ").append(java.time.Instant.ofEpochMilli(entry.getTimestampMillis()))
+                            .append(" reasons ").append(java.util.Arrays.toString(entry.getPendingJobReasons()));
+                }
+            }
+        }
+        return text.length() == 0 ? "no registered job" : text.toString();
+    }
+
     private static boolean working(int id) {
         Work work = workers.get(id);
         return work != null && !work.handedOff;
@@ -117,7 +140,13 @@ public final class SyncJob extends RepositoryJob {
             } catch (RuntimeException err) {
                 Log.w("muh-disk", "Could not observe Wi-Fi for the sync window", err);
             }
-            return runDue(token, context, dataDir, jobID);
+            long due;
+            synchronized (jobsLock) {
+                Work work = workers.get(jobID);
+                if (work == null || work.token != token) return false;
+                due = work.params.getExtras().getLong(DUE, 0);
+            }
+            return runDue(token, context, dataDir, jobID, due);
         } finally {
             if (observing) PeerWifi.release();
         }
@@ -133,5 +162,5 @@ public final class SyncJob extends RepositoryJob {
         }
     }
 
-    private static native boolean runDue(long token, Context context, String dataDir, int jobID);
+    private static native boolean runDue(long token, Context context, String dataDir, int jobID, long due);
 }

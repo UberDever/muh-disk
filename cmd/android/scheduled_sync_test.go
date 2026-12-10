@@ -80,7 +80,7 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	run := func() {
-		must(c.scheduledSyncs(ctx, dir, func(next int64) error {
+		must(c.scheduledSyncs(ctx, dir, 0, func(next int64) error {
 			if next <= time.Now().Unix() {
 				t.Fatalf("successor is due already: %d", next)
 			}
@@ -167,7 +167,7 @@ func TestOpenAppDuringListeningWindow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- c.scheduledSyncs(ctx, dir, func(int64) error { return nil }) }()
+	go func() { done <- c.scheduledSyncs(ctx, dir, 0, func(int64) error { return nil }) }()
 	select {
 	case <-ctx.Done():
 		t.Fatal("window did not open")

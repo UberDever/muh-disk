@@ -81,7 +81,14 @@ func (c *mobileCatalog) cancelChangedWindows() {
 	c.signalWindowsLocked()
 }
 
-func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, schedule func(int64) error) (err error) {
+func syncRequestMessage(next int64) string {
+	if next < 0 {
+		return "Android sync scheduler · no next window requested"
+	}
+	return "Android sync scheduler · requested " + time.Unix(next, 0).UTC().Format(time.RFC3339)
+}
+
+func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, due int64, schedule func(int64) error) (err error) {
 	c.mu.Lock()
 	if c.wakeChanged != nil {
 		c.signalWindowsLocked()
@@ -96,6 +103,11 @@ func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, s
 		c.mu.Unlock()
 		return err
 	}
+	started := "Android sync job started · schedule restore"
+	if due > 0 {
+		started = "Android sync job started · due " + time.Unix(due, 0).UTC().Format(time.RFC3339)
+	}
+	journal.Add("", "info", started)
 	changed := make(chan struct{}, 1)
 	c.wakeChanged, c.windows = changed, make(map[string]*syncWindow)
 	c.mu.Unlock()
@@ -125,6 +137,11 @@ func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, s
 		}
 		if len(c.windows) == 0 {
 			err := schedule(next)
+			if err == nil {
+				journal.Add("", "info", syncRequestMessage(next))
+			} else {
+				journal.AddError("", err)
+			}
 			c.mu.Unlock()
 			return err
 		}

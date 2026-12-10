@@ -41,7 +41,21 @@ func scheduleSyncFromSettings(dir string) error {
 		if err != nil {
 			return err
 		}
-		return scheduleSyncJNI(e, class, appCtx, next, 0, 0, false)
+		journal := deviceRepos.journal
+		if journal != nil {
+			inspect := jni.GetStaticMethodID(e, class, "pending", "(Landroid/content/Context;)Ljava/lang/String;")
+			value, readErr := jni.CallStaticObjectMethod(e, class, inspect, jni.Value(appCtx))
+			if readErr == nil {
+				journal.Add("", "info", "Android sync scheduler · "+jni.GoString(e, jni.String(value)))
+			} else {
+				journal.AddError("", readErr)
+			}
+		}
+		err = scheduleSyncJNI(e, class, appCtx, next, 0, 0, false)
+		if err == nil && journal != nil {
+			journal.Add("", "info", syncRequestMessage(next))
+		}
+		return err
 	})
 }
 
@@ -55,11 +69,11 @@ func scheduleSyncJNI(e jni.Env, class jni.Class, appCtx jni.Object, at int64, fi
 }
 
 //export Java_org_gioui_SyncJob_runDue
-func Java_org_gioui_SyncJob_runDue(env *C.JNIEnv, class C.jclass, token C.jlong, appCtx C.jobject, path C.jstring, id C.jint) C.jboolean {
+func Java_org_gioui_SyncJob_runDue(env *C.JNIEnv, class C.jclass, token C.jlong, appCtx C.jobject, path C.jstring, id C.jint, due C.jlong) C.jboolean {
 	e := jni.EnvFor(uintptr(unsafe.Pointer(env)))
 	dir := jni.GoString(e, jni.String(path))
 	ctx := cgo.Handle(token).Value().(repositoryJobRun).ctx
-	err := deviceRepos.scheduledSyncs(ctx, dir, func(next int64) error {
+	err := deviceRepos.scheduledSyncs(ctx, dir, int64(due), func(next int64) error {
 		return scheduleSyncJNI(e, jni.Class(class), jni.Object(appCtx), next, int(id), token, false)
 	})
 	if err != nil {
