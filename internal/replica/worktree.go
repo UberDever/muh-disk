@@ -896,7 +896,11 @@ func (r *Repo) reconcile() error {
 		r.checkpoint.Store(&head)
 		r.peerWake.notify()
 		r.revision.Add(1)
-		r.event("result", "Updated shared folder")
+		message := fmt.Sprintf("Checkout complete · %.8s", head)
+		if count, countErr := r.db.ChangedFiles(old, head); countErr == nil {
+			message += fmt.Sprintf(" · %d changed paths", count)
+		}
+		r.event("result", message)
 	}
 	return r.markCheckpointMigratedLocked()
 }

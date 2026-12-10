@@ -144,6 +144,17 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 			http.Error(w, e.Error(), 409)
 			return
 		}
+		previous, _ := r.Heads()
+		if previous != id {
+			sender := clientID(q)
+			for _, p := range r.cfg.Peers {
+				if p.ID == sender && p.Name != "" {
+					sender = p.Name
+					break
+				}
+			}
+			r.event("result", fmt.Sprintf("Received HEAD %.8s from %s", id, sender))
+		}
 		r.registryHead.Store(&id)
 		r.revision.Add(1)
 		accepted = true
@@ -383,6 +394,9 @@ func (r *Repo) pullHead(ctx context.Context, p Peer) (string, error) {
 		var merged string
 		merged, err = r.db.Ref("HEAD")
 		if err == nil {
+			if merged != current {
+				r.event("result", fmt.Sprintf("Received HEAD %.8s from %s", id, p.Name))
+			}
 			r.registryHead.Store(&merged)
 			r.peerWake.notify()
 		}

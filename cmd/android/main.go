@@ -545,6 +545,16 @@ func (p *panel) pageRows(g G) {
 		}
 		p.addButton("create", "Create repository", func() { p.chooseFolder("", "") })
 		p.addButton("open-folder", "Open existing folder", func() { p.chooseFolder("", "") })
+		p.addButton("update-app", "Update app", func() {
+			p.action(func() error {
+				p.journal.Add("", "result", "Checking GitHub for an app update")
+				message, err := checkAppUpdate()
+				if err == nil {
+					p.journal.Add("", "result", message)
+				}
+				return err
+			})
+		})
 	case "Choose folder":
 		p.label("Repository folder")
 		p.input(&p.folder, filepath.Join(p.volume, "photos"))

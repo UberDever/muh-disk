@@ -1,13 +1,17 @@
 --- a/gogio/androidbuild.go
 +++ b/gogio/androidbuild.go
-@@ -465,2 +465,3 @@
+@@ -465,2 +465,4 @@
 -	<uses-sdk android:minSdkVersion="{{.MinSDK}}" android:targetSdkVersion="{{.TargetSDK}}" />
 +	<uses-sdk android:minSdkVersion="{{.MinSDK}}" android:targetSdkVersion="{{.TargetSDK}}" />
++	<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 +	<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  {{range .Permissions}}	<uses-permission android:name="{{.}}"/>
-@@ -488,3 +489,18 @@
+@@ -488,3 +490,21 @@
 -		</activity>
 +		</activity>
++		<provider android:name="org.gioui.AppUpdate" android:authorities="dev.uberdever.muhdisk.v03.update"
++			android:exported="false" android:grantUriPermissions="true">
++		</provider>
 +		<service android:name="org.gioui.ArchiveJob" android:exported="true"
 +			android:permission="android.permission.BIND_JOB_SERVICE"/>
 +		<receiver android:name="org.gioui.ArchiveJob$PackageUpdated" android:exported="false">

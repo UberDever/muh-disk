@@ -44,3 +44,20 @@ func openStorageSettings() error {
 		return jni.CallVoidMethod(e, ctx, start, jni.Value(intent))
 	})
 }
+
+func checkAppUpdate() (message string, err error) {
+	err = jni.Do(jni.JVMFor(app.JavaVM()), func(e jni.Env) error {
+		ctx := jni.Object(app.AppContext())
+		cls, err := jni.LoadClass(e, jni.ClassLoaderFor(e, ctx), "org.gioui.AppUpdate")
+		if err != nil {
+			return err
+		}
+		method := jni.GetStaticMethodID(e, cls, "check", "(Landroid/content/Context;)Ljava/lang/String;")
+		result, err := jni.CallStaticObjectMethod(e, cls, method, jni.Value(ctx))
+		if err == nil {
+			message = jni.GoString(e, jni.String(result))
+		}
+		return err
+	})
+	return
+}

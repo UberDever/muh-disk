@@ -118,6 +118,14 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("want one visible window start after restart; got %d", n)
 	}
+	var received, applied bool
+	for _, e := range log.RecentEvents(tablet.Root) {
+		received = received || strings.HasPrefix(e.Message, "Received HEAD "+head[:8]+" from ")
+		applied = applied || e.Message == "Checkout complete · "+head[:8]+" · 2 changed paths"
+	}
+	if !received || !applied {
+		t.Fatal("missing received HEAD or file summary in recent events", received, applied)
+	}
 	repos, _, err := replica.OpenRegistered(catalog, log)
 	must(err)
 	for _, r := range repos {

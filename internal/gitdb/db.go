@@ -183,6 +183,39 @@ func (d DB) CommitFrom(parent string, changes map[string]*[]byte, name, message 
 		return makeCommit(r, idx, name, message, head, nil)
 	})
 }
+
+// ChangedFiles compares tree entries without loading file contents.
+func (d DB) ChangedFiles(old, head string) (count int, err error) {
+	err = d.with(false, func(r *C.git_repository) error {
+		var trees [2]*C.git_tree
+		for i, ref := range []string{old, head} {
+			if ref == "" {
+				continue
+			}
+			c, err := lookup(r, ref)
+			if err != nil {
+				return err
+			}
+			if c == nil {
+				return errors.New("missing checkout commit")
+			}
+			defer C.git_commit_free(c)
+			if err = check(C.git_commit_tree(&trees[i], c)); err != nil {
+				return err
+			}
+			defer C.git_tree_free(trees[i])
+		}
+		var diff *C.git_diff
+		if err := check(C.git_diff_tree_to_tree(&diff, r, trees[0], trees[1], nil)); err != nil {
+			return err
+		}
+		defer C.git_diff_free(diff)
+		count = int(C.git_diff_num_deltas(diff))
+		return nil
+	})
+	return
+}
+
 func (d DB) Entries(ref string) (files map[string][]byte, err error) {
 	files = map[string][]byte{}
 	err = d.with(false, func(r *C.git_repository) error {
