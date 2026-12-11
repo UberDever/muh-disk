@@ -15,64 +15,122 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
-func identity(root string) (tls.Certificate, string, error) {
-	p := filepath.Join(root, "identity.pem")
-	b, e := os.ReadFile(p)
-	if os.IsNotExist(e) {
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return tls.Certificate{}, "", err
+func (r *Repo) loadIdentity(registered bool) error {
+	b := r.identityPEM
+	if len(b) == 0 {
+		p := filepath.Join(r.Root, "identity.pem")
+		var err error
+		b, err = os.ReadFile(p)
+		if os.IsNotExist(err) && !registered {
+			b, err = createIdentity(p)
 		}
-		template := x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(30, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature}
-		der, err := x509.CreateCertificate(rand.Reader, &template, &template, pub, priv)
 		if err != nil {
-			return tls.Certificate{}, "", err
+			return err
 		}
-		key, err := x509.MarshalPKCS8PrivateKey(priv)
-		if err != nil {
-			return tls.Certificate{}, "", err
-		}
-		b = append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...)
-		e = atomicWrite(p, b)
 	}
-	if e != nil {
-		return tls.Certificate{}, "", e
+	cert, err := tls.X509KeyPair(b, b)
+	if err != nil {
+		return err
 	}
-	c, e := tls.X509KeyPair(b, b)
-	if e != nil {
-		return c, "", e
+	id := digest(cert.Certificate[0])
+	if r.ID != "" && r.ID != id {
+		return errors.New("certificate does not match the saved fingerprint")
 	}
-	return c, digest(c.Certificate[0]), nil
+	r.identityPEM, r.cert, r.ID = b, cert, id
+	return nil
 }
-func (r *Repo) serve(ln net.Listener) {
+
+func createIdentity(path string) ([]byte, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	template := x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(30, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, pub, priv)
+	if err != nil {
+		return nil, err
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, err
+	}
+	b := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...)
+	// Publish only a complete key. A concurrent opener uses the winning key.
+	// saveCfg syncs the private directory before the listener starts.
+	err = atomicPublish(path, b, func(from, to string) error {
+		dir, err := os.OpenRoot(filepath.Dir(to))
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		return renameExclusive(dir, filepath.Base(from), filepath.Base(to))
+	})
+	if errors.Is(err, os.ErrExist) {
+		return os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "save peer identity", Path: path, Err: err}
+	}
+	return b, nil
+}
+func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 	defer ln.Close()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v3/tip", func(w http.ResponseWriter, q *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("GET /v3/tip", r.serveTip)
 	mux.HandleFunc("GET /v3/head", func(w http.ResponseWriter, q *http.Request) {
-		r.mu.Lock()
-		id, e := r.db.Ref("HEAD")
+		finish := r.incomingGit(q)
+		var served string
+		var success bool
+		defer func() { finish(served, success) }()
+		r.activity.RLock()
+		defer r.activity.RUnlock()
+		id, _ := r.Heads()
 		var pack []byte
-		if e == nil && id != "" && id != q.Header.Get("Muh-Head") {
+		var e error
+		if id != "" && id != q.Header.Get("Muh-Head") {
+			r.mu.Lock()
 			id, pack, e = r.db.Pack()
+			r.mu.Unlock()
 		}
-		r.mu.Unlock()
 		if e != nil {
 			http.Error(w, e.Error(), 500)
 			return
 		}
+		if id != "" && (id == q.Header.Get("Muh-Head") || r.peerWake.scheduled()) {
+			r.requestPlan()
+		}
 		w.Header().Set("Muh-Head", id)
-		r.event("info", fmt.Sprintf("Serving Git HEAD %.8s", id))
-		w.Write(pack)
+		r.writeCheckoutHeader(w.Header())
+		if id != "" {
+			r.event("info", fmt.Sprintf("Serving Git HEAD %.8s", id))
+		}
+		_, err := w.Write(pack)
+		if err == nil {
+			err = http.NewResponseController(w).Flush()
+		}
+		if err != nil {
+			r.event("waiting", "Git send interrupted: "+err.Error())
+		} else {
+			served, success = id, true
+			r.peerWake.reportedCheckout(clientID(q), w.Header())
+		}
 	})
 	mux.HandleFunc("POST /v3/head", func(w http.ResponseWriter, q *http.Request) {
+		finish := r.incomingGit(q)
 		id := q.Header.Get("Muh-Head")
+		var accepted bool
+		defer func() { finish(id, accepted) }()
+		r.activity.RLock()
+		defer r.activity.RUnlock()
 		pack, e := readLimit(q.Body, 128<<20)
 		if e != nil {
 			http.Error(w, e.Error(), 400)
@@ -83,39 +141,63 @@ func (r *Repo) serve(ln net.Listener) {
 		if e = r.importChecked(id, pack); e == nil {
 			e = r.db.Merge(id, r.cfg.Device, 0, true)
 		}
-		if e == nil {
-			r.revision.Add(1)
-			e = r.planLocked()
-		}
 		if e != nil {
 			r.event("error", e.Error())
 			http.Error(w, e.Error(), 409)
 			return
 		}
+		previous, _ := r.Heads()
+		if previous != id {
+			sender := clientID(q)
+			for _, p := range r.cfg.Peers {
+				if p.ID == sender && p.Name != "" {
+					sender = p.Name
+					break
+				}
+			}
+			r.event("result", fmt.Sprintf("Received HEAD %.8s from %s", id, sender))
+		}
+		r.registryHead.Store(&id)
+		r.revision.Add(1)
+		accepted = true
+		r.peerWake.notify()
+		r.writeCheckoutHeader(w.Header())
+		w.WriteHeader(http.StatusNoContent)
+		// HEAD is durable. Release the sender before local blob work starts.
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			r.event("waiting", "Git acknowledgement interrupted: "+err.Error())
+		} else {
+			r.peerWake.reportedCheckout(clientID(q), w.Header())
+		}
 		r.event("done", fmt.Sprintf("Accepted peer HEAD %.8s", id))
-		w.WriteHeader(204)
+		if err := r.planPendingLocked(); err != nil {
+			r.peerWake.fail(id, err)
+			r.event("error", "Plan blob transfers: "+err.Error())
+		}
 	})
 	mux.HandleFunc("GET /ipfs/{cid}", func(w http.ResponseWriter, q *http.Request) {
+		defer r.servingBlock(q)()
+		r.activity.RLock()
+		defer r.activity.RUnlock()
 		id := q.PathValue("cid")
 		if !validID(id) {
 			http.NotFound(w, q)
 			return
 		}
-		f, e := os.Open(filepath.Join(r.blocks, id))
+		raw, e := r.localBlock(id, manifestLimit)
 		if e != nil {
 			http.NotFound(w, q)
 			return
 		}
-		defer f.Close()
 		w.Header().Set("Content-Type", "application/vnd.ipld.raw")
-		sent, err := io.Copy(w, f)
+		sent, err := w.Write(raw)
 		if err != nil {
 			r.event("waiting", "Interrupted IPFS send: "+err.Error())
 		} else {
 			r.event("detail", fmt.Sprintf("Sent IPFS block %s · %d bytes", id, sent))
 		}
 	})
-	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, Handler: mux}
+	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, Handler: mux}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{r.cert}, ClientAuth: tls.RequireAnyClientCert, VerifyConnection: func(s tls.ConnectionState) error {
 		if len(s.PeerCertificates) != 1 {
 			return errors.New("peer certificate required")
@@ -128,38 +210,73 @@ func (r *Repo) serve(ln net.Listener) {
 		}
 		return errors.New("unpaired peer")
 	}}
-	done := context.AfterFunc(r.ctx, func() { srv.Close() })
+	done := context.AfterFunc(ctx, func() { srv.Close() })
 	defer done()
-	if e := srv.Serve(tls.NewListener(ln, cfg)); e != nil && !errors.Is(e, http.ErrServerClosed) && r.ctx.Err() == nil {
+	if e := srv.Serve(tls.NewListener(ln, cfg)); e != nil && !errors.Is(e, http.ErrServerClosed) && ctx.Err() == nil {
 		r.event("error", e.Error())
 	}
 }
+
+type peerResponseError struct {
+	code    int
+	message string
+}
+
+func (e *peerResponseError) Error() string { return e.message }
+
 func (r *Repo) request(ctx context.Context, p Peer, method, endpoint, id string, body []byte, max int64) ([]byte, string, error) {
+	b, header, err := r.exchange(ctx, p, method, endpoint, id, body, max)
+	return b, header.Get("Muh-Head"), err
+}
+
+func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string, body []byte, max int64) ([]byte, http.Header, error) {
 	cfg := &tls.Config{Certificates: []tls.Certificate{r.cert}, MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, VerifyConnection: func(s tls.ConnectionState) error {
 		if len(s.PeerCertificates) != 1 || digest(s.PeerCertificates[0].Raw) != p.ID {
 			return errors.New("peer fingerprint mismatch")
 		}
 		return nil
 	}}
-	tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}
+	route, live := r.network.current()
+	if route.handle == 0 {
+		return nil, nil, errors.New(route.problem)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	expire := context.AfterFunc(live, func() {
+		cancel(errors.New("Wi-Fi changed during sync. Check the peer’s current invitation and retry on the same Wi-Fi"))
+	})
+	defer expire()
+	tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true, DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+		// This transport serves just this request. Bind even a pending DNS lookup to its lifetime.
+		return r.network.dial(ctx, route, addr)
+	}}
 	defer tr.CloseIdleConnections()
 	client := http.Client{Transport: tr, Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	q, e := http.NewRequestWithContext(ctx, method, "https://"+p.Address+endpoint, bytes.NewReader(body))
+	base := url.URL{Scheme: "https", Host: p.Address}
+	q, e := http.NewRequestWithContext(ctx, method, base.String()+endpoint, bytes.NewReader(body))
 	if e != nil {
-		return nil, "", e
+		return nil, nil, e
 	}
 	q.Header.Set("Muh-Head", id)
+	metadata := strings.HasPrefix(endpoint, "/v3/")
+	if metadata {
+		r.writeCheckoutHeader(q.Header)
+	}
 	resp, e := client.Do(q)
 	if e != nil {
-		return nil, "", e
+		return nil, nil, e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		b, _ := readLimit(resp.Body, 1024)
-		return nil, "", fmt.Errorf("%s: %s %s", p.Address, resp.Status, strings.TrimSpace(string(b)))
+		return nil, nil, &peerResponseError{resp.StatusCode, fmt.Sprintf("%s: %s %s", p.Address, resp.Status, strings.TrimSpace(string(b)))}
 	}
 	b, e := readLimit(resp.Body, max)
-	return b, resp.Header.Get("Muh-Head"), e
+	if metadata && e == nil {
+		r.peerWake.reportedCheckout(p.ID, q.Header)
+		r.peerWake.observeCheckout(p.ID, resp.Header)
+	}
+	return b, resp.Header, e
 }
 func (r *Repo) importChecked(id string, pack []byte) error {
 	if e := r.db.Import(id, pack); e != nil {
@@ -173,7 +290,7 @@ func (r *Repo) importChecked(id string, pack []byte) error {
 		if !safePath(p) {
 			return errors.New("invalid peer path")
 		}
-		n, blob, err := parseNode(b)
+		n, blob, err := parseNode(p, b)
 		if err != nil {
 			return err
 		}
@@ -189,67 +306,164 @@ func (r *Repo) CommitSync(peers []Peer) error {
 		return errors.New("sync is already active")
 	}
 	defer r.session.Unlock()
+	r.peerWake.manualSync()
 	if e := r.remember(peers); e != nil {
 		return e
 	}
 	if e := r.commit(); e != nil {
 		return e
 	}
-	return r.sync(peers)
+	_, err := r.sync(r.ctx, peers, false)
+	return err
 }
 func (r *Repo) Sync(peers []Peer) error {
 	if !r.session.TryLock() {
 		return errors.New("sync is already active")
 	}
 	defer r.session.Unlock()
+	r.peerWake.manualSync()
 	if e := r.remember(peers); e != nil {
 		return e
 	}
-	return r.sync(peers)
+	_, err := r.sync(r.ctx, peers, false)
+	if err == nil && len(peers) == 0 {
+		r.event("result", "No peers selected for sync")
+	}
+	return err
 }
-func (r *Repo) sync(peers []Peer) (err error) {
-	r.event("info", fmt.Sprintf("Sync with %d selected peers", len(peers)))
-	defer func() {
-		if err != nil {
-			r.event("error", err.Error())
+func interrupted(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+func (r *Repo) fetchHead(ctx context.Context, p Peer, current string) ([]byte, string, error) {
+	pack, id, err := r.request(ctx, p, "GET", "/v3/head", current, nil, 128<<20)
+	if interrupted(err) && ctx.Err() == nil {
+		r.event("waiting", "Fetch interrupted · retrying "+p.Name)
+		return r.request(ctx, p, "GET", "/v3/head", current, nil, 128<<20)
+	}
+	return pack, id, err
+}
+
+func (r *Repo) publishHead(ctx context.Context, p Peer, id string, pack []byte) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		_, _, err := r.request(ctx, p, "POST", "/v3/head", id, pack, 1024)
+		if !interrupted(err) || ctx.Err() != nil {
+			return err
 		}
-	}()
-	seen := map[string]string{}
-	for _, p := range peers {
-		r.event("info", "Fetching from "+p.Address)
-		current, _ := r.Heads()
-		pack, id, e := r.request(r.ctx, p, "GET", "/v3/head", current, nil, 128<<20)
-		if e != nil {
-			return e
+		r.event("waiting", "Publish interrupted · checking HEAD on "+p.Name)
+		_, remote, checkErr := r.fetchHead(ctx, p, id)
+		if checkErr != nil {
+			return fmt.Errorf("confirm HEAD on %s: %w", p.Name, checkErr)
 		}
-		seen[p.ID] = id
-		if id == "" || id == current {
-			continue
-		}
-		r.mu.Lock()
-		e = r.importChecked(id, pack)
-		if e == nil {
-			e = r.db.Merge(id, r.cfg.Device, 0, false)
-		}
-		var conflicts *gitdb.ConflictPaths
-		if errors.As(e, &conflicts) {
-			r.conflictPaths = conflicts.Paths
-			r.conflict = id
-		}
-		r.mu.Unlock()
-		if e != nil {
-			return e
+		if remote == id {
+			return nil
 		}
 	}
+	return fmt.Errorf("%s did not confirm HEAD %.8s", p.Name, id)
+}
+
+func (r *Repo) pullHead(ctx context.Context, p Peer) (string, error) {
+	r.event("info", "Fetching from "+p.Address)
+	current, _ := r.Heads()
+	pack, id, err := r.fetchHead(ctx, p, current)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		r.event("info", p.Name+" has no commits")
+		return id, nil
+	}
+	if id == current {
+		r.event("done", fmt.Sprintf("%s up to date · %.8s", p.Name, id))
+		return id, nil
+	}
+	r.event("info", fmt.Sprintf("Fetched %.8s from %s · %d metadata bytes", id, p.Name, len(pack)))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err = ctx.Err(); err != nil {
+		return "", err
+	}
+	if err = r.importChecked(id, pack); err == nil {
+		err = r.db.Merge(id, r.cfg.Device, 0, false)
+	}
+	var conflicts *gitdb.ConflictPaths
+	if errors.As(err, &conflicts) {
+		r.conflicts.Store(conflicts)
+		r.conflict = id
+		r.peerWake.notify()
+	}
+	if err == nil {
+		var merged string
+		merged, err = r.db.Ref("HEAD")
+		if err == nil {
+			if merged != current {
+				r.event("result", fmt.Sprintf("Received HEAD %.8s from %s", id, p.Name))
+			}
+			r.registryHead.Store(&merged)
+			r.peerWake.notify()
+		}
+	}
+	return id, err
+}
+
+// Fetch and merge before publishing the common HEAD to the group. A manual
+// session stops on its first error. A wake also serves the remaining peers.
+func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched map[string]string, err error) {
+	r.event("info", fmt.Sprintf("Sync with %d selected peers", len(peers)))
+	start := time.Now()
+	defer func() {
+		if err == nil && len(matched) > 0 {
+			level := "result"
+			if bestEffort {
+				level = "detail" // The scheduled window reports its final outcome.
+			}
+			r.event(level, fmt.Sprintf("Git sync complete · %d peers · %s", len(matched), time.Since(start).Round(time.Millisecond)))
+		}
+	}()
+	matched = make(map[string]string)
+	seen := make(map[string]string)
+	var problems []error
+	for _, p := range peers {
+		id, e := r.pullHead(ctx, p)
+		if e != nil {
+			if !bestEffort || ctx.Err() != nil {
+				return matched, e
+			}
+			if !r.retryWindowConnection(ctx, p, e) {
+				problems = append(problems, fmt.Errorf("fetch from %s: %w", p.Name, e))
+			}
+			continue
+		}
+		seen[p.ID] = id
+	}
+	// Every selected peer already reported this commit. No pack or Git scan is needed.
+	current, _ := r.Heads()
+	for peerID, head := range seen {
+		if head == current {
+			matched[peerID] = head
+		}
+	}
+	if len(matched) == len(seen) {
+		r.requestPlan()
+		return matched, errors.Join(problems...)
+	}
+
 	r.mu.Lock()
 	id, e := r.db.Ref("HEAD")
 	var pack []byte
 	if e == nil {
-		e = r.planLocked()
+		if bestEffort {
+			e = r.planPendingLocked()
+		} else {
+			e = r.planLocked()
+		}
 	}
 	var publish []Peer
 	for _, p := range peers {
-		if seen[p.ID] != id {
+		if remote, ok := seen[p.ID]; ok && remote == id {
+			matched[p.ID] = id
+		} else if ok {
+			delete(matched, p.ID)
 			publish = append(publish, p)
 		}
 	}
@@ -258,29 +472,39 @@ func (r *Repo) sync(peers []Peer) (err error) {
 	}
 	r.mu.Unlock()
 	if e != nil {
-		return e
+		return matched, errors.Join(append(problems, e)...)
 	}
 	if id == "" {
-		return nil
+		return matched, errors.Join(problems...)
 	}
 	for _, p := range publish {
-		if _, _, e = r.request(r.ctx, p, "POST", "/v3/head", id, pack, 1024); e != nil {
-			return e
+		r.event("info", fmt.Sprintf("Serving Git HEAD %.8s to %s · %d metadata bytes", id, p.Name, len(pack)))
+		if e = r.publishHead(ctx, p, id, pack); e != nil {
+			e = fmt.Errorf("local HEAD %.8s, publish to %s: %w", id, p.Name, e)
+			if !bestEffort || ctx.Err() != nil {
+				return matched, e
+			}
+			if !r.retryWindowConnection(ctx, p, e) {
+				problems = append(problems, e)
+			}
+			continue
 		}
+		matched[p.ID] = id
 		r.event("done", "Published to "+p.Address)
 	}
-	return nil
+	return matched, errors.Join(problems...)
 }
-func (r *Repo) Conflict() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.conflict != "" }
+func (r *Repo) Conflict() bool { return r.conflicts.Load() != nil }
 func (r *Repo) ConflictFiles() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.conflictPaths...)
+	if c := r.conflicts.Load(); c != nil {
+		return slices.Clone(c.Paths)
+	}
+	return nil
 }
 func (r *Repo) NoteVersions(p string) (string, string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !slices.Contains(r.conflictPaths, p) {
+	if !slices.Contains(r.ConflictFiles(), p) {
 		return "", "", errors.New("select a conflicting path")
 	}
 	if _, blob := FileType(p); blob {
@@ -302,10 +526,10 @@ func (r *Repo) ResolveEdited(side int, edits map[string][]byte) error {
 	}
 	for path, data := range edits {
 		_, blob := FileType(path)
-		if blob || !slices.Contains(r.conflictPaths, path) {
+		if blob || !slices.Contains(r.ConflictFiles(), path) {
 			return errors.New("edit a conflicting note")
 		}
-		if _, ptr, e := parseNode(data); ptr || e != nil {
+		if _, ptr, e := parseNode(path, data); ptr || e != nil {
 			return errors.New("invalid merged note")
 		}
 	}
@@ -313,14 +537,23 @@ func (r *Repo) ResolveEdited(side int, edits map[string][]byte) error {
 		return e
 	}
 	r.conflict = ""
-	r.conflictPaths = nil
+	r.conflicts.Store(nil)
+	head, err := r.db.Ref("HEAD")
+	if err != nil {
+		return err
+	}
+	r.registryHead.Store(&head)
 	r.revision.Add(1)
-	r.event("done", "Resolved Git conflict")
+	r.event("result", "Resolved Git conflict")
 	return r.planLocked()
 }
 
-// Remember the most recent explicit selection. Reconnects use this group only.
+// Keep the owner’s peer selection for the next manual sync.
 func (r *Repo) remember(group []Peer) error {
+	cfg := r.Config()
+	if slices.EqualFunc(cfg.Session, group, func(id string, p Peer) bool { return id == p.ID && slices.Contains(cfg.Peers, p) }) {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := r.cfg
@@ -339,64 +572,4 @@ func (r *Repo) remember(group []Peer) error {
 		c.Session = append(c.Session, p.ID)
 	}
 	return r.saveCfg(c)
-}
-func (r *Repo) watchConnections() {
-	ticker := time.NewTicker(20 * time.Second)
-	defer ticker.Stop()
-	previous := ""
-	online := false
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		c := r.Config()
-		key := strings.Join(c.Session, ",")
-		if key != previous {
-			online = false
-			previous = key
-		}
-		if len(c.Session) == 0 {
-			continue
-		}
-		var group []Peer
-		for _, id := range c.Session {
-			for _, p := range c.Peers {
-				if p.ID == id {
-					group = append(group, p)
-					break
-				}
-			}
-		}
-		if len(group) != len(c.Session) {
-			continue
-		}
-		ready := true
-		for _, p := range group {
-			ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
-			_, _, e := r.request(ctx, p, "GET", "/v3/tip", "", nil, 0)
-			cancel()
-			if e != nil {
-				ready = false
-				break
-			}
-		}
-		if !ready {
-			if online {
-				r.event("waiting", "Session peer disconnected")
-			}
-			online = false
-			continue
-		}
-		if online || !r.session.TryLock() {
-			continue
-		}
-		if strings.Join(r.Config().Session, ",") == key && !r.Conflict() {
-			r.event("info", "Session peers reachable")
-			_ = r.sync(group)
-		}
-		online = true
-		r.session.Unlock()
-	}
 }

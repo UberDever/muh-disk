@@ -7,13 +7,14 @@ flowchart LR
     peer["Peer replicas"]
     archive["Plain archive directory"]
     subgraph replica["One replica"]
-        git["Git worktree and file nodes"]
+        git["Bare Git registry"]
         sync["Sync loop"]
         transfer["IPFS transfer"]
         store["Local blob files"]
         gc["Manual GC"]
         ttl["Scheduled TTL job"]
         sync <--> git
+        job["Android sync window"] --> sync
         sync --> transfer
         transfer --> store
         gc --> git
@@ -28,10 +29,11 @@ flowchart LR
 
 | State per replica | Contents |
 |---|---|
-| Git repository on disk | Inline files, file nodes, history, and the local branch tip (`HEAD`). A file node records path, MIME type, size, and content hash. |
+| Git repository on disk | Inline files, file nodes, history, and the local branch tip (`HEAD`). The Git tree supplies the path. Its `muh-sexpr` blob pointer holds the SHA-256, byte size, MIME type, and chunk manifest CID. |
 | Local checkpoint on disk | `OLD_HEAD` is a private Git ref. It identifies the last commit for which this replica has every required blob. |
-| Local files on disk | The replica keeps each completed blob at its local path. Downloads use `.tmp` until verification. Local additions stay available until commit. |
-| Local settings on disk | Repository path, peer configuration, and any TTL schedule and archive path for this device. |
+| Local files on disk | The replica keeps each completed blob at its local path. Downloads use a sibling temporary file until verification. Local additions stay available until commit. |
+| Local settings on disk | Repository path, peer configuration, UTC sync schedule, last completed window, TTL limit, archive folder, and next archive run on this device. |
+| Local blob records on disk | A verified blob's identity, when it arrived on this device, and the paths the app can use to serve it. The replica records locally removed blobs for manual GC. |
 | Memory during sync | Target commit ID, remaining work, and active transfer paths. The next sync rebuilds this state. |
 
 At the start of sync, copy the accepted commit ID into memory as the target. On first sync, read every file node at the target commit. On later syncs, compare the two trees with `git diff --name-status OLD_HEAD <target>`.
@@ -43,4 +45,4 @@ Compare entries by path, byte size, and content hash. Two photos can have the sa
 - `local − HEAD` lists local entries eligible for manual GC after the checks in UC3.
 
 A change to MIME type alone updates the node in Git. The replica can reuse the verified bytes.
-After all required blobs reach disk, atomically set `OLD_HEAD` to the target captured at the start. Manual GC reclaims unused bytes later. See the [use cases](use-cases.md) and [replica interactions](sequences.md).
+After all required blobs reach disk, atomically set `OLD_HEAD` to the target captured at the start. Manual GC reclaims unused bytes later. See the [use cases](use-cases.md), [replica interactions](sequences.md), and [file review states](file-states.md).

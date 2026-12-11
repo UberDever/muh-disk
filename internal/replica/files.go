@@ -1,7 +1,6 @@
 package replica
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +17,6 @@ import (
 	mh "github.com/multiformats/go-multihash"
 )
 
-const nodePrefix = "\x00muh-disk/blob/1\n"
 const chunkSize = 256 << 10
 const noteLimit = 1 << 20
 
@@ -32,9 +30,18 @@ type File struct {
 }
 
 func safePath(p string) bool {
-	return p != "" && p != "." && p != ".." && utf8.ValidString(p) && len(p) <= 2048 && path.Clean(p) == p && !path.IsAbs(p) && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00\r\n") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.git/")
+	for _, name := range strings.Split(p, "/") {
+		if transferTempName(name) {
+			return false
+		}
+	}
+	return p != "" && p != "." && p != ".." && utf8.ValidString(p) && len(p) <= 2048 && path.Clean(p) == p && !path.IsAbs(p) && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00\r\n") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.git/") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.muh-disk/")
 }
 func atomicWrite(p string, b []byte) error {
+	return atomicPublish(p, b, installTemp)
+}
+
+func atomicPublish(p string, b []byte, publish func(string, string) error) error {
 	f, e := os.CreateTemp(filepath.Dir(p), ".write-*")
 	if e != nil {
 		return e
@@ -49,7 +56,7 @@ func atomicWrite(p string, b []byte) error {
 		e = ce
 	}
 	if e == nil {
-		e = installTemp(f.Name(), p)
+		e = publish(f.Name(), p)
 	}
 	return e
 }
@@ -83,58 +90,61 @@ func putBlock(dir string, b []byte) (string, error) {
 	}
 	return id, atomicWrite(p, b)
 }
-func parseNode(b []byte) (Node, bool, error) {
-	var n Node
-	if !bytes.HasPrefix(b, []byte(nodePrefix)) {
-		if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 || len(b) > noteLimit {
-			return n, false, errors.New("invalid inline note")
-		}
-		return n, false, nil
-	}
-	e := json.Unmarshal(b[len(nodePrefix):], &n)
-	if _, err := hex.DecodeString(n.SHA256); err != nil || len(n.SHA256) != 64 || n.Size < 0 || !validID(n.Manifest) {
-		return n, true, errors.New("invalid file node")
-	}
-	return n, true, e
-}
-func encodeBlob(dir, p string, src io.Reader) ([]byte, error) {
+
+const manifestLimit = 8 << 20
+
+// The wire manifest is the same JSON array of raw CIDs used by preview 4.
+// Shared folders only hash chunks. A private legacy replica also saves them.
+func describeBlob(p string, src io.Reader, legacyBlocks string) (Node, []byte, error) {
 	h := sha256.New()
 	reader := io.TeeReader(src, h)
 	typ, _ := FileType(p)
 	n := Node{MIME: typ}
-	blocks := []string{}
+	ids := []string{}
 	buf := make([]byte, chunkSize)
 	for {
 		count, e := io.ReadFull(reader, buf)
 		if e != nil && e != io.EOF && e != io.ErrUnexpectedEOF {
-			return nil, e
+			return Node{}, nil, e
 		}
 		if count > 0 {
-			id, err := putBlock(dir, buf[:count])
-			if err != nil {
-				return nil, err
+			var id string
+			if legacyBlocks == "" {
+				id = blockID(buf[:count])
+			} else {
+				var err error
+				if id, err = putBlock(legacyBlocks, buf[:count]); err != nil {
+					return Node{}, nil, err
+				}
 			}
-			blocks = append(blocks, id)
+			ids = append(ids, id)
 			n.Size += int64(count)
+			if len(ids)*(len(id)+3)+1 > manifestLimit {
+				return Node{}, nil, errors.New("blob manifest exceeds 8 MiB")
+			}
 		}
 		if e != nil {
 			break
 		}
 	}
-	manifest, e := json.Marshal(blocks)
-	if e != nil {
-		return nil, e
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return Node{}, nil, err
 	}
-	if len(manifest) > 8<<20 {
-		return nil, errors.New("blob manifest exceeds 8 MiB")
-	}
-	n.Manifest, e = putBlock(dir, manifest)
-	if e != nil {
-		return nil, e
-	}
+	n.Manifest = blockID(raw)
 	n.SHA256 = hex.EncodeToString(h.Sum(nil))
-	b, e := json.Marshal(n)
-	return append([]byte(nodePrefix), b...), e
+	return n, raw, nil
+}
+
+func encodeBlob(dir, p string, src io.Reader) ([]byte, error) {
+	n, raw, err := describeBlob(p, src, dir)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = putBlock(dir, raw); err != nil {
+		return nil, err
+	}
+	return marshalNode(n)
 }
 func readLimit(r io.Reader, max int64) ([]byte, error) {
 	b, e := io.ReadAll(io.LimitReader(r, max+1))

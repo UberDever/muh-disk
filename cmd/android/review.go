@@ -3,22 +3,34 @@
 package main
 
 import (
-	"errors"
 	"fmt"
+	"sort"
+	"time"
+
+	"gioui.org/op"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
-	"gioui.org/x/explorer"
+
 	"github.com/UberDever/muh-disk/internal/replica"
-	"sort"
-	"strings"
 )
 
 func (p *panel) commitRows(r *replica.Repo) {
-	p.reviewRefresh()
+	p.addButton("stage-all", "Stage all", func() { p.action(r.SelectAll) })
+	p.navButton("browse", "Browse", func() { p.goTo("Browse"); p.showFolder("") })
+	n := r.SelectionCount()
+	p.label(fmt.Sprintf("%d selected · %d submitted", n, r.StagedCount()))
+	if n > 0 {
+		p.addButton("submit", "Submit", func() { p.action(r.SubmitSelection) })
+		p.addButton("cancel-selection", "Cancel selection", func() { p.action(r.ClearSelection) })
+	}
 	cfg := r.Config()
 	p.label("Session peers")
 	for _, peer := range cfg.Peers {
-		p.check("peer/"+peer.ID, peer.Name+" · "+peer.Address)
+		id := "peer/" + peer.ID
+		if p.sessionPeers[id] == nil {
+			p.sessionPeers[id] = new(widget.Bool)
+		}
+		p.rows = append(p.rows, material.CheckBox(p.th, p.sessionPeers[id], peer.Name+" · "+peer.Address).Layout)
 	}
 	if len(cfg.Peers) == 0 {
 		p.label("No peers configured. You can commit offline.")
@@ -26,14 +38,20 @@ func (p *panel) commitRows(r *replica.Repo) {
 	chosen := func() []replica.Peer {
 		var peers []replica.Peer
 		for _, a := range cfg.Peers {
-			if v := p.selects["peer/"+a.ID]; v != nil && v.Value {
+			if v := p.sessionPeers["peer/"+a.ID]; v != nil && v.Value {
 				peers = append(peers, a)
 			}
 		}
 		return peers
 	}
-	p.addButton("commit", "Commit staged files + sync", func() { ps := chosen(); p.action(func() error { return r.CommitSync(ps) }) })
-	p.addButton("sync", "Sync selected peers", func() { ps := chosen(); p.action(func() error { return r.Sync(ps) }) })
+	p.addButton("commit", "Commit staged files + sync", func() {
+		peers := chosen()
+		p.action(func() error { return r.CommitSync(peers) })
+	})
+	p.addButton("sync", "Sync selected peers", func() {
+		peers := chosen()
+		p.action(func() error { return r.Sync(peers) })
+	})
 	if r.Conflict() {
 		p.label("Git conflict")
 		for _, path := range r.ConflictFiles() {
@@ -59,7 +77,8 @@ func (p *panel) commitRows(r *replica.Repo) {
 			}
 		}
 		if len(p.mergeEditors) > 0 {
-			p.addButton("resolveEdited", "Save edited notes and keep other conflicts local", func() {
+			p.label("Saving keeps your local version of the other conflicts.")
+			p.addButton("resolveEdited", "Save merged notes", func() {
 				ps := chosen()
 				edits := map[string][]byte{}
 				for k, ed := range p.mergeEditors {
@@ -87,112 +106,6 @@ func (p *panel) commitRows(r *replica.Repo) {
 			})
 		}
 	}
-	p.label("Add a file")
-	p.input(&p.filePath, "Repository path · e.g. photos/sea.jpg")
-	p.addButton("import", "Choose file to import", func() {
-		path := strings.TrimSpace(p.filePath.Text())
-		if path == "" {
-			p.log("error", "Enter the destination path before choosing a file")
-			return
-		}
-		p.action(func() error {
-			f, e := p.picker.ChooseFile(".muh-any")
-			if errors.Is(e, explorer.ErrUserDecline) {
-				return nil
-			}
-			if e != nil {
-				return e
-			}
-			defer f.Close()
-			return r.Add(path, f)
-		})
-	})
-	p.input(&p.note, "Note text")
-	p.addButton("note", "Add note to review", func() {
-		path := strings.TrimSpace(p.filePath.Text())
-		text := p.note.Text()
-		_, blob := replica.FileType(path)
-		if blob {
-			p.log("error", "Use a note path such as notes/day.md")
-			return
-		}
-		p.action(func() error { return r.Add(path, strings.NewReader(text)) })
-	})
-	p.label("Files")
-	files := append([]replica.File(nil), p.review...)
-	var keys []string
-	for _, f := range files {
-		keys = append(keys, f.Path)
-	}
-	p.controls("file/", keys, []string{"path", "size", "state"}, []string{"none", "kind", "state"})
-	group := func(f replica.File) string {
-		switch p.groupMode {
-		case 1:
-			return f.Kind
-		case 2:
-			return f.State
-		}
-		return ""
-	}
-	sort.SliceStable(files, func(i, j int) bool {
-		a, b := files[i], files[j]
-		if group(a) != group(b) {
-			return group(a) < group(b)
-		}
-		if p.sortMode == 1 && a.Size != b.Size {
-			return a.Size > b.Size
-		}
-		if p.sortMode == 2 && a.State != b.State {
-			return a.State < b.State
-		}
-		return a.Path < b.Path
-	})
-	for _, action := range []string{"Stage", "Discard", "Git remove"} {
-		p.addButton("fileAction"+action, action, func() {
-			paths := p.selected("file/")
-			if len(paths) == 0 {
-				p.log("waiting", "Select files first")
-				return
-			}
-			if action == "Discard" {
-				p.confirm = "discard"
-				return
-			}
-			p.action(func() error { return r.Mark(paths, action) })
-		})
-	}
-	if p.confirm == "discard" {
-		p.addButton("discardok", "Confirm discard of selected drafts", func() {
-			paths := p.selected("file/")
-			p.confirm = ""
-			p.action(func() error { return r.Mark(paths, "Discard") })
-		})
-	}
-	p.addButton("export", "Save selected file to device", func() {
-		paths := p.selected("file/")
-		if len(paths) != 1 {
-			p.log("waiting", "Select one file to save")
-			return
-		}
-		name := paths[0]
-		p.action(func() error {
-			w, e := p.picker.CreateFile(name)
-			if e != nil {
-				return e
-			}
-			e = r.Read(name, w)
-			end := w.Close()
-			return errors.Join(e, end)
-		})
-	})
-	last := ""
-	for _, f := range files {
-		if h := group(f); h != last {
-			p.label(h)
-			last = h
-		}
-		p.check("file/"+f.Path, fmt.Sprintf("%s · %s · %s · %s", f.Path, f.Kind, f.State, sizeText(f.Size)))
-	}
 }
 func sizeText(n int64) string {
 	if n >= 1<<20 {
@@ -203,8 +116,17 @@ func sizeText(n int64) string {
 	}
 	return fmt.Sprintf("%d B", n)
 }
-func (p *panel) transferRows(r *replica.Repo) {
-	jobs := r.Transfers()
+func (p *panel) transferRows(g G, r *replica.Repo) {
+	if jobs, ok := r.TryTransfers(); ok {
+		p.transferView = jobs
+	} else {
+		g.Execute(op.InvalidateCmd{At: g.Now.Add(200 * time.Millisecond)})
+		if p.transferView == nil {
+			p.label("Reading transfer status…")
+			return
+		}
+	}
+	jobs := p.transferView
 	if len(jobs) == 0 {
 		p.label("No blob transfers")
 		return
@@ -215,7 +137,10 @@ func (p *panel) transferRows(r *replica.Repo) {
 	}
 	p.controls("job/", keys, []string{"path", "size", "progress"}, []string{"none", "state"})
 	for _, a := range []string{"Retry", "Cancel"} {
-		p.addButton("jobAction"+a, a, func() { r.Control(p.selected("job/"), a == "Retry") })
+		p.addButton("jobAction"+a, a, func() {
+			paths := p.selected("job/")
+			p.action(func() error { r.Control(paths, a == "Retry"); return nil })
+		})
 	}
 	sort.SliceStable(jobs, func(i, j int) bool {
 		a, b := jobs[i], jobs[j]
@@ -238,9 +163,6 @@ func (p *panel) transferRows(r *replica.Repo) {
 		}
 		p.check("job/"+j.Path, fmt.Sprintf("%s · %s · %s / %s", j.Path, j.State, sizeText(j.Done), sizeText(j.Size)))
 		p.rows = append(p.rows, material.ProgressBar(p.th, fraction(j)).Layout)
-		if j.Error != "" {
-			p.label(j.Error)
-		}
 	}
 }
 func fraction(j replica.Transfer) float32 {
