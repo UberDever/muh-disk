@@ -98,10 +98,21 @@ def install_fixture(role, temp, apk):
 
 def inspect(role):
     folder = f"/storage/emulated/0/{role}"
-    raw = shell(role, f"cd {folder} && sha256sum note.txt photo.jpg 2>/dev/null; cd {folder}/.muh-disk/registry.git && cat HEAD && cat refs/heads/master; cat refs/muh-disk/complete", check=False)
+    raw = shell(role, f"""
+        cd {folder} || exit 1
+        sha256sum note.txt photo.jpg 2>/dev/null
+        cd .muh-disk/registry.git || exit 1
+        head=$(cat HEAD) || exit 1
+        echo "$head"
+        case "$head" in
+            "ref: refs/heads/"*) cat "${{head#ref: }}" ;;
+        esac
+        cat refs/muh-disk/complete
+    """, check=False)
     hashes = dict((path, digest) for digest, path in re.findall(r"^([0-9a-f]{64})\s+(note.txt|photo.jpg)$", raw, re.MULTILINE))
     refs = re.findall(r"^([0-9a-f]{40})$", raw, re.MULTILINE)
-    return {"hashes": hashes, "refs": refs, "head_ref": "ref: refs/heads/master" in raw, "power": asleep(role)}
+    branch = re.search(r"^ref: (refs/heads/[^\s]+)$", raw, re.MULTILINE)
+    return {"hashes": hashes, "refs": refs, "head_ref": branch and branch[1], "power": asleep(role)}
 
 
 def run(apk, report):

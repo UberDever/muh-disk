@@ -40,10 +40,18 @@ jobs:
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           export PKG_CONFIG_LIBDIR="$PWD/build/cache/prefix-linux-amd64/lib/pkgconfig"
           export TEST_REVISION="$(git rev-parse HEAD)"
-          mkdir -p "$RUNNER_TEMP/sleep-report"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/sleep-report"
           adb start-server
+          sdk_bin=$(dirname "$(command -v sdkmanager)")
           for role in sender receiver; do
-            echo no | avdmanager create avd --name "$role" --package 'system-images;android-35;google_apis;x86_64'
+            avd="$ANDROID_AVD_HOME/$role.avd"
+            "$sdk_bin/avdmanager" create avd --force --name "$role" --path "$avd" --device pixel_2 --package 'system-images;android-35;google_apis;x86_64' <<< no
+            test -s "$avd/config.ini"
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd" > "$ANDROID_AVD_HOME/$role.ini"
+            emulator -list-avds | grep -Fx "$role"
           done
           emulator -avd sender -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -no-audio -gpu software -cores 2 -memory 2048 >"$RUNNER_TEMP/sleep-report/sender-boot.txt" 2>&1 &
           sender_pid=$!
