@@ -12,3 +12,7 @@
 - (#sync #evidence) Manual-retry. At 02:51 UTC the phone committed three removals. The tablet address refused both the initial sync and the retry at 02:52. Two audio transfers followed canceled removals. Neither export confirms receipt. In the 0.3.16 test, both audio payloads and the receiving Git checkpoint matched after retry.
 - (#devlog #decision) Consolidate. Link to (11.12.26, 7) "History". At the owner's request, remove the previous worklog from the branch. Keep decisions, evidence and pending tasks here.
 - (#android #experiment) Emulator-setup. Link to (11.12.26, 6) "Sleeping-peers". Two Android 17 software emulators repeatedly restarted system services during setup. The runner lacked hardware acceleration. A shared sleep window and file delivery remain unverified.
+- [ ] (#android #ui) Attach. Rename “Open existing folder” to “Attach repository”.
+- [ ] (#peers #mime) File-types. Let the owner configure MIME types only when creating a repository. Use the 0.2 defaults. During pairing, require an exact match between the repositories’ MIME rules so both replicas classify each file the same way, as a note or a blob.
+- [ ] (#android #ui #gc) Settings. Rename “Repository info” to “Repository settings” and move garbage collection there.
+- [ ] (#android #ui) Redesign. Use Windows Phone as the design reference. Wait for the owner's UI details before starting.
