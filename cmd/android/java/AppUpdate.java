@@ -13,9 +13,6 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -29,6 +26,8 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class AppUpdate extends ContentProvider {
     private static final String APK = "muh-disk.apk";
@@ -44,17 +43,52 @@ public final class AppUpdate extends ContentProvider {
         return conn;
     }
 
-    private static JSONObject latest() throws Exception {
-        HttpURLConnection conn = connect("https://api.github.com/repos/" + REPO + "/releases/latest");
-        try (InputStream input = conn.getInputStream()) {
+    private static final String RELEASES = "https://github.com/" + REPO + "/releases/";
+    private static final Pattern TAG_URL = Pattern.compile(Pattern.quote(RELEASES + "tag/") + "(v[0-9]+\\.[0-9]+\\.[0-9]+)");
+    private static final Pattern APK_SUM = Pattern.compile("(?m)^([a-fA-F0-9]{64}) [ *]muh-disk\\.apk\\r?$");
+
+    private static IOException httpError(String resource, int status) {
+        return new IOException("GitHub returned HTTP " + status + " for " + resource);
+    }
+
+    static String latest() throws IOException {
+        HttpURLConnection conn = connect(RELEASES + "latest");
+        conn.setInstanceFollowRedirects(false);
+        try {
+            int status = conn.getResponseCode();
+            if (status < 300 || status >= 400) throw httpError("latest release", status);
+            String location = conn.getHeaderField("Location");
+            if (location != null) {
+                Matcher match = TAG_URL.matcher(new URL(conn.getURL(), location).toString());
+                if (match.matches()) return match.group(1);
+            }
+            throw new IOException("GitHub returned an unexpected release link");
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static InputStream response(HttpURLConnection conn, String name) throws IOException {
+        int status = conn.getResponseCode();
+        if (status != HttpURLConnection.HTTP_OK) throw httpError(name, status);
+        return conn.getInputStream();
+    }
+
+    private static String checksum(String tag) throws IOException {
+        HttpURLConnection conn = connect(RELEASES + "download/" + tag + "/SHA256SUMS");
+        try (InputStream input = response(conn, "SHA256SUMS")) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
+            byte[] buf = new byte[1024];
             int n;
             while ((n = input.read(buf)) != -1) {
-                if (out.size() + n > 1024 * 1024) throw new IOException("Release description too large");
+                if (out.size() + n > 16384) throw new IOException("Release checksum file too large");
                 out.write(buf, 0, n);
             }
-            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+            Matcher m = APK_SUM.matcher(new String(out.toByteArray(), StandardCharsets.US_ASCII));
+            if (!m.find()) throw new IOException("Missing APK checksum for " + tag);
+            String hash = m.group(1);
+            if (m.find()) throw new IOException("Duplicate APK checksum for " + tag);
+            return hash;
         } finally {
             conn.disconnect();
         }
@@ -62,60 +96,51 @@ public final class AppUpdate extends ContentProvider {
 
     // Called on the app's action worker after the user taps Update app.
     public static String check(Context ctx) throws Exception {
-        JSONObject release = latest();
-        String tag = release.getString("tag_name");
-        if (!tag.matches("v[0-9]+\\.[0-9]+\\.[0-9]+")) throw new IOException("Unexpected release tag");
+        String tag = latest();
         PackageManager pm = ctx.getPackageManager();
         PackageInfo installed = pm.getPackageInfo(ctx.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
         if (tag.equals("v" + installed.versionName)) return "Already running " + tag;
-        JSONArray assets = release.getJSONArray("assets");
-        for (int i = 0; i < assets.length(); i++) {
-            JSONObject asset = assets.getJSONObject(i);
-            if (!APK.equals(asset.getString("name"))) continue;
-            if (!pm.canRequestPackageInstalls()) {
-                ctx.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + ctx.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                return "Allow installs from muh disk, then tap Update app again";
-            }
-            File tmp = File.createTempFile("update-", ".apk", ctx.getCacheDir());
-            try {
-                download(tag, asset, tmp);
-                PackageInfo apk = pm.getPackageArchiveInfo(tmp.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
-                if (apk == null || !installed.packageName.equals(apk.packageName) ||
-                        !tag.equals("v" + apk.versionName) || apk.signingInfo == null ||
-                        !Arrays.equals(installed.signingInfo.getApkContentsSigners(), apk.signingInfo.getApkContentsSigners())) {
-                    throw new IOException("Release package or signature does not match muh disk");
-                }
-                if (apk.getLongVersionCode() <= installed.getLongVersionCode()) return "Installed version is current";
-                Files.move(tmp.toPath(), new File(ctx.getCacheDir(), APK).toPath(), StandardCopyOption.ATOMIC_MOVE);
-                ctx.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri(ctx), MIME)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
-                return "Opened Android installer for " + tag;
-            } finally {
-                tmp.delete();
-            }
+        if (!pm.canRequestPackageInstalls()) {
+            ctx.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + ctx.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Allow installs from muh disk, then tap Update app again";
         }
-        throw new IOException("The latest release has no " + APK);
+        File tmp = File.createTempFile("update-", ".apk", ctx.getCacheDir());
+        try {
+            download(tag, tmp);
+            PackageInfo apk = pm.getPackageArchiveInfo(tmp.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
+            if (apk == null || !installed.packageName.equals(apk.packageName) ||
+                    !tag.equals("v" + apk.versionName) || apk.signingInfo == null ||
+                    !Arrays.equals(installed.signingInfo.getApkContentsSigners(), apk.signingInfo.getApkContentsSigners())) {
+                throw new IOException("Release package or signature does not match muh disk");
+            }
+            if (apk.getLongVersionCode() <= installed.getLongVersionCode()) return "Installed version is current";
+            Files.move(tmp.toPath(), new File(ctx.getCacheDir(), APK).toPath(), StandardCopyOption.ATOMIC_MOVE);
+            ctx.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri(ctx), MIME)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            return "Opened Android installer for " + tag;
+        } finally {
+            tmp.delete();
+        }
     }
 
-    private static void download(String tag, JSONObject asset, File tmp) throws Exception {
-        long size = asset.getLong("size");
-        if (size <= 0 || size > MAX_APK) throw new IOException("Unexpected APK size");
+    static void download(String tag, File tmp) throws Exception {
+        String expected = checksum(tag);
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
-        HttpURLConnection conn = connect("https://github.com/" + REPO + "/releases/download/" + tag + "/" + APK);
-        try (InputStream input = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
+        HttpURLConnection conn = connect(RELEASES + "download/" + tag + "/" + APK);
+        try (InputStream input = response(conn, APK); FileOutputStream out = new FileOutputStream(tmp)) {
             long count = 0;
             byte[] buf = new byte[65536];
             int n;
             while ((n = input.read(buf)) != -1) {
                 count += n;
-                if (count > size) throw new IOException("APK larger than release asset");
+                if (count > MAX_APK) throw new IOException("Release APK exceeds size limit");
                 out.write(buf, 0, n);
                 hash.update(buf, 0, n);
             }
-            StringBuilder digest = new StringBuilder("sha256:");
+            StringBuilder digest = new StringBuilder(64);
             for (byte b : hash.digest()) digest.append(String.format(java.util.Locale.ROOT, "%02x", b));
-            if (count != size || !digest.toString().equals(asset.getString("digest"))) {
+            if (count == 0 || !digest.toString().equalsIgnoreCase(expected)) {
                 throw new IOException("Downloaded APK failed verification");
             }
         } finally {
