@@ -37,3 +37,17 @@ The 0.3.15 ZIP contains the current and rotated device logs. Identity, settings 
 - Write selected diagnostic fields. Exclude private keys, credentials, note contents and blob data.
 
 Acceptance check: export from two paired replicas after log rotation, with one listener offline. Match each peer by public fingerprint and compare settings and checkpoints using the snapshots alone. Verify that the ZIP still contains the retained logs and contains no private keys or file payloads.
+
+## Investigate sync failures on 11 December 2026
+
+Both replicas ran 0.3.15. Times below are UTC. Each scheduled window lasted ten minutes.
+
+| Window | Phone | Tablet |
+| --- | --- | --- |
+| 00:00 | Job started at 02:33:45. | Job started at 02:43:45. Both missed the window. |
+| 03:00 | Logged serving the committed HEAD at 03:04:37. The scheduled job started at 03:54:59. | Started at 03:02:32. Requested HEAD at 03:03:05. Timed out waiting for HTTP headers at 03:04:35 and closed the repository with over five minutes left. |
+| 06:00 | Job started at 06:59:41. | Started at 06:02:32. Six probes timed out through 06:05:14. The export contains no completion event for this attempt. |
+
+- **Scheduled retry.** Trace the HTTP response-header timeout through `retryWindowConnection`. Test a peer that answers after the first request expires while the window is still open. Verify a fresh request, successful checkout, and a single final outcome. The serving event two seconds after timeout does not establish delivery.
+- **Late starts and missing outcome.** Determine why Android delayed the phone at all three windows and what ended the tablet’s 06:00 attempt. Compare job deadlines, actual starts, stop reasons and battery policy. Repeat with two sleeping replicas and Unrestricted battery use on both. The device exports do not establish the battery setting or a VPN cause.
+- **Manual sync and blobs.** At 02:51 the phone committed three paths locally. Its first sync and its 02:52 retry received connection refused from the tablet’s saved address. Two audio-file transfers also reported errors. Check whether the tablet listener was available at those times, then verify the receiving HEAD and file hashes after a retry. The exports do not confirm receipt.
