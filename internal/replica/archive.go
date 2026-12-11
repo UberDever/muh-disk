@@ -161,7 +161,7 @@ func (r *Repo) archiveFiles(ctx context.Context, cfg Config, now int64, next *in
 		if !safePath(p) {
 			return fmt.Errorf("invalid repository path %q", p)
 		}
-		if _, blob := FileType(p); blob {
+		if _, blob := r.FileType(p); blob {
 			paths = append(paths, p)
 		}
 	}
@@ -182,7 +182,7 @@ func (r *Repo) archiveFiles(ctx context.Context, cfg Config, now int64, next *in
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n, _, err := parseNode(p, entries[p])
+		n, _, err := r.parseNode(p, entries[p])
 		if err == nil {
 			var since int64
 			since, err = r.archiveResidence(ctx, src, p, n)
@@ -270,7 +270,7 @@ func (r *Repo) commitArchive(ctx context.Context, cfg Config, cutoff int64, veri
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if _, draft := r.drafts[p]; draft || !sameNode(p, entries[p], copy.node) {
+		if _, draft := r.drafts[p]; draft || !r.sameNode(p, entries[p], copy.node) {
 			r.event("warning", "Kept changed registry entry · "+p)
 			continue
 		}

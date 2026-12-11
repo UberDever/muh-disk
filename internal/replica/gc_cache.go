@@ -82,7 +82,7 @@ func (r *Repo) gcReachable(work *os.Root, caches []gcCache, entries map[string][
 		}
 	}
 	mark := func(p string, data []byte) error {
-		n, blob, err := parseNode(p, data)
+		n, blob, err := r.parseNode(p, data)
 		if err != nil || !blob {
 			return err
 		}
@@ -229,7 +229,7 @@ func (r *Repo) gcManifest(work *os.Root, caches []gcCache, p string, n Node) []b
 			return nil
 		}
 		defer f.Close()
-		got, raw, err := describeBlob(p, f, "")
+		got, raw, err := r.describeBlob(p, f, "")
 		if err == nil && got == n {
 			return raw
 		}

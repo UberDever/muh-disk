@@ -19,11 +19,14 @@ import (
 
 // Build the registry before exposing it under its permanent name. A legacy
 // replica keeps its original private copy if the import fails.
-func prepareStore(private, store string) error {
+func prepareStore(private, store string, create []mimePolicy) error {
 	_, legacyErr := os.Stat(filepath.Join(private, "registry.git", "HEAD"))
 	migrationID := digest([]byte(private))
 
 	if st, err := os.Lstat(store); err == nil {
+		if len(create) > 0 {
+			return errors.New("repository already exists; use Attach repository")
+		}
 		if legacyErr == nil {
 			marker, err := os.ReadFile(filepath.Join(store, "migration-source"))
 			if err != nil || string(marker) != migrationID {
@@ -75,6 +78,14 @@ func prepareStore(private, store string) error {
 			return err
 		}
 	}
+	if len(create) > 0 {
+		if legacyErr == nil {
+			return errors.New("cannot change MIME rules during migration")
+		}
+		if err = os.WriteFile(filepath.Join(tmp, "mime-rules"), []byte(create[0].rules), 0600); err != nil {
+			return err
+		}
+	}
 	return os.Rename(tmp, store)
 }
 
@@ -105,6 +116,7 @@ func (r *Repo) restoreReviewFiles() error {
 }
 
 type treeSnapshot struct {
+	mimePolicy
 	choices  map[string]choice
 	head     string
 	entries  map[string][]byte
@@ -115,6 +127,7 @@ type treeSnapshot struct {
 func (r *Repo) snapshot() (s treeSnapshot, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	s.mimePolicy = r.mimePolicy
 	s.choices = r.choices
 	s.head, err = r.db.Ref("HEAD")
 	if err != nil {
@@ -143,7 +156,7 @@ func (r *Repo) checkoutBaseline() (map[string]string, error) {
 
 // Recognize a completed local commit even if the app stopped before saving
 // the checkout baseline and clearing its review.
-func recordStaged(baseline map[string]string, entries map[string][]byte, drafts map[string]Draft) error {
+func (r mimePolicy) recordStaged(baseline map[string]string, entries map[string][]byte, drafts map[string]Draft) error {
 	for p, d := range drafts {
 		if !d.Staged {
 			continue
@@ -154,7 +167,7 @@ func recordStaged(baseline map[string]string, entries map[string][]byte, drafts 
 				delete(baseline, p)
 			}
 		} else if !d.Remove && ok && bytes.Equal(b, d.Data) {
-			id, err := contentID(p, b)
+			id, err := r.contentID(p, b)
 			if err != nil {
 				return err
 			}
@@ -164,8 +177,8 @@ func recordStaged(baseline map[string]string, entries map[string][]byte, drafts 
 	return nil
 }
 
-func contentID(p string, b []byte) (string, error) {
-	n, blob, err := parseNode(p, b)
+func (r mimePolicy) contentID(p string, b []byte) (string, error) {
+	n, blob, err := r.parseNode(p, b)
 	if blob {
 		return n.SHA256, err
 	}
@@ -239,7 +252,7 @@ func (s treeSnapshot) state(p, id string) (string, error) {
 		if d.Remove {
 			return Removed, nil
 		}
-		staged, err := contentID(p, d.Data)
+		staged, err := s.contentID(p, d.Data)
 		if err != nil {
 			return "", err
 		}
@@ -253,7 +266,7 @@ func (s treeSnapshot) state(p, id string) (string, error) {
 		}
 		return Unstaged, nil
 	}
-	want, err := contentID(p, b)
+	want, err := s.contentID(p, b)
 	if err != nil {
 		return "", err
 	}
@@ -452,8 +465,8 @@ func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if _, blob := FileType(p); blob {
-		n, raw, err := describeBlob(p, f, "")
+	if _, blob := r.FileType(p); blob {
+		n, raw, err := r.describeBlob(p, f, "")
 		if err != nil {
 			return nil, err
 		}
@@ -466,7 +479,7 @@ func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, is, err := parseNode(p, b); is || err != nil {
+	if _, is, err := r.parseNode(p, b); is || err != nil {
 		return nil, fmt.Errorf("%s must contain UTF-8 text", p)
 	}
 	return b, nil
@@ -530,7 +543,7 @@ func (r *Repo) StageAll() error {
 			return err
 		}
 		if b, ok := s.entries[p]; ok {
-			want, err := contentID(p, b)
+			want, err := r.contentID(p, b)
 			if err != nil {
 				return err
 			}
@@ -548,7 +561,7 @@ func (r *Repo) StageAll() error {
 		if err != nil {
 			return err
 		}
-		captured, err := contentID(p, b)
+		captured, err := r.contentID(p, b)
 		if err != nil {
 			return err
 		}
@@ -563,7 +576,7 @@ func (r *Repo) StageAll() error {
 	}
 	for p, b := range s.entries {
 		if !seen[p] && s.previous[p] != "" {
-			if n, blob, err := parseNode(p, b); err != nil {
+			if n, blob, err := r.parseNode(p, b); err != nil {
 				return err
 			} else if blob {
 				if err := r.index.forgetResidence(p, n.SHA256); err != nil {
@@ -616,7 +629,7 @@ func (r *Repo) FileAction(p, action string) error {
 	case action == "Add" && (state == Unstaged || state == PendingGC) && id != "":
 		d.Data, err = r.capture(root, p)
 		if err == nil {
-			captured, e := contentID(p, d.Data)
+			captured, e := r.contentID(p, d.Data)
 			if e != nil {
 				return e
 			}
@@ -781,7 +794,7 @@ func (r *Repo) reconcile() error {
 	}
 	defer root.Close()
 	baseline := s.previous
-	if err = recordStaged(baseline, s.entries, s.drafts); err != nil {
+	if err = r.recordStaged(baseline, s.entries, s.drafts); err != nil {
 		return err
 	}
 	changed := false
@@ -824,12 +837,12 @@ func (r *Repo) reconcile() error {
 		if d := s.drafts[p]; d.Staged && d.Remove {
 			continue
 		}
-		want, err := contentID(p, b)
+		want, err := r.contentID(p, b)
 		if err != nil {
 			return err
 		}
 		old := baseline[p]
-		if n, blob, _ := parseNode(p, b); blob {
+		if n, blob, _ := r.parseNode(p, b); blob {
 			ready, err := r.reconcileBlob(root, p, n, s.head, checkpoint, checkedOutHash(old))
 			if err != nil {
 				return err

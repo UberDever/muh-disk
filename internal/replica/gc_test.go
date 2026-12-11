@@ -106,9 +106,9 @@ func putLegacyObject(t *testing.T, store, p, content string) Node {
 	for _, kind := range []string{"blocks", "files"} {
 		must(t, os.MkdirAll(filepath.Join(store, kind), 0700))
 	}
-	data, err := encodeBlob(filepath.Join(store, "blocks"), p, strings.NewReader(content))
+	data, err := (mimePolicy{}).encodeBlob(filepath.Join(store, "blocks"), p, strings.NewReader(content))
 	must(t, err)
-	n, _, err := parseNode(p, data)
+	n, _, err := (mimePolicy{}).parseNode(p, data)
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(store, "files", n.SHA256), []byte(content), 0600))
 	return n
@@ -138,7 +138,7 @@ func TestGCBothLegacyStoresRetainLiveChunksAndReviews(t *testing.T) {
 	wantFile(t, r, "live.jpg", "external edit")
 	for _, store := range r.oldStores() {
 		for _, data := range []string{photo, draft} {
-			n, _, err := describeBlob("file.jpg", strings.NewReader(data), "")
+			n, _, err := (mimePolicy{}).describeBlob("file.jpg", strings.NewReader(data), "")
 			must(t, err)
 			for _, name := range []string{"files/" + n.SHA256, "blocks/" + n.Manifest, "blocks/" + blockID([]byte(shared)), "blocks/" + blockID([]byte(data[chunkSize:]))} {
 				if _, err := os.Stat(filepath.Join(store, name)); err != nil {
@@ -146,7 +146,7 @@ func TestGCBothLegacyStoresRetainLiveChunksAndReviews(t *testing.T) {
 				}
 			}
 		}
-		n, _, err := describeBlob("old.jpg", strings.NewReader(garbage), "")
+		n, _, err := (mimePolicy{}).describeBlob("old.jpg", strings.NewReader(garbage), "")
 		must(t, err)
 		for _, name := range []string{"files/" + n.SHA256, "blocks/" + n.Manifest, "blocks/" + blockID([]byte("retired"))} {
 			if _, err := os.Stat(filepath.Join(store, name)); !os.IsNotExist(err) {

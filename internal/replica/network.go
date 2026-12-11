@@ -30,11 +30,12 @@ type peerRoute struct {
 // A route's context ends when Android changes the network, its local addresses,
 // or the app's permission to use it. Every HTTP exchange uses one generation.
 type peerNetwork struct {
-	mu    sync.Mutex
-	route peerRoute
-	live  context.Context
-	end   context.CancelFunc
-	bind  func(peerRoute, uintptr) error
+	source net.Addr // Optional source address selected by the Linux CLI.
+	mu     sync.Mutex
+	route  peerRoute
+	live   context.Context
+	end    context.CancelFunc
+	bind   func(peerRoute, uintptr) error
 }
 
 func newPeerNetwork(bind func(peerRoute, uintptr) error) *peerNetwork {
@@ -141,7 +142,7 @@ func (n *peerNetwork) dial(ctx context.Context, route peerRoute, address string)
 			return nil, fmt.Errorf("resolve %s on Wi-Fi (%w)", host, err)
 		}
 	}
-	d := net.Dialer{Timeout: 10 * time.Second, Control: n.socketControl(route)}
+	d := net.Dialer{Timeout: 10 * time.Second, LocalAddr: n.source, Control: n.socketControl(route)}
 	var last error
 	for _, ip := range targets {
 		if ctx.Err() != nil {
@@ -195,7 +196,7 @@ func (r *Repo) listenPeers(ready chan struct{}) {
 			addr := listeners[0].Addr().(*net.TCPAddr).AddrPort()
 			// The recipient supplies its own interface scope for link-local IPv6.
 			addr = netip.AddrPortFrom(addr.Addr().WithZone(""), addr.Port())
-			s.invite = addr.String() + "#" + r.ID
+			s.invite = r.PeerInvitation(Peer{Address: addr.String(), ID: r.ID})
 		}
 		for _, ln := range listeners {
 			serving.Go(func() { r.serve(ctx, ln) })

@@ -44,15 +44,15 @@ func TestReadPreview4PhotoNode(t *testing.T) {
 }
 
 func TestMetadataVersions(t *testing.T) {
-	want, _, err := parseNode("photo.jpg", []byte(photoPointer))
+	want, _, err := (mimePolicy{}).parseNode("photo.jpg", []byte(photoPointer))
 	must(t, err)
-	got, _, err := parseNode("photo.jpg", []byte(legacyPointer))
+	got, _, err := (mimePolicy{}).parseNode("photo.jpg", []byte(legacyPointer))
 	must(t, err)
 	if got != want {
 		t.Fatal("old Git pointer changed identity")
 	}
 	for _, bad := range []string{strings.Replace(photoPointer, "version[1]3", "version[1]4", 1), strings.Replace(legacyPointer, "[64B]", "[9999B]", 1)} {
-		if _, _, err := parseNode("photo.jpg", []byte(bad)); err == nil {
+		if _, _, err := (mimePolicy{}).parseNode("photo.jpg", []byte(bad)); err == nil {
 			t.Fatal("accepted invalid pointer")
 		}
 	}

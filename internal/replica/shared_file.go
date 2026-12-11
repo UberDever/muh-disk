@@ -190,7 +190,7 @@ func (r *Repo) copyShared(root *os.Root, p string, n Node, out io.Writer, ctx co
 	// Import its metadata while copying. New downloads normally use IPFS.
 	if f, err := r.blobFile(root, p, n); err == nil {
 		defer f.Close()
-		desc, raw, err := describeBlob(p, io.TeeReader(f, out), "")
+		desc, raw, err := r.describeBlob(p, io.TeeReader(f, out), "")
 		if err != nil {
 			return nil, err
 		}
@@ -224,7 +224,7 @@ type preparedEntry struct {
 }
 
 func (r *Repo) prepareEntry(root *os.Root, p string, b []byte, peers []Peer) (*preparedEntry, error) {
-	n, blob, err := parseNode(p, b)
+	n, blob, err := r.parseNode(p, b)
 	if err != nil {
 		return nil, err
 	}
@@ -323,22 +323,22 @@ func (r *Repo) addShared(p string, src io.Reader) error {
 	var data []byte
 	var n Node
 	var raw []byte
-	_, blob := FileType(p)
+	_, blob := r.FileType(p)
 	if blob {
-		n, raw, err = describeBlob(p, io.TeeReader(src, tmp.f), "")
+		n, raw, err = r.describeBlob(p, io.TeeReader(src, tmp.f), "")
 		if err == nil {
 			data, err = marshalNode(n)
 		}
 	} else {
 		data, err = readLimit(io.TeeReader(src, tmp.f), noteLimit)
 		if err == nil {
-			_, _, err = parseNode(p, data)
+			_, _, err = r.parseNode(p, data)
 		}
 	}
 	if err != nil {
 		return err
 	}
-	id, err := contentID(p, data)
+	id, err := r.contentID(p, data)
 	if err != nil {
 		return err
 	}
@@ -391,7 +391,7 @@ func (r *Repo) indexVisible(root *os.Root, p string, n Node) error {
 		return err
 	}
 	defer f.Close()
-	current, raw, err := describeBlob(p, f, "")
+	current, raw, err := r.describeBlob(p, f, "")
 	if err != nil {
 		return err
 	}

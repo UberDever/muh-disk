@@ -50,7 +50,7 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 		}
 	}
 	open := func(name string) *replica.Repo {
-		r, err := c.attach(catalog, "", filepath.Join(volume, name), j)
+		r, err := c.attach(catalog, "", filepath.Join(volume, name), j, replica.DefaultMIMERules)
 		must(err)
 		must(r.ConfigureSyncSchedule(replica.SyncSchedule{EveryHours: 1, ListenMinutes: 60}))
 		return r
@@ -58,11 +58,11 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 	phone, tablet := open("phone"), open("tablet")
 	peer := func(r *replica.Repo) replica.Peer {
 		s, _ := r.Invitation()
-		addr, id, ok := strings.Cut(s, "#")
+		addr, _, ok := strings.Cut(s, "#")
 		if !ok {
 			t.Fatal("missing invitation")
 		}
-		return replica.Peer{Address: addr, ID: id, Name: r.Config().Name}
+		return replica.Peer{Address: addr, ID: r.ID, Name: r.Config().Name}
 	}
 	p, q := peer(phone), peer(tablet)
 	must(phone.Peer(q, false))
@@ -150,7 +150,7 @@ func TestOpenAppDuringListeningWindow(t *testing.T) {
 	catalog := filepath.Join(dir, "repositories")
 	var c mobileCatalog
 	j := &c.deviceLog
-	r, err := c.attach(catalog, "", filepath.Join(t.TempDir(), "photos"), j)
+	r, err := c.attach(catalog, "", filepath.Join(t.TempDir(), "photos"), j, replica.DefaultMIMERules)
 	if err != nil {
 		t.Fatal(err)
 	}

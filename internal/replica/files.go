@@ -95,10 +95,10 @@ const manifestLimit = 8 << 20
 
 // The wire manifest is the same JSON array of raw CIDs used by preview 4.
 // Shared folders only hash chunks. A private legacy replica also saves them.
-func describeBlob(p string, src io.Reader, legacyBlocks string) (Node, []byte, error) {
+func (r mimePolicy) describeBlob(p string, src io.Reader, legacyBlocks string) (Node, []byte, error) {
 	h := sha256.New()
 	reader := io.TeeReader(src, h)
-	typ, _ := FileType(p)
+	typ, _ := r.FileType(p)
 	n := Node{MIME: typ}
 	ids := []string{}
 	buf := make([]byte, chunkSize)
@@ -136,8 +136,8 @@ func describeBlob(p string, src io.Reader, legacyBlocks string) (Node, []byte, e
 	return n, raw, nil
 }
 
-func encodeBlob(dir, p string, src io.Reader) ([]byte, error) {
-	n, raw, err := describeBlob(p, src, dir)
+func (r mimePolicy) encodeBlob(dir, p string, src io.Reader) ([]byte, error) {
+	n, raw, err := r.describeBlob(p, src, dir)
 	if err != nil {
 		return nil, err
 	}

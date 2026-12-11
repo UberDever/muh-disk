@@ -78,7 +78,7 @@ func TestReviewCancelSubmitAndPublish(t *testing.T) {
 	if string(entries["note.txt"]) != "new" {
 		t.Fatal("committed later note")
 	}
-	id, err := contentID("image.jpg", entries["image.jpg"])
+	id, err := (mimePolicy{}).contentID("image.jpg", entries["image.jpg"])
 	must(t, err)
 	if id != digest([]byte("jpg")) {
 		t.Fatal("committed later blob")

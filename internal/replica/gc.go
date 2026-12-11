@@ -114,7 +114,7 @@ func (r *Repo) collectRetired(root *os.Root, baseline map[string]string, live gc
 		if !retired || live.paths[p] || live.files[hash] {
 			continue
 		}
-		_, blob := FileType(p)
+		_, blob := r.FileType(p)
 		if !workFolderPath(p) || !blob || !gcFileName(hash) {
 			return fmt.Errorf("invalid retired blob %q", p)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"os"
@@ -41,7 +42,7 @@ func (c *mobileCatalog) stopArchive(root string) {
 	}
 }
 
-func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Journal) (*replica.Repo, error) {
+func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Journal, createRules ...string) (*replica.Repo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	attached, inactive, err := replica.ReadRegistrations(dir)
@@ -53,7 +54,15 @@ func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Jo
 	if err != nil {
 		return nil, err
 	}
+	if len(createRules) > 0 && root != "" {
+		return nil, errors.New("repository already exists; use Attach repository")
+	}
 	if root == "" {
+		if len(createRules) == 0 {
+			if _, err := os.Stat(filepath.Join(folder, ".muh-disk", "registry.git", "HEAD")); err != nil {
+				return nil, fmt.Errorf("attach repository: %w", err)
+			}
+		}
 		root = filepath.Join(dir, replica.RandomID())
 	}
 	if r := c.live[root]; r != nil {
@@ -67,6 +76,8 @@ func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Jo
 		r = w.repo
 		replica.ObserveForegroundWiFi()
 		err = r.ResumeCheckout()
+	} else if len(createRules) > 0 {
+		r, err = replica.CreateFolder(root, folder, createRules[0], journal)
 	} else {
 		r, err = replica.OpenFolder(root, folder, journal)
 	}

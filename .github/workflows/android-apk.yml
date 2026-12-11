@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   pull_request:
-    branches: [v0.3]
+    branches: [master, v0.3]
     types: [labeled]
   workflow_dispatch:
 

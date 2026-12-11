@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 func (r *Repo) loadIdentity(registered bool) error {
@@ -82,6 +83,15 @@ func createIdentity(path string) ([]byte, error) {
 	}
 	return b, nil
 }
+func (r *Repo) incomingPeer(q *http.Request) string {
+	id := clientID(q)
+	for _, p := range r.configView.Load().Peers {
+		if p.ID == id {
+			return p.Label()
+		}
+	}
+	return q.RemoteAddr
+}
 func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 	defer ln.Close()
 	mux := http.NewServeMux()
@@ -111,7 +121,7 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		w.Header().Set("Muh-Head", id)
 		r.writeCheckoutHeader(w.Header())
 		if id != "" {
-			r.event("info", fmt.Sprintf("Serving Git HEAD %.8s", id))
+			r.event("info", fmt.Sprintf("Serving Git HEAD %.8s to %s", id, r.incomingPeer(q)))
 		}
 		_, err := w.Write(pack)
 		if err == nil {
@@ -148,14 +158,7 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		}
 		previous, _ := r.Heads()
 		if previous != id {
-			sender := clientID(q)
-			for _, p := range r.cfg.Peers {
-				if p.ID == sender && p.Name != "" {
-					sender = p.Name
-					break
-				}
-			}
-			r.event("result", fmt.Sprintf("Received HEAD %.8s from %s", id, sender))
+			r.event("result", fmt.Sprintf("Received HEAD %.8s from %s", id, r.incomingPeer(q)))
 		}
 		r.registryHead.Store(&id)
 		r.revision.Add(1)
@@ -197,7 +200,15 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 			r.event("detail", fmt.Sprintf("Sent IPFS block %s · %d bytes", id, sent))
 		}
 	})
-	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, Handler: mux}
+	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		sig := r.signature()
+		w.Header().Set("Muh-MIME", sig)
+		if q.Header.Get("Muh-MIME") != sig {
+			http.Error(w, "repository MIME rules differ", http.StatusConflict)
+			return
+		}
+		mux.ServeHTTP(w, q)
+	})}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{r.cert}, ClientAuth: tls.RequireAnyClientCert, VerifyConnection: func(s tls.ConnectionState) error {
 		if len(s.PeerCertificates) != 1 {
 			return errors.New("peer certificate required")
@@ -258,18 +269,25 @@ func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string
 		return nil, nil, e
 	}
 	q.Header.Set("Muh-Head", id)
+	q.Header.Set("Muh-MIME", r.signature())
 	metadata := strings.HasPrefix(endpoint, "/v3/")
 	if metadata {
 		r.writeCheckoutHeader(q.Header)
 	}
 	resp, e := client.Do(q)
 	if e != nil {
+		if p.Name != "" && p.Name != p.Address {
+			return nil, nil, fmt.Errorf("%s: %w", p.Name, e)
+		}
 		return nil, nil, e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		b, _ := readLimit(resp.Body, 1024)
-		return nil, nil, &peerResponseError{resp.StatusCode, fmt.Sprintf("%s: %s %s", p.Address, resp.Status, strings.TrimSpace(string(b)))}
+		return nil, nil, &peerResponseError{resp.StatusCode, fmt.Sprintf("%s: %s %s", p.Label(), resp.Status, strings.TrimSpace(string(b)))}
+	}
+	if resp.Header.Get("Muh-MIME") != r.signature() {
+		return nil, nil, errors.New("repository MIME rules differ")
 	}
 	b, e := readLimit(resp.Body, max)
 	if metadata && e == nil {
@@ -290,11 +308,11 @@ func (r *Repo) importChecked(id string, pack []byte) error {
 		if !safePath(p) {
 			return errors.New("invalid peer path")
 		}
-		n, blob, err := parseNode(p, b)
+		n, blob, err := r.parseNode(p, b)
 		if err != nil {
 			return err
 		}
-		typ, wantBlob := FileType(p)
+		typ, wantBlob := r.FileType(p)
 		if blob != wantBlob || blob && typ != n.MIME {
 			return fmt.Errorf("%s does not match the repository MIME rules", p)
 		}
@@ -338,7 +356,7 @@ func interrupted(err error) bool {
 func (r *Repo) fetchHead(ctx context.Context, p Peer, current string) ([]byte, string, error) {
 	pack, id, err := r.request(ctx, p, "GET", "/v3/head", current, nil, 128<<20)
 	if interrupted(err) && ctx.Err() == nil {
-		r.event("waiting", "Fetch interrupted · retrying "+p.Name)
+		r.event("waiting", "Fetch interrupted · retrying "+p.Label())
 		return r.request(ctx, p, "GET", "/v3/head", current, nil, 128<<20)
 	}
 	return pack, id, err
@@ -350,34 +368,34 @@ func (r *Repo) publishHead(ctx context.Context, p Peer, id string, pack []byte) 
 		if !interrupted(err) || ctx.Err() != nil {
 			return err
 		}
-		r.event("waiting", "Publish interrupted · checking HEAD on "+p.Name)
+		r.event("waiting", "Publish interrupted · checking HEAD on "+p.Label())
 		_, remote, checkErr := r.fetchHead(ctx, p, id)
 		if checkErr != nil {
-			return fmt.Errorf("confirm HEAD on %s: %w", p.Name, checkErr)
+			return fmt.Errorf("confirm HEAD on %s: %w", p.Label(), checkErr)
 		}
 		if remote == id {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s did not confirm HEAD %.8s", p.Name, id)
+	return fmt.Errorf("%s did not confirm HEAD %.8s", p.Label(), id)
 }
 
 func (r *Repo) pullHead(ctx context.Context, p Peer) (string, error) {
-	r.event("info", "Fetching from "+p.Address)
+	r.event("info", "Fetching from "+p.Label())
 	current, _ := r.Heads()
 	pack, id, err := r.fetchHead(ctx, p, current)
 	if err != nil {
 		return "", err
 	}
 	if id == "" {
-		r.event("info", p.Name+" has no commits")
+		r.event("info", p.Label()+" has no commits")
 		return id, nil
 	}
 	if id == current {
-		r.event("done", fmt.Sprintf("%s up to date · %.8s", p.Name, id))
+		r.event("done", fmt.Sprintf("%s up to date · %.8s", p.Label(), id))
 		return id, nil
 	}
-	r.event("info", fmt.Sprintf("Fetched %.8s from %s · %d metadata bytes", id, p.Name, len(pack)))
+	r.event("info", fmt.Sprintf("Fetched %.8s from %s · %d metadata bytes", id, p.Label(), len(pack)))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err = ctx.Err(); err != nil {
@@ -397,7 +415,7 @@ func (r *Repo) pullHead(ctx context.Context, p Peer) (string, error) {
 		merged, err = r.db.Ref("HEAD")
 		if err == nil {
 			if merged != current {
-				r.event("result", fmt.Sprintf("Received HEAD %.8s from %s", id, p.Name))
+				r.event("result", fmt.Sprintf("Received HEAD %.8s from %s", id, p.Label()))
 			}
 			r.registryHead.Store(&merged)
 			r.peerWake.notify()
@@ -430,7 +448,7 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 				return matched, e
 			}
 			if !r.retryWindowConnection(ctx, p, e) {
-				problems = append(problems, fmt.Errorf("fetch from %s: %w", p.Name, e))
+				problems = append(problems, fmt.Errorf("fetch from %s: %w", p.Label(), e))
 			}
 			continue
 		}
@@ -478,9 +496,9 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 		return matched, errors.Join(problems...)
 	}
 	for _, p := range publish {
-		r.event("info", fmt.Sprintf("Serving Git HEAD %.8s to %s · %d metadata bytes", id, p.Name, len(pack)))
+		r.event("info", fmt.Sprintf("Serving Git HEAD %.8s to %s · %d metadata bytes", id, p.Label(), len(pack)))
 		if e = r.publishHead(ctx, p, id, pack); e != nil {
-			e = fmt.Errorf("local HEAD %.8s, publish to %s: %w", id, p.Name, e)
+			e = fmt.Errorf("local HEAD %.8s, publish to %s: %w", id, p.Label(), e)
 			if !bestEffort || ctx.Err() != nil {
 				return matched, e
 			}
@@ -490,7 +508,7 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 			continue
 		}
 		matched[p.ID] = id
-		r.event("done", "Published to "+p.Address)
+		r.event("done", "Published to "+p.Label())
 	}
 	return matched, errors.Join(problems...)
 }
@@ -507,7 +525,7 @@ func (r *Repo) NoteVersions(p string) (string, string, error) {
 	if !slices.Contains(r.ConflictFiles(), p) {
 		return "", "", errors.New("select a conflicting path")
 	}
-	if _, blob := FileType(p); blob {
+	if _, blob := r.FileType(p); blob {
 		return "", "", errors.New("select a note")
 	}
 	a, e := r.db.Entries("HEAD")
@@ -515,6 +533,9 @@ func (r *Repo) NoteVersions(p string) (string, string, error) {
 		return "", "", e
 	}
 	b, e := r.db.Entries(r.conflict)
+	if e == nil && (!utf8.Valid(a[p]) || !utf8.Valid(b[p]) || bytes.IndexByte(a[p], 0) >= 0 || bytes.IndexByte(b[p], 0) >= 0) {
+		return "", "", errors.New("binary conflict: choose a replica version")
+	}
 	return string(a[p]), string(b[p]), e
 }
 func (r *Repo) Resolve(side int) error { return r.ResolveEdited(side, nil) }
@@ -525,11 +546,11 @@ func (r *Repo) ResolveEdited(side int, edits map[string][]byte) error {
 		return errors.New("no conflict to resolve")
 	}
 	for path, data := range edits {
-		_, blob := FileType(path)
+		_, blob := r.FileType(path)
 		if blob || !slices.Contains(r.ConflictFiles(), path) {
 			return errors.New("edit a conflicting note")
 		}
-		if _, ptr, e := parseNode(path, data); ptr || e != nil {
+		if _, ptr, e := r.parseNode(path, data); ptr || e != nil {
 			return errors.New("invalid merged note")
 		}
 	}

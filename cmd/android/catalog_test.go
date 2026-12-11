@@ -16,7 +16,7 @@ func TestAttachFindsTheSavedPairing(t *testing.T) {
 	dir, folder := t.TempDir(), filepath.Join(t.TempDir(), "photos")
 	log := new(replica.Journal)
 	var c mobileCatalog
-	first, err := c.attach(dir, "", folder, log)
+	first, err := c.attach(dir, "", folder, log, replica.DefaultMIMERules)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestScheduledArchivesWithAndWithoutActivity(t *testing.T) {
 			dir := filepath.Join(data, "repositories")
 			journal := new(replica.Journal)
 			c := &mobileCatalog{journal: journal}
-			r, err := c.attach(dir, "", filepath.Join(volume, "photos"), journal)
+			r, err := c.attach(dir, "", filepath.Join(volume, "photos"), journal, replica.DefaultMIMERules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +142,7 @@ func TestScheduledArchiveWaitsForMissingFolderAndHonorsStop(t *testing.T) {
 	folder := filepath.Join(volume, "photos")
 	journal := new(replica.Journal)
 	c := new(mobileCatalog)
-	r, err := c.attach(dir, "", folder, journal)
+	r, err := c.attach(dir, "", folder, journal, replica.DefaultMIMERules)
 	if err != nil {
 		t.Fatal(err)
 	}

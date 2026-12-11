@@ -66,7 +66,7 @@ func (r *Repo) migrateLocalRemovals() error {
 	defer root.Close()
 	retired := make(map[string]string)
 	for p, data := range previous {
-		n, blob, err := parseNode(p, data)
+		n, blob, err := r.parseNode(p, data)
 		f := r.index.paths[p] // Startup precedes all workers.
 		if err != nil || !blob || f.Hash != n.SHA256 || f.Size != n.Size || f.manifest != n.Manifest {
 			continue

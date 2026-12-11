@@ -240,7 +240,7 @@ func (r *Repo) SubmitSelection() error {
 			if err != nil {
 				return err
 			}
-			hash, err := contentID(p, b)
+			hash, err := r.contentID(p, b)
 			if err != nil {
 				return err
 			}

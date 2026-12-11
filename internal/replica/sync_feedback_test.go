@@ -49,7 +49,7 @@ func TestRepeatSyncReportsPeerResult(t *testing.T) {
 	must(t, a.Sync([]Peer{pb}))
 	served := false
 	for _, e := range b.log.RecentEvents(b.Root) {
-		if e.Message == "Serving Git HEAD "+h[:8] {
+		if e.Message == "Serving Git HEAD "+h[:8]+" to "+pa.Label() {
 			served = true
 		}
 	}

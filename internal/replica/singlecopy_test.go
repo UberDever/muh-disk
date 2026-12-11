@@ -295,7 +295,7 @@ func TestSharedPreviewFourWholeFileMigration(t *testing.T) {
 	must(t, err)
 	p := "original.jpg"
 	content := "preview four"
-	node, _, err := describeBlob(p, strings.NewReader(content), "")
+	node, _, err := (mimePolicy{}).describeBlob(p, strings.NewReader(content), "")
 	must(t, err)
 	legacyJSON, err := json.Marshal(node)
 	must(t, err)

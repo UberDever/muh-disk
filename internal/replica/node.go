@@ -52,10 +52,10 @@ func decodeNode(data []byte) (Node, error) {
 	return n, err
 }
 
-func parseNode(path string, data []byte) (Node, bool, error) {
-	mime, blob := FileType(path)
+func (r mimePolicy) parseNode(path string, data []byte) (Node, bool, error) {
+	mime, blob := r.FileType(path)
 	if !blob {
-		if len(data) > noteLimit || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		if len(data) > noteLimit || (!r.configured && (!utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0)) {
 			return Node{}, false, errors.New("invalid inline note")
 		}
 		return Node{}, false, nil

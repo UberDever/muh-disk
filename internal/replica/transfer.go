@@ -47,7 +47,7 @@ func (r *Repo) block(ctx context.Context, id string, peers []Peer, max int64) ([
 				e = atomicWrite(filepath.Join(r.blocks, id), b)
 			}
 			if e == nil {
-				r.event("detail", fmt.Sprintf("Received IPFS block %s from %s", id, peer.Name))
+				r.event("detail", fmt.Sprintf("Received IPFS block %s from %s", id, peer.Label()))
 			}
 			return b, e
 		}
@@ -190,7 +190,7 @@ func (r *Repo) planPendingLocked() error {
 			if d := r.drafts[p]; d.Staged && d.Remove {
 				continue
 			}
-			want, err := contentID(p, b)
+			want, err := r.contentID(p, b)
 			if err != nil {
 				return err
 			}
@@ -249,7 +249,7 @@ func (r *Repo) planLocked() (err error) {
 				return err
 			}
 			for p, j := range r.jobs {
-				if data, ok := entries[p]; !ok || !sameNode(p, data, j.n) {
+				if data, ok := entries[p]; !ok || !r.sameNode(p, data, j.n) {
 					if j.cancel != nil {
 						j.cancel()
 					}
@@ -286,7 +286,7 @@ func (r *Repo) planLocked() (err error) {
 	r.target = target
 	for p, j := range r.jobs {
 		data, ok := entries[p]
-		if !ok || !sameNode(p, data, j.n) {
+		if !ok || !r.sameNode(p, data, j.n) {
 			if j.cancel != nil {
 				j.cancel()
 			}
@@ -294,7 +294,7 @@ func (r *Repo) planLocked() (err error) {
 		}
 	}
 	for p, b := range entries {
-		n, blob, e := parseNode(p, b)
+		n, blob, e := r.parseNode(p, b)
 		if e != nil {
 			return e
 		}
@@ -323,8 +323,8 @@ func (r *Repo) planLocked() (err error) {
 	}
 	return r.finishLocked()
 }
-func sameNode(p string, b []byte, n Node) bool {
-	other, ok, e := parseNode(p, b)
+func (r mimePolicy) sameNode(p string, b []byte, n Node) bool {
+	other, ok, e := r.parseNode(p, b)
 	return ok && e == nil && other == n
 }
 func (r *Repo) finishLocked() error {

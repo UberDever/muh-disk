@@ -22,7 +22,16 @@ import (
 )
 
 type Peer struct{ Address, ID, Name string }
+
+func (p Peer) Label() string {
+	if p.Name == "" || p.Name == p.Address {
+		return p.Address
+	}
+	return p.Name + " · " + p.Address
+}
+
 type Config struct {
+	MIMESignature              string       `json:",omitempty"`
 	CheckoutCheckpointMigrated bool         `json:",omitempty"`
 	SyncSchedule               SyncSchedule `json:",omitzero"`
 	LastSyncSlot               int64        `json:",omitempty"`
@@ -112,6 +121,7 @@ func scopedEvents(events []Event, repo string, limit int) []Event {
 }
 
 type Repo struct {
+	mimePolicy
 	choices       map[string]choice // guarded by treeMu
 	selectedCount atomic.Int64
 	peerWake      peerWakeState
@@ -166,6 +176,15 @@ func OpenFolder(root, folder string, log *Journal) (*Repo, error) {
 	return openRepo(root, filepath.Base(folder), folder, log, systemPeerNetwork())
 }
 
+// CreateFolder initializes a new registry with immutable blob MIME rules.
+func CreateFolder(root, folder, rules string, log *Journal) (*Repo, error) {
+	policy, err := newMIMEPolicy(rules)
+	if err != nil {
+		return nil, err
+	}
+	return openReplica(root, filepath.Base(folder), folder, log, systemPeerNetwork(), false, policy)
+}
+
 // OpenForArchive opens an existing shared replica without a peer listener,
 // transfer workers or checkout. A device job can run with no Activity or Wi-Fi.
 func OpenForArchive(root string, log *Journal) (*Repo, error) {
@@ -182,7 +201,7 @@ func OpenScheduled(root string, log *Journal) (*Repo, error) {
 	return openReplica(root, "", "", log, scheduledPeerNetwork(), true)
 }
 
-func openReplica(root, name, folder string, log *Journal, network *peerNetwork, scheduled bool) (*Repo, error) {
+func openReplica(root, name, folder string, log *Journal, network *peerNetwork, scheduled bool, create ...mimePolicy) (*Repo, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
@@ -225,12 +244,24 @@ func openReplica(root, name, folder string, log *Journal, network *peerNetwork, 
 			return nil, errors.New("select a real folder")
 		}
 		store = filepath.Join(folder, ".muh-disk")
-		if err := prepareStore(root, store); err != nil {
+		if err := prepareStore(root, store, create); err != nil {
 			return nil, err
 		}
 		cfg.Folder = folder
 	}
 	r := &Repo{network: network, slots: make(chan struct{}, 2), checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
+	if folder != "" {
+		r.mimePolicy, err = loadMIMEPolicy(store)
+		if err != nil {
+			return nil, err
+		}
+		sig := r.signature()
+		if registered && state.Folder != "" && cfg.MIMESignature != sig {
+			return nil, errors.New("stored MIME rules differ from the original registration")
+		}
+		cfg.MIMESignature = sig
+		r.cfg = cfg
+	}
 	r.identityPEM, r.ID = state.IdentityPEM, state.Fingerprint
 	if network != nil {
 		if err := r.loadIdentity(registered); err != nil {
@@ -435,9 +466,9 @@ func (r *Repo) Peer(p Peer, remove bool) error {
 		return e
 	}
 	if remove {
-		r.event("result", "Removed peer "+p.Name)
+		r.event("result", "Removed peer "+p.Label())
 	} else {
-		r.event("result", "Paired "+p.Name+" at "+p.Address)
+		r.event("result", "Paired "+p.Label())
 	}
 	return nil
 }
@@ -472,13 +503,13 @@ func (r *Repo) Add(p string, src io.Reader) error {
 	defer r.treeMu.Unlock()
 	var b []byte
 	var e error
-	_, blob := FileType(p)
+	_, blob := r.FileType(p)
 	if blob {
-		b, e = encodeBlob(r.blocks, p, src)
+		b, e = r.encodeBlob(r.blocks, p, src)
 	} else {
 		b, e = readLimit(src, noteLimit)
 		if e == nil {
-			_, is, err := parseNode(p, b)
+			_, is, err := r.parseNode(p, b)
 			if err != nil || is {
 				return errors.New("notes must contain UTF-8 text")
 			}
@@ -488,7 +519,7 @@ func (r *Repo) Add(p string, src io.Reader) error {
 		return e
 	}
 	if blob {
-		n, _, _ := parseNode(p, b)
+		n, _, _ := r.parseNode(p, b)
 		if e = r.assembleLocal(n); e != nil {
 			return e
 		}
@@ -514,7 +545,7 @@ func (r *Repo) Review() (out []File, err error) {
 		}
 	}
 	for p, b := range entries {
-		n, blob, e := parseNode(p, b)
+		n, blob, e := r.parseNode(p, b)
 		if e != nil {
 			return nil, e
 		}
@@ -607,7 +638,7 @@ func (r *Repo) commit() error {
 			continue
 		}
 		if root != nil && !d.Remove && !d.Submitted {
-			n, blob, err := parseNode(p, d.Data)
+			n, blob, err := r.parseNode(p, d.Data)
 			if err != nil {
 				return err
 			}
@@ -663,7 +694,7 @@ func (r *Repo) commit() error {
 		}
 		// The user already owns the working bytes. A local commit only changes
 		// the index, even if an external editor changed the file after staging.
-		if err = recordStaged(baseline, entries, r.drafts); err != nil {
+		if err = r.recordStaged(baseline, entries, r.drafts); err != nil {
 			return err
 		}
 		if err = writeJSON(filepath.Join(r.Root, "checkout.json"), baseline); err != nil {
@@ -701,7 +732,7 @@ func (r *Repo) Read(p string, w io.Writer) error {
 	if !ok {
 		return errors.New("file not found")
 	}
-	n, blob, e := parseNode(p, b)
+	n, blob, e := r.parseNode(p, b)
 	if e != nil {
 		return e
 	}

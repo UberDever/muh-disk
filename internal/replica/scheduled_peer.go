@@ -398,7 +398,7 @@ func (r *Repo) retryWindowConnection(ctx context.Context, p Peer, err error) boo
 	}
 	s.mu.Unlock()
 	if retry {
-		r.event("detail", fmt.Sprintf("Scheduled sync will retry %s · %v", p.Name, err))
+		r.event("detail", fmt.Sprintf("Scheduled sync will retry %s · %v", p.Label(), err))
 	}
 	return retry
 }
@@ -432,7 +432,7 @@ func (r *Repo) probeWindow(w *peerWindow, until time.Time) {
 			head, _ := r.Heads()
 			_, header, err := r.exchange(probe, p.Peer, "GET", "/v3/tip?discover", head, nil, 0)
 			if err != nil {
-				r.event("detail", "Scheduled ping · "+p.Name+" · "+err.Error())
+				r.event("detail", "Scheduled ping · "+p.Label()+" · "+err.Error())
 				return
 			}
 			s.mu.Lock()
@@ -667,13 +667,13 @@ func (r *Repo) waitPeerCheckout(ctx context.Context, p *windowPeer, target strin
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("wait for %s: %w", p.Name, err)
+			return fmt.Errorf("wait for %s: %w", p.Label(), err)
 		}
 		switch header.Get("Muh-Checkout") {
 		case "":
 			return r.legacyDrain(ctx, p)
 		case "failed":
-			return fmt.Errorf("checkout on %s needs attention", p.Name)
+			return fmt.Errorf("checkout on %s needs attention", p.Label())
 		case "working":
 			if header.Get("Muh-Head") == target {
 				lastChange = time.Now()
@@ -683,7 +683,7 @@ func (r *Repo) waitPeerCheckout(ctx context.Context, p *windowPeer, target strin
 		if previous != progress {
 			lastChange, previous = time.Now(), progress
 		} else if time.Since(lastChange) >= stalledCheckout {
-			return fmt.Errorf("checkout on %s stopped making progress", p.Name)
+			return fmt.Errorf("checkout on %s stopped making progress", p.Label())
 		}
 	}
 	return ctx.Err()

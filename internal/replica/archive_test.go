@@ -34,7 +34,7 @@ func registry(t *testing.T, r *Repo) map[string][]byte {
 
 func archiveTestNode(t *testing.T, r *Repo, p string) Node {
 	t.Helper()
-	n, _, err := parseNode(p, registry(t, r)[p])
+	n, _, err := (mimePolicy{}).parseNode(p, registry(t, r)[p])
 	must(t, err)
 	return n
 }
