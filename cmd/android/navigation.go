@@ -167,6 +167,8 @@ func (p *panel) sidePanel(g G) D {
 								layout.Rigid(func(g G) D { return iconAt(g, item.style.icon, 22) }),
 								layout.Rigid(layout.Spacer{Width: 14}.Layout),
 								layout.Flexed(1, func(g G) D {
+									// Let Flex center the measured text within the full-height tap target.
+									g.Constraints.Min.Y = 0
 									label := material.Body1(p.th, item.label)
 									if !g.Enabled() {
 										label.Color = rgb(0x9aa5aa)
