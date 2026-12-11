@@ -4,6 +4,7 @@ set -euo pipefail
 # Gio 0.10.3 waits for a new Go window even when Android reuses the old one.
 # Apply the native 0.2 lifecycle fix to an isolated copy for the APK build.
 root=$(pwd)
+go mod download gioui.org
 gio=$(go list -m -f '{{.Dir}}' gioui.org)
 tmp=$(mktemp -d)
 trap 'chmod -R u+w "$tmp" && rm -rf -- "$tmp"' EXIT

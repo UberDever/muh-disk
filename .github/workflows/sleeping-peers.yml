@@ -31,7 +31,6 @@ jobs:
       - name: Build the Android APK and host fixture library
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018"
-          go mod download
           make android
           build/libgit2.sh linux-amd64
       - name: Boot two KVM guests and verify the shared UTC slot
