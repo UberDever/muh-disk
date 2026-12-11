@@ -40,3 +40,4 @@
 - [x] (#android #release) Published the drawer fix in [0.3.20](https://github.com/UberDever/muh-disk/releases/tag/v0.3.20). The release APK matches the locally signed build.
 - [x] (#android #ui) Center Browse file and folder names beside their badges and icons. Keep the 48 dp tap target and horizontal filename scrolling. The local Gio interaction check passed.
 - [x] (#android #release) Published [0.3.21](https://github.com/UberDever/muh-disk/releases/tag/v0.3.21) and verified the released APK digest against the local signed build.
+- [x] (#android #ui) Add Date modified (newest first) to Browse. Sort folders and files by local modification time within their groups. Break ties by name. Entries without local timestamps come last in their group.

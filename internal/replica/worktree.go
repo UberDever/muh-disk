@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/UberDever/muh-disk/internal/gitdb"
 )
@@ -232,6 +233,7 @@ func diskID(root *os.Root, p string) (string, error) {
 }
 
 type WorkFile struct {
+	Modified             time.Time // Zero for an entry without a local modification time.
 	Path, State, Pending string
 	HasStage             bool
 	Directory            bool
@@ -306,7 +308,17 @@ func (r *Repo) Browse(dir string) ([]WorkFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.browse(root, dir)
+	rows, err := s.browse(root, dir)
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range rows {
+		info, err := root.Lstat(f.Path)
+		if err == nil && (info.IsDir() || info.Mode().IsRegular()) {
+			rows[i].Modified = info.ModTime()
+		}
+	}
+	return rows, nil
 }
 
 func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {

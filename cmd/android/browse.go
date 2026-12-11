@@ -183,6 +183,11 @@ func (p *panel) sortFiles() {
 		if p.sortMode == 2 && a.State != b.State {
 			return strings.Compare(a.State, b.State)
 		}
+		if p.sortMode == 3 {
+			if order := b.Modified.Compare(a.Modified); order != 0 {
+				return order
+			}
+		}
 		order := strings.Compare(a.Path, b.Path)
 		if p.sortMode == 1 {
 			return -order
@@ -204,7 +209,7 @@ func (p *panel) browseToolbar() {
 		)
 	})
 	if p.sortOptions {
-		for i, label := range []string{"Name A–Z", "Name Z–A", "Status"} {
+		for i, label := range []string{"Name A–Z", "Name Z–A", "Status", "Date modified (newest first)"} {
 			if i == p.sortMode {
 				label += " ✓"
 			}
