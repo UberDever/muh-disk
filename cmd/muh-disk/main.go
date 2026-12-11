@@ -32,6 +32,7 @@ const usage = `muh-disk [options] COMMAND [args]
   pair NAME INVITATION       Save a peer with matching MIME rules
   unpair ID                  Remove a saved peer by fingerprint
   sync [peer ID ...]         Sync selected peers (all saved peers if omitted)
+  resolve ID local|peer      Sync one peer and resolve conflicts using that side
   serve                      Listen until interrupted
   gc                         Collect unused local data
   archive-set FOLDER DAYS    Set the local residence limit
@@ -234,7 +235,18 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 		return r.SubmitSelection()
 	case "commit":
 		return r.CommitSync(nil)
-	case "sync":
+	case "sync", "resolve":
+		side := 0
+		if cmd == "resolve" {
+			if len(args) != 2 || (args[1] != "local" && args[1] != "peer") {
+				return errors.New("resolve PEER_ID local|peer")
+			}
+			side = 1
+			if args[1] == "peer" {
+				side = 2
+			}
+			args = args[:1]
+		}
 		peers := r.Config().Peers
 		if len(args) > 0 {
 			var selected []replica.Peer
@@ -253,7 +265,15 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 			return errors.New("pair a peer first")
 		}
 		if err := r.SyncContext(ctx, peers); err != nil {
-			return err
+			if side == 0 || !r.Conflict() {
+				return err
+			}
+			if err = r.Resolve(side); err != nil {
+				return err
+			}
+			if err = r.SyncContext(ctx, peers); err != nil {
+				return err
+			}
 		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
