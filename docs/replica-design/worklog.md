@@ -58,3 +58,10 @@ Both replicas ran 0.3.15. Times below are UTC. Each scheduled window lasted ten 
 - At 02:51 the phone committed three removals. Two separate audio transfers followed canceled removals. The tablet export contains no listener event at 02:51 or 02:52. The phone received connection refused. There is no receipt or hash confirmation for those files in either export.
 - The tablet logged another job start at 07:58:31 for the 06:00 slot. The original exports do not identify how its earlier attempt ended. New exports include the last reported job stop and process exit. The job records device conditions at startup.
 - An edit after Submit preserves the later working bytes. Commit publishes the submitted note or blob identity. A receiver reports missing content if no source still has the submitted blob hash.
+
+### Verification in 0.3.16
+
+- The race-enabled suite passed. Tests cover a complete selection with one changed path, changes after Submit, a delayed incoming blob, and an audio transfer after connection refusal. Both audio payloads and the receiving Git checkpoint matched.
+- A test peer withheld all HEAD response headers for the full 90-second client timeout. The next request in the same window delivered the note. The window recorded one outcome.
+- The paired export test rotated both journals, closed one listener, and checked the archived diagnostics, peer fingerprints, checkpoints and retained logs. The signed release APK matched the local build after download from GitHub.
+- The historical logs report Android reason 9 when a future job was registered. Android defines this as minimum latency. Those records precede the due time and cannot explain the later delay.
