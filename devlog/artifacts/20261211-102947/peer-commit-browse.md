@@ -8,7 +8,7 @@ Show peer tiles (Peer 1, Peer 2, …), then the This replica information tile. T
 
 ## Commit
 
-Show Stage and Browse, then “N selected”, then Submit and Cancel. The arrow points to the Submit and Cancel row. The note appears to read “this row shows on stage action”. The exact visibility trigger needs confirmation. Below it, show the peers list, then Commit and Sync only.
+Show Stage and Browse, then “N selected”, then Submit and Cancel. The arrow points to the Submit and Cancel row. The note appears to read “this row shows on stage action”. Show this row whenever changes from Stage or Browse are pending. Hide it when the pending selection is empty. Below it, show the peers list, then Commit and Sync only.
 
 ## Browse
 
