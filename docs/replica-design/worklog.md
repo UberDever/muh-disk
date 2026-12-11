@@ -25,3 +25,15 @@ An unlisted action is unavailable. Reaching an unlisted transition in the app is
 - Select multiple files. Edit, delete, or replace one before Submit, including replacement with different bytes of the same size. Also create a file at a path selected while absent. Verify the error, zero applied actions, and the complete selection retained.
 - Submit a staged edit, then edit the file again before Commit. Verify which bytes are published for both a note and a blob, and that later edits survive.
 - Commit a deletion and recreate the path. Verify it appears as UNSTAGED. Check a tracked blob still awaiting transfer separately.
+
+## Log export diagnostics
+
+The 0.3.15 ZIP contains the current and rotated device logs. Identity, settings and addresses can appear in individual events. Add a UTC-stamped snapshot to each export so two devices can be compared after those events rotate out.
+
+- For each registered repository, include the repository and replica names, folder, public peer fingerprint, configured port, current listener address and status. List saved peers with their names, public fingerprints and last known addresses.
+- Include HEAD, OLD_HEAD, pending transfer counts, sync settings (enabled, UTC start, interval and window length), the last processed slot, and TTL settings including the archive folder.
+- Include app and Android versions, storage access, battery optimization status, app standby bucket, Wi-Fi availability, and the next Android job and its pending reasons where available. Mark unavailable values explicitly.
+- Keep event timestamps. A battery or network reading taken at export describes that moment. Use timestamped job and listener events to diagnose an earlier window.
+- Write selected diagnostic fields. Exclude private keys, credentials, note contents and blob data.
+
+Acceptance check: export from two paired replicas after log rotation, with one listener offline. Match each peer by public fingerprint and compare settings and checkpoints using the snapshots alone. Verify that the ZIP still contains the retained logs and contains no private keys or file payloads.
