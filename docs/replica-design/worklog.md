@@ -1,5 +1,7 @@
 # Implementation worklog
 
+Historical record through 0.3.16. Record new work in the [development log](../../devlog/log.md).
+
 Version 0.3.16 implements file review, access settings, export diagnostics and scheduled connection retries. Verification results follow the original requirements below.
 
 ## Grant permissions
