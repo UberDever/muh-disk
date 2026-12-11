@@ -9,7 +9,7 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 **Main flow**
 
 1. The owner edits ordinary files in the shared repository folder.
-2. **Stage all** selects local changes in RAM. The owner can change or cancel each choice in **Browse**.
+2. **Stage** selects local changes in RAM. The owner can change or cancel each choice in **Browse**.
 3. **Submit** checks the selected paths and hashes. If one differs, the app keeps the selection for review. Otherwise it applies the choices, including local removals. **Commit** publishes the submitted note bytes and photo nodes.
 4. The app starts a sync with the selected peers (UC2).
 
@@ -17,7 +17,7 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 
 ### UC2 · Sync replicas
 
-**Actors and trigger.** The owner taps **Commit staged files + sync** or **Sync selected peers** on one device.
+**Actors and trigger.** The owner taps **Commit** or **Sync only** on one device.
 
 Android can also start UC2 during this repository’s UTC sync window. Each replica opens its listener and checks its saved peers on Wi-Fi. A reachable peer can start the exchange from either end. Local drafts stay in review. The log records the result.
 
@@ -33,13 +33,13 @@ Android can also start UC2 during this repository’s UTC sync window. Each repl
 
 **Actor and trigger.** The owner requests garbage collection (GC) on one replica.
 
-**Main flow.** The owner selects **Garbage collection → Run GC**. GC checks that sync is idle and that `OLD_HEAD == HEAD`. It keeps blobs referenced by HEAD, pending additions, and local edits. It removes verified copies retired on this device. The replica holds the repository lock from the check through removal.
+**Main flow.** The owner selects **Settings → Garbage collection → Run GC**. GC checks that sync is idle and that `OLD_HEAD == HEAD`. It keeps blobs referenced by HEAD, pending additions, and local edits. It removes verified copies retired on this device. The replica holds the repository lock from the check through removal.
 
 **Alternative.** GC can remove abandoned `.tmp` files during sync. GC and the transfer worker coordinate access to each temporary path. GC skips any path that a transfer owns.
 
 ### UC4 · Archive photos after the time limit
 
-**Actor and trigger.** The owner sets a retention period and an archive folder on the tablet. Android starts the job when due. The owner can also run it from **Repository info → Archive (TTL)**.
+**Actor and trigger.** The owner sets a retention period and an archive folder on the tablet. Android starts the job when due. The owner can also run it from **Settings → Archive (TTL)**.
 
 **Main flow**
 
