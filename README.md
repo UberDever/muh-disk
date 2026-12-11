@@ -2,7 +2,7 @@
 
 [Download the latest Android ARM64 APK](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/latest/download/SHA256SUMS)
 
-Choose **Create repository** or **Attach repository**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, tap **Open** beside its name and choose its shared folder.
+Choose **Create repository** or **Attach repository**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, select its detached entry and choose its shared folder.
 
 1. Open a repository. The default grid has two columns. Use **Settings** to change the column count or import a licensed Segoe UI font. The navigation drawer lists repositories and device actions. In landscape it stays on the left.
 2. Put files in the folder with your usual apps. Open **Commit**. Tap **Stage** to select all changes, or **Browse** to choose individual actions. Tap a file for its actions or a folder’s **…** for batch actions. Use Android Back to return to Commit.
@@ -46,7 +46,7 @@ Git stores this record under `registry.git/objects/`. Its `muh-sexpr` fields are
 
 The app can read earlier JSON pointers, unversioned muh-sexpr pointers and locators, and legacy blob caches. GC checks the old `.muh-disk/blocks` and `.muh-disk/files` caches for data that live blobs still need. A peer can serve a committed photo while it has bytes that match its file node. If the last copy changes before a transfer, the transfer reports the photo missing.
 
-The app listens on Wi-Fi when a repository is open in the app or its scheduled window is active. Android must permit access to the local network when a VPN is active. Tap **Sync only** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place. On **Repositories**, tap **Forget** beside a detached or missing repository to remove its entry from this device. You can then use the same path for a new repository.
+The app listens on Wi-Fi when a repository is open in the app or its scheduled window is active. Android must permit access to the local network when a VPN is active. Tap **Sync only** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. It contains this device’s current and rotated app logs, including paths and peer addresses. Detach stops the replica and leaves its folder in place. Open the detached or missing entry on **Repositories**, then tap **Forget** on its Attach form. You can then use the same path for a new repository.
 
 ### Linux CLI
 

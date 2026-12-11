@@ -166,6 +166,10 @@ func TestOpenAppDuringListeningWindow(t *testing.T) {
 	}
 	started := make(chan struct{}, 1)
 	j.SetNotify(func() {
+		recent := j.Events(r.Root, 1)
+		if len(recent) == 0 || !strings.HasPrefix(recent[0].Message, "Scheduled sync · ") {
+			return
+		}
 		select {
 		case started <- struct{}{}:
 		default:
