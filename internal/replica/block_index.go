@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-
-	sexpr "github.com/UberDever/muh-sexpr"
 )
 
 // One small record per visible path. The ordered manifest determines each
@@ -81,41 +79,34 @@ func openBlockIndex(private string) (*blockIndex, error) {
 }
 
 func parseLocator(b []byte) (*indexedFile, error) {
-	v, err := sexpr.Parse(b)
-	if err != nil || len(v) != 1 || v[0].Kind() != sexpr.ElementKindGroup || v[0].Sigil() != 'l' {
-		return nil, errors.New("invalid file locator")
+	c, err := metadataFields(b, 'l', 5)
+	if err != nil {
+		return nil, err
 	}
-	c := v[0].Children()
 	if len(c) != 4 && len(c) != 5 {
 		return nil, errors.New("invalid file locator fields")
 	}
-	for _, field := range c {
-		if field.Kind() != sexpr.ElementKindChunk {
-			return nil, errors.New("invalid file locator field")
-		}
-	}
-	hash := string(c[1].Bytes())
+	hash := string(c[1])
 	if _, err := hex.DecodeString(hash); err != nil || len(hash) != 64 {
 		return nil, errors.New("invalid file locator hash")
 	}
-	size, err := strconv.ParseInt(string(c[2].Bytes()), 10, 64)
+	size, err := strconv.ParseInt(string(c[2]), 10, 64)
 	if err != nil {
 		return nil, err
 	}
 	var since int64
 	if len(c) == 5 {
-		since, err = strconv.ParseInt(string(c[4].Bytes()), 10, 64)
+		since, err = strconv.ParseInt(string(c[4]), 10, 64)
 		if err != nil || since < 0 {
 			return nil, errors.New("invalid local residence date")
 		}
 	}
-	return &indexedFile{Path: string(c[0].Bytes()), Hash: hash, Size: size, Raw: c[3].Bytes(), Since: since}, nil
+	return &indexedFile{Path: string(c[0]), Hash: hash, Size: size, Raw: c[3], Since: since}, nil
 }
 
 func (f *indexedFile) save(name string) error {
 	var b bytes.Buffer
-	enc := sexpr.NewEncoder(&b)
-	enc.BeginGroupWithSigil('l')
+	enc := beginMetadata(&b, 'l')
 	enc.Chunk([]byte(f.Path))
 	enc.Chunk([]byte(f.Hash))
 	enc.Chunk([]byte(strconv.FormatInt(f.Size, 10)))

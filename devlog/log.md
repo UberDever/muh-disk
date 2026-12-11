@@ -17,3 +17,4 @@
 - [ ] (#android #ui #gc) Settings. Rename “Repository info” to “Repository settings” and move garbage collection there.
 - [ ] (#android #ui) Redesign. Use Windows Phone as the design reference. Wait for the owner's UI details before starting.
 - [ ] (#linux #cli) Linux-CLI. Write a muh-disk command-line app for Linux in Go.
+- [x] (#metadata) Codec. Pin muh-sexpr to upstream main revision 3d3ec3bd884b. Write metadata version 3 in Git blob pointers and private locators. Read previous length headers by byte count because the new parser treats them as sentinels. Both peers need the update to read newly written pointers.
