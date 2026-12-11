@@ -16,3 +16,4 @@
 - [ ] (#peers #mime) File-types. Let the owner configure MIME types only when creating a repository. Use the 0.2 defaults. During pairing, require an exact match between the repositories’ MIME rules so both replicas classify each file the same way, as a note or a blob.
 - [ ] (#android #ui #gc) Settings. Rename “Repository info” to “Repository settings” and move garbage collection there.
 - [ ] (#android #ui) Redesign. Use Windows Phone as the design reference. Wait for the owner's UI details before starting.
+- [ ] (#linux #cli) Linux-CLI. Write a muh-disk command-line app for Linux in Go.
