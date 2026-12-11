@@ -40,6 +40,7 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
+	access                               map[string]any
 	picker                               *explorer.Explorer
 	exporting                            bool
 	peer                                 replica.Peer
@@ -279,7 +280,7 @@ func (p *panel) back() {
 		p.goTo("Commit + sync")
 		return
 	}
-	if p.page == "Choose folder" {
+	if p.page == "Choose folder" || p.page == "Grant permissions" {
 		p.goTo("Repositories")
 		return
 	}
@@ -485,11 +486,12 @@ func (p *panel) toggleLog() {
 func (p *panel) exportLogs() {
 	p.exporting = true
 	scope := p.scope()
+	catalogRoot := p.root
 	name := "muh-disk-logs-" + time.Now().Format("20060102-150405") + ".zip"
 	go func() {
 		dst, err := p.picker.CreateFile(name)
 		if err == nil {
-			err = errors.Join(p.journal.ExportLogs(dst), dst.Close())
+			err = errors.Join(p.journal.ExportLogs(dst, deviceSnapshot(catalogRoot)), dst.Close())
 		}
 		switch {
 		case err == nil:
@@ -505,7 +507,10 @@ func (p *panel) exportLogs() {
 func (p *panel) pageRows(g G) {
 	r := p.current
 	switch p.page {
+	case "Grant permissions":
+		p.permissionRows()
 	case "Repositories":
+		p.navButton("permissions", "Grant permissions", func() { p.goTo("Grant permissions"); p.readAccess() })
 		if p.loading {
 			p.label("Opening repositories…")
 			return

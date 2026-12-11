@@ -9,8 +9,8 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 **Main flow**
 
 1. The owner edits ordinary files in the shared repository folder.
-2. **Stage all** stages new, changed, and missing files. In **Browse**, **Remove** erases the tracked local file and stages its removal. Peers receive the removal after publication.
-3. The app stages each photo’s file node. The bytes stay at the photo’s path. On commit, the app publishes the staged notes and file nodes to the local Git history.
+2. **Stage all** selects local changes in RAM. The owner can change or cancel each choice in **Browse**.
+3. **Submit** checks the selected paths and hashes. If one differs, the app keeps the selection for review. Otherwise it applies the choices, including local removals. **Commit** publishes the submitted note bytes and photo nodes.
 4. The app starts a sync with the selected peers (UC2).
 
 **Alternative.** The owner can commit offline. An empty commit requests another sync, including another attempt to fetch missing blobs.

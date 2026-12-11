@@ -34,6 +34,9 @@ abstract class RepositoryJob extends JobService {
             Work work = workers.get(params.getJobId());
             if (work == null) return false;
             work.stopped = true;
+            String reason = android.os.Build.VERSION.SDK_INT >= 31 ? Integer.toString(params.getStopReason()) : "unavailable";
+            getSharedPreferences("job-diagnostics", 0).edit().putString("stop",
+                    java.time.Instant.now() + " job " + params.getJobId() + " reason " + reason).apply();
             if (work.token != 0) cancel(work.token, false);
             boolean retry = ending(work, true);
             workers.remove(params.getJobId());

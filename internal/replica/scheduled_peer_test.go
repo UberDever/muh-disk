@@ -2,7 +2,10 @@ package replica
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -444,5 +447,54 @@ func TestThreeScheduledWindowsPublishOneMergedHistory(t *testing.T) {
 		for _, name := range names {
 			wantFile(t, r, name, name)
 		}
+	}
+}
+
+// Exercise net/http's actual response-header timeout. The first HEAD request
+// gets no headers. The next request receives a valid pack inside the same slot.
+func TestWindowRetriesHeaderTimeout(t *testing.T) {
+	t.Parallel()
+	a, b := sharedTest(t), sharedTest(t)
+	putFile(t, b, "arrival.txt", "after timeout")
+	must(t, b.StageAll())
+	must(t, b.CommitSync(nil))
+	b.mu.Lock()
+	head, pack, err := b.db.Pack()
+	b.mu.Unlock()
+	must(t, err)
+	var requests atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/v3/head" && requests.Add(1) == 1 {
+			<-q.Context().Done()
+			return
+		}
+		w.Header().Set("Muh-Head", head)
+		w.Header().Set("Muh-Checkout", "ready")
+		w.Header().Set("Muh-Checkpoint", head)
+		if q.URL.Path == "/v3/head" {
+			w.Write(pack)
+		}
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{b.cert}, MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	defer server.Close()
+	p := peerFor(b)
+	p.Address = server.Listener.Addr().String()
+	must(t, a.Peer(p, false))
+	ctx, cancel := context.WithTimeout(t.Context(), 145*time.Second)
+	defer cancel()
+	must(t, a.ScheduledWindow(ctx, time.Now().Add(140*time.Second)))
+	wantFile(t, a, "arrival.txt", "after timeout")
+	if requests.Load() != 2 {
+		t.Fatalf("%d HEAD requests", requests.Load())
+	}
+	outcomes := 0
+	for _, e := range a.log.Events("", 100) {
+		if strings.HasPrefix(e.Message, "Scheduled sync ·") {
+			outcomes++
+		}
+	}
+	if outcomes != 1 {
+		t.Fatalf("%d window outcomes", outcomes)
 	}
 }

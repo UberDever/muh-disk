@@ -3,6 +3,7 @@ package replica
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -82,5 +83,63 @@ func TestLogExportSurvivesRestartAndRotates(t *testing.T) {
 	contents := all.String()
 	if strings.Contains(contents, "first retired record") || !strings.Contains(contents, "tablet lost the response") || !strings.Contains(contents, "manual sync complete") {
 		t.Fatal("archive did not retain the expected sessions")
+	}
+}
+
+func TestExportPairedDiagnosticsAfterRotation(t *testing.T) {
+	a, b := sharedTest(t), sharedTest(t)
+	must(t, a.Peer(peerFor(b), false))
+	must(t, b.Peer(peerFor(a), false))
+	secret := "unique note payload for export check"
+	putFile(t, a, "sample.txt", secret)
+	must(t, a.StageAll())
+	must(t, a.CommitSync([]Peer{peerFor(b)}))
+	waitComplete(t, b)
+	head, _ := a.Heads()
+	b.Close()
+	for _, r := range []*Repo{a, b} {
+		journal := new(Journal)
+		must(t, journal.StartDisk(t.TempDir()))
+		journal.Add("", "info", "prior event")
+		for range 500 {
+			journal.Add("", "detail", strings.Repeat("x", 7000))
+		}
+		journal.Add("", "result", "last event")
+		diagnostic := Diagnostics(r.Root, r.Config(), r)
+		peer := a
+		if r == a {
+			peer = b
+		}
+		addr := diagnostic["listenerAddress"]
+		if (addr == "Unavailable") != (r == b) || diagnostic["head"] != head || diagnostic["oldHead"] != head || diagnostic["fingerprint"] != r.ID || diagnostic["peers"].([]Peer)[0].ID != peer.ID {
+			t.Fatal(diagnostic)
+		}
+		data, err := json.Marshal(diagnostic)
+		must(t, err)
+		var buf bytes.Buffer
+		must(t, journal.ExportLogs(&buf, data))
+		must(t, journal.CloseDisk())
+		archive, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+		must(t, err)
+		if len(archive.File) < 3 {
+			t.Fatal("missing rotation")
+		}
+		var found bool
+		for _, f := range archive.File {
+			rd, err := f.Open()
+			must(t, err)
+			v, err := io.ReadAll(rd)
+			must(t, err)
+			must(t, rd.Close())
+			if f.Name == "diagnostics.json" {
+				found = bytes.Equal(data, v)
+			}
+			if bytes.Contains(v, []byte(secret)) || bytes.Contains(v, []byte("PRIVATE KEY")) || bytes.Contains(v, []byte("IdentityPEM")) {
+				t.Fatal("secret in export")
+			}
+		}
+		if !found {
+			t.Fatal("missing diagnostic snapshot")
+		}
 	}
 }

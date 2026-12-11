@@ -1,6 +1,6 @@
 # File review states
 
-Queued design for notes and blobs. HF means the file exists on disk. NF means it is absent. AF permits either condition at selection.
+These states apply to notes and blobs. HF means the file exists on disk. NF means it is absent. AF permits either condition at selection.
 
 ## Select in RAM
 
@@ -36,4 +36,4 @@ stateDiagram-v2
     Absent --> UNSTAGED : File created [HF]
 ```
 
-Submit checks presence, type, size and content hash for the whole selection before applying any action. The success arrows show the outcome for each path in that batch. Commit publishes the submitted entry. A matching working file reads PRESENT. A later edit reads CHANGED. After a committed deletion, a file recreated at the same path reads UNSTAGED, even if its bytes are identical.
+Submit checks presence, type, size and content hash for the whole selection before applying any action. The success arrows show the outcome for each path in that batch. Commit publishes the submitted note bytes or blob identity. If the owner edits the only copy of a submitted blob, a peer can report that the submitted hash is missing. A matching working file reads PRESENT. A later edit reads CHANGED. After a committed deletion, a file recreated at the same path reads UNSTAGED, even if its bytes are identical.

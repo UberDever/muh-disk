@@ -7,8 +7,9 @@ sequenceDiagram
     actor Owner
     participant P as Phone
     participant T as Tablet
-    Owner->>P: Commit a note and a photo
-    P->>P: Store the photo and commit its node with the note
+    Owner->>P: Select a note and a photo, then Submit
+    P->>P: Verify both files and save the note and photo node
+    Owner->>P: Commit submitted changes and sync
     P->>T: Request local commits
     T-->>P: Send local commits
     P->>P: Integrate both histories

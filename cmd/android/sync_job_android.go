@@ -69,13 +69,13 @@ func scheduleSyncJNI(e jni.Env, class jni.Class, appCtx jni.Object, at int64, fi
 }
 
 //export Java_org_gioui_SyncJob_runDue
-func Java_org_gioui_SyncJob_runDue(env *C.JNIEnv, class C.jclass, token C.jlong, appCtx C.jobject, path C.jstring, id C.jint, due C.jlong) C.jboolean {
+func Java_org_gioui_SyncJob_runDue(env *C.JNIEnv, class C.jclass, token C.jlong, appCtx C.jobject, path C.jstring, id C.jint, due C.jlong, diagnostics C.jstring) C.jboolean {
 	e := jni.EnvFor(uintptr(unsafe.Pointer(env)))
 	dir := jni.GoString(e, jni.String(path))
 	ctx := cgo.Handle(token).Value().(repositoryJobRun).ctx
 	err := deviceRepos.scheduledSyncs(ctx, dir, int64(due), func(next int64) error {
 		return scheduleSyncJNI(e, jni.Class(class), jni.Object(appCtx), next, int(id), token, false)
-	})
+	}, jni.GoString(e, jni.String(diagnostics)))
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			log.Printf("Scheduled Android sync: %v", err)

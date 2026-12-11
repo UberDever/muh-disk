@@ -15,9 +15,14 @@ import (
 )
 
 func (p *panel) commitRows(r *replica.Repo) {
-	p.addButton("stage-all", "Stage all", func() { p.action(r.StageAll) })
+	p.addButton("stage-all", "Stage all", func() { p.action(r.SelectAll) })
 	p.navButton("browse", "Browse", func() { p.goTo("Browse"); p.showFolder("") })
-	p.label(fmt.Sprintf("%d staged", r.StagedCount()))
+	n := r.SelectionCount()
+	p.label(fmt.Sprintf("%d selected · %d submitted", n, r.StagedCount()))
+	if n > 0 {
+		p.addButton("submit", "Submit", func() { p.action(r.SubmitSelection) })
+		p.addButton("cancel-selection", "Cancel selection", func() { p.action(r.ClearSelection) })
+	}
 	cfg := r.Config()
 	p.label("Session peers")
 	for _, peer := range cfg.Peers {

@@ -1,0 +1,152 @@
+package replica
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSubmitRechecksWholeSelection(t *testing.T) {
+	for _, change := range []string{"same size", "deleted", "file type", "appeared"} {
+		t.Run(change, func(t *testing.T) {
+			r := sharedTest(t)
+			putFile(t, r, "a.txt", "keep")
+			putFile(t, r, "b.jpg", "old")
+			must(t, r.StageAll())
+			must(t, r.CommitSync(nil))
+			remove := func() { must(t, os.Remove(filepath.Join(r.Folder, "b.jpg"))) }
+			if change == "appeared" {
+				remove()
+			}
+			must(t, r.SelectFiles([]string{"a.txt", "b.jpg"}, "Remove"))
+			switch change {
+			case "same size", "appeared":
+				putFile(t, r, "b.jpg", "new")
+			case "deleted":
+				remove()
+			case "file type":
+				remove()
+				must(t, os.Mkdir(filepath.Join(r.Folder, "b.jpg"), 0700))
+			}
+			if err := r.SubmitSelection(); err == nil || !strings.Contains(err.Error(), "b.jpg") {
+				t.Fatal(err)
+			}
+			if r.SelectionCount() != 2 || r.StagedCount() != 0 {
+				t.Fatal("lost selection or applied removals")
+			}
+			wantFile(t, r, "a.txt", "keep")
+			must(t, r.SelectFiles([]string{"a.txt"}, "Restore"))
+			must(t, r.ClearSelection())
+		})
+	}
+}
+
+func TestReviewCancelSubmitAndPublish(t *testing.T) {
+	r := sharedTest(t)
+	putFile(t, r, "note.txt", "one")
+	must(t, r.SelectAll())
+	must(t, r.SelectFiles([]string{"note.txt"}, "Unstage"))
+	if fileState(t, r, "note.txt") != Unstaged {
+		t.Fatal("new file lost original state")
+	}
+	must(t, r.SelectAll())
+	must(t, r.SubmitSelection())
+	must(t, r.CommitSync(nil))
+	putFile(t, r, "note.txt", "two")
+	must(t, r.SelectAll())
+	must(t, r.SelectFiles([]string{"note.txt"}, "Unstage"))
+	if fileState(t, r, "note.txt") != "Changed" {
+		t.Fatal("edit lost original state")
+	}
+	must(t, r.SelectFiles([]string{"note.txt"}, "Discard"))
+	wantFile(t, r, "note.txt", "two")
+	must(t, r.ClearSelection())
+	wantFile(t, r, "note.txt", "two")
+	must(t, r.SelectFiles([]string{"note.txt"}, "Discard"))
+	must(t, r.SubmitSelection())
+	wantFile(t, r, "note.txt", "one")
+	putFile(t, r, "note.txt", "new")
+	putFile(t, r, "image.jpg", "jpg")
+	must(t, r.SelectAll())
+	must(t, r.SubmitSelection())
+	putFile(t, r, "note.txt", "later")
+	putFile(t, r, "image.jpg", "lat")
+	must(t, r.CommitSync(nil))
+	entries, err := r.db.Entries("HEAD")
+	must(t, err)
+	if string(entries["note.txt"]) != "new" {
+		t.Fatal("committed later note")
+	}
+	id, err := contentID("image.jpg", entries["image.jpg"])
+	must(t, err)
+	if id != digest([]byte("jpg")) {
+		t.Fatal("committed later blob")
+	}
+	wantFile(t, r, "note.txt", "later")
+	wantFile(t, r, "image.jpg", "lat")
+	must(t, r.SelectFiles([]string{"note.txt"}, "Discard"))
+	must(t, r.SubmitSelection())
+	must(t, r.SelectFiles([]string{"note.txt"}, "Remove"))
+	must(t, r.SubmitSelection())
+	must(t, r.CommitSync(nil))
+	putFile(t, r, "note.txt", "new")
+	if fileState(t, r, "note.txt") != Unstaged {
+		t.Fatal("recreated path is tracked")
+	}
+}
+
+func TestManualSyncAfterRefusalReceivesAudio(t *testing.T) {
+	a, b := sharedTest(t), sharedTest(t)
+	pa, pb := peerFor(a), peerFor(b)
+	must(t, a.Peer(pb, false))
+	must(t, b.Peer(pa, false))
+	b.Close()
+	values := map[string]string{"cover.m4a": "test audio one", "cover.opus": "test audio two"}
+	for p, v := range values {
+		putFile(t, a, p, v)
+	}
+	must(t, a.SelectAll())
+	must(t, a.SubmitSelection())
+	if err := a.CommitSync([]Peer{pb}); err == nil {
+		t.Fatal("expected connection refusal")
+	}
+	head, _ := a.Heads()
+	if head == "" {
+		t.Fatal("lost offline commit")
+	}
+	reopened, err := OpenFolder(b.Root, b.Folder, new(Journal))
+	must(t, err)
+	defer reopened.Close()
+	must(t, a.Sync([]Peer{pb}))
+	waitComplete(t, reopened)
+	h, old := reopened.Heads()
+	if h != head || old != head {
+		t.Fatalf("receiver HEAD %s OLD_HEAD %s, expected %s", h, old, head)
+	}
+	for p, v := range values {
+		wantFile(t, reopened, p, v)
+	}
+}
+
+func TestSelectionDoesNotRemoveWaitingBlob(t *testing.T) {
+	a, b := sharedTest(t), sharedTest(t)
+	bytes := "remote bytes"
+	putFile(t, a, "image.jpg", bytes)
+	blocked, resume := holdChunk(t, a, b, blockID([]byte(bytes)))
+	defer resume()
+	must(t, a.StageAll())
+	must(t, a.CommitSync([]Peer{peerFor(b)}))
+	awaitChunk(t, blocked)
+	must(t, b.SelectAll())
+	if b.SelectionCount() != 0 {
+		t.Fatal("Stage all removed a missing incoming blob")
+	}
+	must(t, b.SelectFiles([]string{"image.jpg"}, "Remove"))
+	resume()
+	waitComplete(t, b)
+	if err := b.SubmitSelection(); err == nil || b.SelectionCount() != 1 {
+		t.Fatal("appearing transfer must invalidate selection", err)
+	}
+	wantFile(t, b, "image.jpg", bytes)
+}

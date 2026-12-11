@@ -105,6 +105,7 @@ func (r *Repo) restoreReviewFiles() error {
 }
 
 type treeSnapshot struct {
+	choices  map[string]choice
 	head     string
 	entries  map[string][]byte
 	drafts   map[string]Draft
@@ -114,6 +115,7 @@ type treeSnapshot struct {
 func (r *Repo) snapshot() (s treeSnapshot, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	s.choices = r.choices
 	s.head, err = r.db.Ref("HEAD")
 	if err != nil {
 		return
@@ -217,9 +219,9 @@ func diskID(root *os.Root, p string) (string, error) {
 }
 
 type WorkFile struct {
-	Path, State string
-	HasStage    bool
-	Directory   bool
+	Path, State, Pending string
+	HasStage             bool
+	Directory            bool
 }
 
 const (
@@ -312,6 +314,9 @@ func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
 	for p := range s.entries {
 		add(p)
 	}
+	for p := range s.choices {
+		add(p)
+	}
 	for p := range s.drafts {
 		add(p)
 	}
@@ -339,6 +344,14 @@ func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
 	}
 	var out []WorkFile
 	for _, f := range items {
+		if c, selected := s.choices[f.Path]; selected {
+			preview, err := s.reviewFile(f.Path, c.Observed.Hash)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, preview)
+			continue
+		}
 		if !f.Directory {
 			var id string
 			if _, tracked := s.entries[f.Path]; tracked || s.drafts[f.Path].Staged || strings.HasPrefix(s.previous[f.Path], retiredPrefix) {
@@ -347,8 +360,7 @@ func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
 					return nil, err
 				}
 			}
-			f.HasStage = s.drafts[f.Path].Staged
-			f.State, err = s.state(f.Path, id)
+			f, err = s.reviewFile(f.Path, id)
 			if err != nil {
 				return nil, err
 			}
@@ -435,7 +447,7 @@ func (f WorkFile) Actions() []string {
 
 // Notes retain their inline bytes. A staged blob retains only its identity.
 func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
-	f, err := root.Open(p)
+	f, err := openRegular(root, p)
 	if err != nil {
 		return nil, err
 	}

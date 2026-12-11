@@ -61,3 +61,25 @@ func checkAppUpdate() (message string, err error) {
 	})
 	return
 }
+
+func deviceAccess(action string) (string, error) {
+	var report string
+	err := jni.Do(jni.JVMFor(app.JavaVM()), func(e jni.Env) error {
+		ctx := jni.Object(app.AppContext())
+		cls, err := jni.LoadClass(e, jni.ClassLoaderFor(e, ctx), "org.gioui.DeviceAccess")
+		if err != nil {
+			return err
+		}
+		if action != "" {
+			method := jni.GetStaticMethodID(e, cls, "settings", "(Landroid/content/Context;Ljava/lang/String;)V")
+			return jni.CallStaticVoidMethod(e, cls, method, jni.Value(ctx), jni.Value(jni.JavaString(e, action)))
+		}
+		method := jni.GetStaticMethodID(e, cls, "report", "(Landroid/content/Context;)Ljava/lang/String;")
+		value, err := jni.CallStaticObjectMethod(e, cls, method, jni.Value(ctx))
+		if err == nil {
+			report = jni.GoString(e, jni.String(value))
+		}
+		return err
+	})
+	return report, err
+}

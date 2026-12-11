@@ -93,9 +93,7 @@ public final class SyncJob extends RepositoryJob {
                 PersistableBundle extras = new PersistableBundle();
                 extras.putLong(DUE, due);
                 long delay = Math.max(0, TimeUnit.SECONDS.toMillis(due) - System.currentTimeMillis());
-                // JobScheduler tests the UID's default network. A VPN can
-                // hide usable Wi-Fi from that test. At the requested UTC
-                // time let the worker check the physical route itself.
+                // Request access to physical Wi-Fi for the scheduled worker.
                 JobInfo job = new JobInfo.Builder(target, new ComponentName(context, SyncJob.class))
                         .setRequiredNetwork(PeerWifi.physicalNetwork())
                         .setMinimumLatency(delay).setOverrideDeadline(delay)
@@ -146,7 +144,10 @@ public final class SyncJob extends RepositoryJob {
                 if (work == null || work.token != token) return false;
                 due = work.params.getExtras().getLong(DUE, 0);
             }
-            return runDue(token, context, dataDir, jobID, due);
+            String diagnostics;
+            try { diagnostics = DeviceAccess.report(context); }
+            catch (Exception err) { diagnostics = "Unavailable: " + err; }
+            return runDue(token, context, dataDir, jobID, due, diagnostics);
         } finally {
             if (observing) PeerWifi.release();
         }
@@ -162,5 +163,5 @@ public final class SyncJob extends RepositoryJob {
         }
     }
 
-    private static native boolean runDue(long token, Context context, String dataDir, int jobID, long due);
+    private static native boolean runDue(long token, Context context, String dataDir, int jobID, long due, String diagnostics);
 }

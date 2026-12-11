@@ -384,7 +384,8 @@ func (s *peerWakeState) disconnected(w *peerWindow, id string) {
 func (r *Repo) retryWindowConnection(ctx context.Context, p Peer, err error) bool {
 	w, _ := ctx.Value(windowContextKey{}).(*peerWindow)
 	var netErr *net.OpError
-	if w == nil || (!errors.As(err, &netErr) && !interrupted(err)) {
+	var timeout net.Error
+	if ctx.Err() != nil || w == nil || (!errors.As(err, &netErr) && !interrupted(err) && !(errors.As(err, &timeout) && timeout.Timeout())) {
 		return false
 	}
 	s := &r.peerWake

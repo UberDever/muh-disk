@@ -114,7 +114,7 @@ func TestSharedSyncPreservesEdits(t *testing.T) {
 	must(t, a.CommitSync([]Peer{pb}))
 	waitComplete(t, b)
 	wantFile(t, b, "nested/a.txt", "local")
-	if fileState(t, b, "nested/a.txt") != Unstaged || fileState(t, b, "nested/b.jpg") != "" {
+	if fileState(t, b, "nested/a.txt") != "Changed" || fileState(t, b, "nested/b.jpg") != "" {
 		t.Fatal("wrong peer state")
 	}
 }

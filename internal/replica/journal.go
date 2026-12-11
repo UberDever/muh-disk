@@ -288,7 +288,7 @@ func (d *diskLogs) snapshot() ([][]byte, error) {
 	}
 	return segments, nil
 }
-func (j *Journal) ExportLogs(w io.Writer) error {
+func (j *Journal) ExportLogs(w io.Writer, diagnostics ...[]byte) error {
 	j.mu.Lock()
 	d := j.disk
 	j.mu.Unlock()
@@ -300,6 +300,15 @@ func (j *Journal) ExportLogs(w io.Writer) error {
 		return err
 	}
 	z := zip.NewWriter(w)
+	if len(diagnostics) > 0 {
+		entry, err := z.Create("diagnostics.json")
+		if err != nil {
+			return err
+		}
+		if _, err = entry.Write(diagnostics[0]); err != nil {
+			return err
+		}
+	}
 	for i := len(segments) - 1; i >= 0; i-- {
 		if segments[i] == nil {
 			continue

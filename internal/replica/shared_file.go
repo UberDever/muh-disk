@@ -208,38 +208,64 @@ func (r *Repo) copyShared(root *os.Root, p string, n Node, out io.Writer, ctx co
 }
 
 func (r *Repo) writeEntry(root *os.Root, p string, b []byte, expected string) error {
-	n, blob, err := parseNode(p, b)
+	entry, err := r.prepareEntry(root, p, b, nil)
 	if err != nil {
 		return err
+	}
+	defer entry.tmp.close()
+	return entry.install(r, root, p, expected)
+}
+
+type preparedEntry struct {
+	tmp  *siblingTemp
+	node Node
+	blob bool
+	raw  []byte
+}
+
+func (r *Repo) prepareEntry(root *os.Root, p string, b []byte, peers []Peer) (*preparedEntry, error) {
+	n, blob, err := parseNode(p, b)
+	if err != nil {
+		return nil, err
 	}
 	tmp, err := createSibling(root, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer tmp.close()
-	var raw []byte
+	prepared := &preparedEntry{tmp: tmp, node: n, blob: blob}
 	if blob {
-		raw, err = r.copyShared(root, p, n, tmp.f, context.Background(), nil, func(int64) {})
-		if err != nil {
+		ctx := r.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		prepared.raw, err = r.copyShared(root, p, n, tmp.f, ctx, peers, func(int64) {})
+		if err == nil && !matchesFile(tmp.f, n) {
+			err = fmt.Errorf("%s: temporary file verification failed", p)
+		}
+	} else {
+		_, err = tmp.f.Write(b)
+	}
+	if err == nil {
+		err = tmp.f.Sync()
+	}
+	if err != nil {
+		tmp.close()
+		return nil, err
+	}
+	return prepared, nil
+}
+
+func (entry *preparedEntry) install(r *Repo, root *os.Root, p, expected string) error {
+	if entry.blob {
+		if err := r.index.forgetResidence(p, entry.node.SHA256); err != nil {
 			return err
 		}
-		if !matchesFile(tmp.f, n) {
-			return fmt.Errorf("%s: temporary file verification failed", p)
-		}
-		if err = r.index.forgetResidence(p, n.SHA256); err != nil {
-			return err
-		}
-	} else if _, err = tmp.f.Write(b); err != nil {
+	}
+	if err := entry.tmp.install(root, p, expected); err != nil {
 		return err
 	}
-	if err := tmp.f.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.install(root, p, expected); err != nil {
-		return err
-	}
-	if blob {
-		return r.recordVerified(root, p, n, raw)
+	if entry.blob {
+		return r.recordVerified(root, p, entry.node, entry.raw)
 	}
 	return nil
 }

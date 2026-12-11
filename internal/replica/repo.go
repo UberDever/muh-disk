@@ -38,6 +38,7 @@ type Config struct {
 	Peers                      []Peer
 }
 type Draft struct {
+	Submitted      bool `json:",omitempty"`
 	Base           string
 	Data           []byte
 	Staged, Remove bool
@@ -111,16 +112,18 @@ func scopedEvents(events []Event, repo string, limit int) []Event {
 }
 
 type Repo struct {
-	peerWake     peerWakeState
-	mu           sync.Mutex
-	archiveMu    sync.Mutex
-	revision     atomic.Uint64
-	configView   atomic.Pointer[Config]
-	staged       atomic.Int64
-	conflicts    atomic.Pointer[gitdb.ConflictPaths]
-	registryHead atomic.Pointer[string]
-	checkpoint   atomic.Pointer[string]
-	session      sync.Mutex
+	choices       map[string]choice // guarded by treeMu
+	selectedCount atomic.Int64
+	peerWake      peerWakeState
+	mu            sync.Mutex
+	archiveMu     sync.Mutex
+	revision      atomic.Uint64
+	configView    atomic.Pointer[Config]
+	staged        atomic.Int64
+	conflicts     atomic.Pointer[gitdb.ConflictPaths]
+	registryHead  atomic.Pointer[string]
+	checkpoint    atomic.Pointer[string]
+	session       sync.Mutex
 	// Peer requests and transfer workers hold a reader for their entire lifetime.
 	// Manual GC takes the writer while collecting completed blobs.
 	activity      sync.RWMutex
@@ -603,7 +606,7 @@ func (r *Repo) commit() error {
 		if !d.Staged {
 			continue
 		}
-		if root != nil && !d.Remove {
+		if root != nil && !d.Remove && !d.Submitted {
 			n, blob, err := parseNode(p, d.Data)
 			if err != nil {
 				return err

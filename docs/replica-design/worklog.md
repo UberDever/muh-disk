@@ -1,6 +1,6 @@
-# Queued changes
+# Implementation worklog
 
-Status: queued for review. Implementation starts on the owner's instruction. Update this worklog as decisions change.
+Version 0.3.16 implements file review, access settings, export diagnostics and scheduled connection retries. Verification results follow the original requirements below.
 
 ## Grant permissions
 
@@ -51,3 +51,10 @@ Both replicas ran 0.3.15. Times below are UTC. Each scheduled window lasted ten 
 - **Scheduled retry.** Trace the HTTP response-header timeout through `retryWindowConnection`. Test a peer that answers after the first request expires while the window is still open. Verify a fresh request, successful checkout, and a single final outcome. The serving event two seconds after timeout does not establish delivery.
 - **Late starts and missing outcome.** Determine why Android delayed the phone at all three windows and what ended the tablet’s 06:00 attempt. Compare job deadlines, actual starts, stop reasons and battery policy. Repeat with two sleeping replicas and Unrestricted battery use on both. The device exports do not establish the battery setting or a VPN cause.
 - **Manual sync and blobs.** At 02:51 the phone committed three paths locally. Its first sync and its 02:52 retry received connection refused from the tablet’s saved address. Two audio-file transfers also reported errors. Check whether the tablet listener was available at those times, then verify the receiving HEAD and file hashes after a retry. The exports do not confirm receipt.
+
+### Investigation results
+
+- The HTTP client can expire while waiting for HEAD response headers. This timeout did not enter the scheduled connection retry path. The window now probes again after a timeout while discovery is open. Authentication and Git errors still require attention.
+- At 02:51 the phone committed three removals. Two separate audio transfers followed canceled removals. The tablet export contains no listener event at 02:51 or 02:52. The phone received connection refused. There is no receipt or hash confirmation for those files in either export.
+- The tablet logged another job start at 07:58:31 for the 06:00 slot. The original exports do not identify how its earlier attempt ended. New exports include the last reported job stop and process exit. The job records device conditions at startup.
+- An edit after Submit preserves the later working bytes. Commit publishes the submitted note or blob identity. A receiver reports missing content if no source still has the submitted blob hash.

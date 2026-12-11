@@ -216,74 +216,20 @@ func (p *panel) itemMenu(r *replica.Repo, f replica.WorkFile) {
 	} else {
 		p.label(f.State)
 	}
-	for _, action := range []string{"Add", "Remove", "Restore", "Unstage", "Delete"} {
+	for _, action := range []string{"Stage", "Remove", "Discard", "Restore", "Unstage"} {
 		var paths []string
 		for _, item := range files {
-			if slices.Contains(item.Actions(), action) {
+			if slices.Contains(item.ReviewActions(), action) {
 				paths = append(paths, item.Path)
 			}
 		}
-		emptyFolder := folder != nil && action == "Delete" && len(files) == 0
-		if len(paths) == 0 && !emptyFolder {
+		if len(paths) == 0 {
 			continue
 		}
-		removesFiles := action == "Delete" || action == "Remove"
-		count := fmt.Sprintf("%d files", len(paths))
-		if len(paths) == 1 {
-			count = "1 file"
-		}
 		label := action
-		if emptyFolder {
-			label = "Delete empty folder"
-		} else if f.Directory {
-			label = action + " · " + count
+		if f.Directory {
+			label = fmt.Sprintf("%s · %d files", action, len(paths))
 		}
-		run := func() {
-			p.file = ""
-			p.confirm = ""
-			p.action(func() error {
-				if action == "Remove" {
-					if err := r.RemoveTracked(paths); err != nil {
-						return err
-					}
-				} else {
-					for i, path := range paths {
-						if err := r.FileAction(path, action); err != nil {
-							return fmt.Errorf("%s stopped at %s (%d completed): %w", action, path, i, err)
-						}
-					}
-				}
-				if removesFiles && folder != nil {
-					if err := r.DeleteEmptyFolders(folder); err != nil {
-						return err
-					}
-				}
-				message := action + " · " + f.Path
-				if f.Directory {
-					message += " · " + count
-				}
-				p.journal.Add(r.Root, "result", message)
-				return nil
-			})
-		}
-		p.addButton("action/"+action, label, func() {
-			if removesFiles {
-				p.confirm = action
-				return
-			}
-			run()
-		})
-		if removesFiles && p.confirm == action {
-			switch {
-			case emptyFolder:
-				p.label("Delete this folder and its empty subfolders?")
-			case action == "Remove":
-				p.label("Remove " + count + " from this device and stage the removal in Git?")
-			default:
-				p.label("Delete " + count + " from this device?")
-			}
-			p.addButton("confirm/"+action, "Confirm "+strings.ToLower(action), run)
-			p.addButton("cancel/"+action, "Cancel", func() { p.confirm = "" })
-		}
+		p.addButton("action/"+action, label, func() { p.file = ""; p.action(func() error { return r.SelectFiles(paths, action) }) })
 	}
 }

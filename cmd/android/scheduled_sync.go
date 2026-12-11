@@ -88,7 +88,7 @@ func syncRequestMessage(next int64) string {
 	return "Android sync scheduler · requested " + time.Unix(next, 0).UTC().Format(time.RFC3339)
 }
 
-func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, due int64, schedule func(int64) error) (err error) {
+func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, due int64, schedule func(int64) error, diagnostics ...string) (err error) {
 	c.mu.Lock()
 	if c.wakeChanged != nil {
 		c.signalWindowsLocked()
@@ -108,6 +108,9 @@ func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, d
 		started = "Android sync job started · due " + time.Unix(due, 0).UTC().Format(time.RFC3339)
 	}
 	journal.Add("", "info", started)
+	for _, detail := range diagnostics {
+		journal.Add("", "detail", "Job start conditions · "+detail)
+	}
 	changed := make(chan struct{}, 1)
 	c.wakeChanged, c.windows = changed, make(map[string]*syncWindow)
 	c.mu.Unlock()
