@@ -35,6 +35,9 @@ type mimePolicy struct {
 }
 
 func newMIMEPolicy(input string) (mimePolicy, error) {
+	if strings.EqualFold(strings.TrimSpace(input), "legacy") {
+		return mimePolicy{rules: "legacy"}, nil
+	}
 	if len(input) > 65536 {
 		return mimePolicy{}, errors.New("MIME rules exceed 64 KiB")
 	}
@@ -60,7 +63,7 @@ var additionalTypes = func() map[string]string {
 			continue
 		}
 		for _, ext := range fields[1:] {
-			types["."+strings.ToLower(ext)] = fields[0]
+			types["."+strings.ToLower(ext)] = strings.ToLower(fields[0])
 		}
 	}
 	return types

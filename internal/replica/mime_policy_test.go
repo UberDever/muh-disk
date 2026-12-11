@@ -78,3 +78,21 @@ func TestMIMEPolicySurvivesReattach(t *testing.T) {
 		t.Fatal("silently accepted missing policy")
 	}
 }
+
+func TestMIMECompatibilityPresets(t *testing.T) {
+	policy, err := newMIMEPolicy("application/a2l")
+	must(t, err)
+	typ, blob := policy.FileType("data.a2l")
+	if !blob || typ != "application/a2l" {
+		t.Fatal(typ, blob)
+	}
+	r, err := CreateFolder(t.TempDir(), t.TempDir(), "legacy", &Journal{})
+	must(t, err)
+	defer r.Close()
+	other := openTest(t, "old")
+	invite, _ := other.Invitation()
+	must(t, r.PairInvitation("old", invite))
+	if _, blob := r.FileType("a.pdf"); !blob {
+		t.Fatal("lost legacy blob rule")
+	}
+}

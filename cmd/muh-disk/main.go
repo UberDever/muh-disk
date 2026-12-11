@@ -85,10 +85,21 @@ func run() error {
 		}
 		state = filepath.Join(home, ".local", "state")
 	}
-	root := filepath.Join(state, "muh-disk", fmt.Sprintf("%x", sha256.Sum256([]byte(path))))
-	if within, err := filepath.Rel(path, root); err != nil || filepath.IsLocal(within) {
-		return errors.New("choose a repository outside the private state directory's ancestors")
+	private, err := canonical(filepath.Join(state, "muh-disk"))
+	if err != nil {
+		return err
 	}
+	shared, err := canonical(path)
+	if err != nil {
+		return err
+	}
+	for _, pair := range [][2]string{{private, shared}, {shared, private}} {
+		rel, err := filepath.Rel(pair[0], pair[1])
+		if err != nil || filepath.IsLocal(rel) {
+			return errors.New("private state and the shared folder must be in separate directories")
+		}
+	}
+	root := filepath.Join(private, fmt.Sprintf("%x", sha256.Sum256([]byte(shared))))
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
@@ -121,6 +132,29 @@ func run() error {
 	defer cancel()
 	return command(ctx, r, cmd, args)
 }
+
+// Resolve an existing prefix before creating either directory. A dangling
+// link is an error, even when its target could be created later.
+func canonical(p string) (string, error) {
+	path, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	tail := ""
+	for {
+		_, err := os.Lstat(path)
+		if err == nil {
+			base, err := filepath.EvalSymlinks(path)
+			return filepath.Join(base, tail), err
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		tail = filepath.Join(filepath.Base(path), tail)
+		path = filepath.Dir(path)
+	}
+}
+
 func command(ctx context.Context, r *replica.Repo, cmd string, args []string) error {
 	switch cmd {
 	case "init", "commit", "serve", "invite", "peers", "archive", "gc":
@@ -218,7 +252,7 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 		if len(peers) == 0 {
 			return errors.New("pair a peer first")
 		}
-		if err := r.Sync(peers); err != nil {
+		if err := r.SyncContext(ctx, peers); err != nil {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)

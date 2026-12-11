@@ -34,7 +34,7 @@ Each repository keeps its peer certificate, Wi-Fi port, and trusted peers togeth
 
 At creation, enter the MIME types to store as blobs. The defaults are `image/*,video/*,audio/*,application/octet-stream`. An empty list puts all supported files inline in Git. Inline files have a 1 MiB limit. Include a file’s MIME type in the blob list to transfer larger files of that type. Android and Linux use the same extension table. An unknown extension maps to `application/octet-stream`.
 
-The immutable list lives in `.muh-disk/mime-rules`. Invitations include its fingerprint. Each peer also checks the rules on the connection. Repositories created before 0.3.19 retain their original extension rules and pair with other legacy repositories.
+The immutable list lives in `.muh-disk/mime-rules`. Invitations include its fingerprint. Each peer also checks the rules on the connection. Repositories created before 0.3.19 retain their original extension rules and pair with other legacy repositories. To create another replica for one of them, enter `legacy` in the MIME field or pass `-mime legacy` to the CLI at creation.
 
 For example, the photo bytes are at `/storage/emulated/0/photos/trip/a.jpg`. The Git registry is at `/storage/emulated/0/photos/.muh-disk/registry.git`. Read the photo's committed metadata with this command.
 

@@ -128,7 +128,7 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 			err = http.NewResponseController(w).Flush()
 		}
 		if err != nil {
-			r.event("waiting", "Git send interrupted: "+err.Error())
+			r.event("waiting", "Git send interrupted · "+r.incomingPeer(q)+": "+err.Error())
 		} else {
 			served, success = id, true
 			r.peerWake.reportedCheckout(clientID(q), w.Header())
@@ -168,7 +168,7 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		w.WriteHeader(http.StatusNoContent)
 		// HEAD is durable. Release the sender before local blob work starts.
 		if err := http.NewResponseController(w).Flush(); err != nil {
-			r.event("waiting", "Git acknowledgement interrupted: "+err.Error())
+			r.event("waiting", "Git acknowledgement interrupted · "+r.incomingPeer(q)+": "+err.Error())
 		} else {
 			r.peerWake.reportedCheckout(clientID(q), w.Header())
 		}
@@ -195,7 +195,7 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		w.Header().Set("Content-Type", "application/vnd.ipld.raw")
 		sent, err := w.Write(raw)
 		if err != nil {
-			r.event("waiting", "Interrupted IPFS send: "+err.Error())
+			r.event("waiting", "Interrupted IPFS send · "+r.incomingPeer(q)+": "+err.Error())
 		} else {
 			r.event("detail", fmt.Sprintf("Sent IPFS block %s · %d bytes", id, sent))
 		}
@@ -334,7 +334,9 @@ func (r *Repo) CommitSync(peers []Peer) error {
 	_, err := r.sync(r.ctx, peers, false)
 	return err
 }
-func (r *Repo) Sync(peers []Peer) error {
+func (r *Repo) Sync(peers []Peer) error { return r.SyncContext(r.ctx, peers) }
+
+func (r *Repo) SyncContext(ctx context.Context, peers []Peer) error {
 	if !r.session.TryLock() {
 		return errors.New("sync is already active")
 	}
@@ -343,7 +345,7 @@ func (r *Repo) Sync(peers []Peer) error {
 	if e := r.remember(peers); e != nil {
 		return e
 	}
-	_, err := r.sync(r.ctx, peers, false)
+	_, err := r.sync(ctx, peers, false)
 	if err == nil && len(peers) == 0 {
 		r.event("result", "No peers selected for sync")
 	}
