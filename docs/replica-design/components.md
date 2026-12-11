@@ -45,4 +45,4 @@ Compare entries by path, byte size, and content hash. Two photos can have the sa
 - `local − HEAD` lists local entries eligible for manual GC after the checks in UC3.
 
 A change to MIME type alone updates the node in Git. The replica can reuse the verified bytes.
-After all required blobs reach disk, atomically set `OLD_HEAD` to the target captured at the start. Manual GC reclaims unused bytes later. See the [use cases](use-cases.md) and [replica interactions](sequences.md).
+After all required blobs reach disk, atomically set `OLD_HEAD` to the target captured at the start. Manual GC reclaims unused bytes later. See the [use cases](use-cases.md), [replica interactions](sequences.md), and [file review states](file-states.md).
