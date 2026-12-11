@@ -18,3 +18,4 @@
 - [ ] (#android #ui) Redesign. Use Windows Phone as the design reference. Wait for the owner's UI details before starting.
 - [ ] (#linux #cli) Linux-CLI. Write a muh-disk command-line app for Linux in Go.
 - [x] (#metadata) Codec. Pin muh-sexpr to upstream main revision 3d3ec3bd884b. Write metadata version 3 in Git blob pointers and private locators. Read previous length headers by byte count because the new parser treats them as sentinels. Both peers need the update to read newly written pointers.
+- [x] (#android #updates) Release-lookup. The owner saw FileNotFoundException while checking for updates. The anonymous API returned HTTP 200 in the test environment. Version 0.3.18 resolves the public GitHub latest-release redirect and verifies the APK against that tag’s SHA256SUMS before the existing package and signer checks. A host JVM downloaded and verified the published 0.3.17 APK through this path.
