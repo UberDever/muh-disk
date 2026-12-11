@@ -5,7 +5,6 @@ import io
 import json
 from pathlib import Path
 import re
-import struct
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -14,23 +13,6 @@ spec = importlib.util.spec_from_file_location("launch", Path(__file__).with_name
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
 shell, adb = launch.shell, launch.adb
-
-
-def log_button(x, first_y, last_y):
-    end = time.monotonic() + 30
-    while time.monotonic() < end:
-        raw = adb("exec-out", "screencap")
-        width, height, fmt = struct.unpack_from("<III", raw)
-        assert (width, height, fmt) == (720, 1280, 1)
-        pixels = memoryview(raw)[-4 * width * height:]
-        for y in range(first_y, last_y):
-            i = 4 * (y * width + x)
-            left = 4 * (y * width + 48)
-            # Repository rows span the screen. The log toolbar has a plain left side.
-            if tuple(pixels[i:i+3]) == (132, 223, 204) and tuple(pixels[left:left+3]) == (16, 25, 29):
-                return x, y + 10
-        time.sleep(0.25)
-    raise RuntimeError("The log toolbar did not appear")
 
 
 def press_save(export):
@@ -65,10 +47,10 @@ def main():
     for _ in range(2):
         shell("am", "force-stop", launch.PACKAGE)
         shell("am", "start", "-W", "-n", launch.ACTIVITY)
-        full = log_button(660, 850, 1190)
+        full = launch.wait_for("Full log")
         time.sleep(1)
     tap(full)
-    export = log_button(510, 40, 260)
+    export = launch.wait_for("Export logs")
     print("Log toolbar targets", full, export, flush=True)
     tap(export)
     press_save(export)

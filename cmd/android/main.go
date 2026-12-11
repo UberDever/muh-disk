@@ -5,25 +5,29 @@ package main
 import (
 	"errors"
 	"fmt"
-	"gioui.org/app"
-	"gioui.org/font/gofont"
-	"gioui.org/io/key"
-	"gioui.org/layout"
-	"gioui.org/op"
-	"gioui.org/op/paint"
-	"gioui.org/text"
-	"gioui.org/unit"
-	"gioui.org/widget"
-	"gioui.org/widget/material"
-	"gioui.org/x/explorer"
-	"time"
-
-	"github.com/UberDever/muh-disk/internal/replica"
+	"image"
 	"image/color"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"gioui.org/app"
+	"gioui.org/gesture"
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+	"gioui.org/x/component"
+	"gioui.org/x/explorer"
+
+	"github.com/UberDever/muh-disk/internal/replica"
 )
 
 type G = layout.Context
@@ -31,15 +35,22 @@ type D = layout.Dimensions
 
 var versionName = "development"
 
-// Use the native 0.2 colors on every screen, including the first frame.
 var diskPalette = material.Palette{
-	Bg:         color.NRGBA{R: 16, G: 25, B: 29, A: 255},
-	Fg:         color.NRGBA{R: 235, G: 244, B: 242, A: 255},
-	ContrastBg: color.NRGBA{R: 132, G: 223, B: 204, A: 255},
-	ContrastFg: color.NRGBA{R: 11, G: 45, B: 41, A: 255},
+	Bg: rgb(0x10191d), Fg: rgb(0xf4f7f8),
+	ContrastBg: rgb(0x63bfe8), ContrastFg: rgb(0x10191d),
 }
 
 type panel struct {
+	columns, gridLimit               int
+	creating, landscape, sortOptions bool
+	mimeRules                        widget.Editor
+	modal                            *component.ModalLayer
+	drawer                           *component.ModalSheet
+	drawerList                       widget.List
+	drawerEdge                       gesture.Drag
+	edgeStart                        float32
+	names                            map[string]*layout.List
+
 	access                               map[string]any
 	picker                               *explorer.Explorer
 	exporting                            bool
@@ -90,7 +101,7 @@ func main() {
 func run(w *app.Window) error {
 	p := &panel{
 		win: w, th: material.NewTheme(),
-		page: "Repositories", loading: true,
+		page: "Repositories", loading: true, columns: 2, modal: component.NewModal(),
 		btn: make(map[string]*widget.Clickable), selects: make(map[string]*widget.Bool),
 		completed: make(chan func(), 4), journal: &deviceRepos.deviceLog, picker: explorer.NewExplorer(w),
 	}
@@ -115,9 +126,14 @@ func run(w *app.Window) error {
 			}
 		}
 	}()
-	p.th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
+	p.drawer = component.NewModalSheet(p.modal)
+	p.drawer.MaxWidth = 320
+	p.drawer.LayoutModal(func(g G, _ *material.Theme, _ *component.VisibilityAnimation) D { return p.sidePanel(g) })
+	p.drawerList.Axis = layout.Vertical
+	p.th.Face = uiTypeface
+	p.th.Shaper = firstFrameShaper()
 	p.th.Palette = diskPalette
-	p.th.TextSize *= 1.2
+	p.th.TextSize = 17
 	for _, ed := range []*widget.Editor{&p.folder, &p.device, &p.invitation, &p.peerName, &p.archiveFolder, &p.archiveDays, &p.syncStart, &p.syncHours, &p.syncMinutes} {
 		ed.SingleLine = true
 	}
@@ -147,16 +163,13 @@ func run(w *app.Window) error {
 			}
 			g := app.NewContext(&ops, ev)
 			paint.Fill(g.Ops, p.th.Bg)
-			layout.UniformInset(12).Layout(g, p.draw)
+			p.landscape = ev.Size.X > ev.Size.Y
+			p.draw(g)
 			ev.Frame(g.Ops)
 			if firstFrame {
 				firstFrame = false
 				go p.loadRepositories()
-				go func() {
-					shaper := text.NewShaper(text.WithCollection(gofont.Regular()))
-					p.completed <- func() { p.th.Shaper = shaper }
-					w.Invalidate()
-				}()
+				go p.loadAppearance()
 			}
 		}
 	}
@@ -235,6 +248,8 @@ func (p *panel) action(fn func() error) {
 	}()
 }
 func (p *panel) goTo(page string) {
+	p.names = map[string]*layout.List{}
+	p.sortOptions = false
 	p.mergeEditors = map[string]*widget.Editor{}
 	p.mergePeer = map[string]string{}
 	prior := p.page
@@ -245,7 +260,7 @@ func (p *panel) goTo(page string) {
 	p.rows = nil
 	p.list.Position = layout.Position{}
 	p.selects = map[string]*widget.Bool{}
-	if page == "Commit + sync" && prior != "Browse" && p.current != nil {
+	if page == "Commit" && prior != "Browse" && p.current != nil {
 		p.sessionPeers = map[string]*widget.Bool{}
 		for _, id := range p.current.Config().Session {
 			p.sessionPeers["peer/"+id] = &widget.Bool{Value: true}
@@ -277,15 +292,15 @@ func (p *panel) back() {
 			p.showFolder(filepath.Dir(p.browseDir))
 			return
 		}
-		p.goTo("Commit + sync")
+		p.goTo("Commit")
 		return
 	}
 	if p.page == "Choose folder" || p.page == "Grant permissions" {
 		p.goTo("Repositories")
 		return
 	}
-	if p.page == "Archive (TTL)" || p.page == "Sync schedule" {
-		p.goTo("Repository info")
+	if p.page == "Archive (TTL)" || p.page == "Sync schedule" || p.page == "Garbage collection" {
+		p.goTo("Repository settings")
 		return
 	}
 	if p.page == "Peer details" {
@@ -325,10 +340,12 @@ func (p *panel) activeButton(g G, id, text string, fn func()) D {
 	// extra space on every button when Android enlarges system fonts.
 	h := min(g.Constraints.Max.Y, max(g.Dp(40), g.Sp(40)))
 	g.Constraints.Min.Y, g.Constraints.Max.Y = h, h
-	return material.ButtonLayout(p.th, b).Layout(g, func(g G) D {
+	style := material.ButtonLayout(p.th, b)
+	style.Background, style.CornerRadius = rgb(0x34434a), 0
+	return style.Layout(g, func(g G) D {
 		return layout.Inset{Left: 12, Right: 12}.Layout(g, func(g G) D {
 			label := material.Body2(p.th, text)
-			label.Color = p.th.Palette.ContrastFg
+			label.Color = p.th.Fg
 			label.MaxLines = 1
 			return label.Layout(g)
 		})
@@ -378,21 +395,57 @@ func (p *panel) controls(prefix string, keys []string, sorts, groups []string) {
 	p.addButton(prefix+"group", "Group by "+groups[p.groupMode], func() { p.groupMode = (p.groupMode + 1) % len(groups) })
 }
 func (p *panel) draw(g G) D {
-	if p.page != "Repositories" || p.full {
+	if p.page != "Repositories" || p.full || p.modal.Visible() {
 		if _, ok := g.Event(key.Filter{Name: key.NameBack}); ok {
-			p.back()
+			if p.modal.Visible() && !p.landscape {
+				p.drawer.Disappear(g.Now)
+			} else {
+				p.back()
+			}
 			g.Execute(op.InvalidateCmd{})
 		}
 	}
+	content := func(g G) D { return layout.UniformInset(12).Layout(g, p.screen) }
+	if p.landscape {
+		p.modal.State = component.Invisible
+		return layout.Flex{}.Layout(g, layout.Rigid(func(g G) D {
+			w := min(g.Dp(280), g.Constraints.Max.X/3)
+			g.Constraints.Min.X, g.Constraints.Max.X = w, w
+			return p.sidePanel(g)
+		}), layout.Flexed(1, content))
+	}
+	dims := content(g)
+	if !p.modal.Visible() && !p.full {
+		for {
+			e, ok := p.drawerEdge.Update(g.Metric, g.Source, gesture.Horizontal)
+			if !ok {
+				break
+			}
+			switch e.Kind {
+			case pointer.Press:
+				p.edgeStart = e.Position.X
+			case pointer.Drag:
+				if e.Position.X-p.edgeStart >= float32(g.Dp(32)) {
+					p.drawer.Appear(g.Now)
+				}
+			}
+		}
+		pass := pointer.PassOp{}.Push(g.Ops)
+		edge := clip.Rect{Max: image.Pt(g.Dp(20), g.Constraints.Max.Y)}.Push(g.Ops)
+		p.drawerEdge.Add(g.Ops)
+		edge.Pop()
+		pass.Pop()
+	}
+	p.modal.Layout(g, p.th)
+	return dims
+}
+
+func (p *panel) screen(g G) D {
 	if p.full {
 		return p.logPane(g)
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(func(g G) D {
-		title := p.page
-		if p.page == "Repository" && p.current != nil {
-			title = p.current.Config().Name
-		}
-		return material.H5(p.th, title).Layout(g)
+		return p.header(g)
 	}), layout.Flexed(1, func(g G) D {
 		p.rows = nil
 		p.pageRows(g)
@@ -406,7 +459,7 @@ func (p *panel) draw(g G) D {
 	}))
 }
 func (p *panel) logPane(g G) D {
-	title, toggle := "Recent events", "Full log"
+	title, toggle := "Events", "Full log"
 	var events []replica.Event
 	if p.full {
 		title, toggle = "Full log", "Collapse"
@@ -505,65 +558,25 @@ func (p *panel) exportLogs() {
 }
 
 func (p *panel) pageRows(g G) {
+	p.gridLimit = max(1, (g.Constraints.Max.X+g.Dp(6))/max(1, g.Dp(54)))
 	r := p.current
 	switch p.page {
 	case "Grant permissions":
 		p.permissionRows()
 	case "Repositories":
-		p.navButton("permissions", "Grant permissions", func() { p.goTo("Grant permissions"); p.readAccess() })
-		if p.loading {
-			p.label("Opening repositories…")
-			return
-		}
-		if p.root == "" {
-			p.addButton("retry-open", "Retry opening repositories", func() {
-				p.loading = true
-				go p.loadRepositories()
-			})
-			return
-		}
-		var roots []string
-		names := make(map[string]int, len(p.repos))
-		for k, repo := range p.repos {
-			roots = append(roots, k)
-			names[repo.Config().Name]++
-		}
-		sort.Strings(roots)
-		sort.SliceStable(roots, func(i, j int) bool { return p.repos[roots[i]].Config().Name < p.repos[roots[j]].Config().Name })
-		for _, k := range roots {
-			repo := p.repos[k]
-			label := repo.Config().Name
-			if names[label] > 1 {
-				label = fmt.Sprintf("%s · %.12s", repo.Folder, repo.ID)
-			}
-			p.navButton(k, label, func() { p.current = repo; p.goTo("Repository") })
-		}
-		roots = roots[:0]
-		for root := range p.detached {
-			roots = append(roots, root)
-		}
-		sort.Strings(roots)
-		for _, root := range roots {
-			cfg := p.detached[root]
-			p.addButton("attach"+root, "Open "+cfg.Name, func() { p.chooseFolder(root, cfg.Name) })
-			p.forgetRows(root, cfg)
-		}
-		p.addButton("create", "Create repository", func() { p.chooseFolder("", "") })
-		p.addButton("open-folder", "Open existing folder", func() { p.chooseFolder("", "") })
-		p.addButton("update-app", "Update app", func() {
-			p.action(func() error {
-				p.journal.Add("", "result", "Checking GitHub for an app update")
-				message, err := checkAppUpdate()
-				if err == nil {
-					p.journal.Add("", "result", message)
-				}
-				return err
-			})
-		})
+		p.repositoryList()
+
 	case "Choose folder":
 		p.label("Repository folder")
 		p.input(&p.folder, filepath.Join(p.volume, "photos"))
-		p.addButton("attach", "Use this folder", p.attachFolder)
+		if p.creating {
+			p.label("Blob MIME types")
+			p.input(&p.mimeRules, "Comma-separated MIME types")
+			p.label("Matching files use blob storage. Other files are notes. Use the same rules on both peers. To pair with an older repository, enter legacy.")
+			p.tiles(tile{"create-folder", "Create repository", createVisual, p.attachFolder})
+		} else {
+			p.tiles(tile{"attach-folder", "Attach repository", attachVisual, p.attachFolder})
+		}
 		p.addButton("access", "Storage access", func() {
 			if err := openStorageSettings(); err != nil {
 				p.log("error", err.Error())
@@ -574,24 +587,26 @@ func (p *panel) pageRows(g G) {
 		if root == "" {
 			root, _ = p.detached.ForFolder("", p.chosenFolder())
 		}
-		if cfg, ok := p.detached[root]; ok {
+		if cfg, ok := p.detached[root]; ok && !p.creating {
 			p.forgetRows(root, cfg)
 		}
 
 	case "Repository":
-		for _, page := range []string{"Peers", "Commit + sync", "Transfers", "Repository info", "Garbage collection"} {
-			p.navButton(page, page, func() {
-				if page == "Repository info" {
-					p.device.SetText(r.Config().Device)
-				}
-				p.goTo(page)
-			})
-		}
+		p.tiles(
+			tile{"peers", "Peers", peersVisual, func() { p.goTo("Peers") }},
+			tile{"commit", "Commit", commitVisual, func() { p.goTo("Commit") }},
+			tile{"transfers", "Transfers", transfersVisual, func() { p.goTo("Transfers") }},
+			tile{"settings", "Settings", settingsVisual, func() {
+				p.device.SetText(r.Config().Device)
+				p.goTo("Repository settings")
+			}},
+		)
+
 	case "Peers":
 		p.peerRows(r)
 	case "Peer details":
 		p.peerDetails(r)
-	case "Repository info":
+	case "Repository settings":
 		c := r.Config()
 		p.label(c.Name)
 		p.label(r.Folder)
@@ -606,8 +621,12 @@ func (p *panel) pageRows(g G) {
 				p.log("result", "Saved device name")
 			}
 		})
-		p.navButton("sync-schedule", "Sync schedule", func() { p.openSyncSchedule(r) })
-		p.navButton("archive", "Archive (TTL)", func() { p.openArchive(r) })
+		p.appearanceRows()
+		p.tiles(
+			tile{"sync-schedule", "Sync schedule", scheduleVisual, func() { p.openSyncSchedule(r) }},
+			tile{"archive", "Archive (TTL)", archiveVisual, func() { p.openArchive(r) }},
+			tile{"gc", "Garbage collection", gcVisual, func() { p.goTo("Garbage collection") }},
+		)
 		p.addButton("detach", "Detach repository", func() { p.confirm = "detach" })
 		if p.confirm == "detach" {
 			p.label("Detach this replica? Its files stay on this device.")
@@ -628,7 +647,7 @@ func (p *panel) pageRows(g G) {
 				})
 			})
 		}
-	case "Commit + sync":
+	case "Commit":
 		p.commitRows(r)
 	case "Browse":
 		p.browser(r)
@@ -636,7 +655,7 @@ func (p *panel) pageRows(g G) {
 		p.transferRows(g, r)
 	case "Garbage collection":
 		p.label("Remove unused blobs and abandoned transfer files on this device. A folder is removed when its last file is deleted.")
-		p.addButton("run-gc", "Run GC", func() { p.action(r.CollectGarbage) })
+		p.tiles(tile{"run-gc", "Run GC", gcVisual, func() { p.action(r.CollectGarbage) }})
 	case "Archive (TTL)":
 		p.archiveRows(r)
 	case "Sync schedule":

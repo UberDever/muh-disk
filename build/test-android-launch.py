@@ -5,6 +5,8 @@ import io
 import os
 from pathlib import Path
 import struct
+import re
+import xml.etree.ElementTree as ET
 import subprocess
 import time
 
@@ -49,11 +51,9 @@ def rendered_text(raw):
     if pixel_format != 1:
         raise RuntimeError(f"Expected RGBA screenshot, got format {pixel_format}")
     pixels = memoryview(raw)[-4 * width * height:]
-    # Both dark text on aqua buttons and light text on the dark surface
-    # become black on white. Keep screen coordinates unchanged for taps.
-    mask = bytes(0 if (32 < g < 172 and 100 * r < 68 * g)
-                 or (r > 145 and g - r < 58) else 255
-                 for r, g in zip(pixels[::4], pixels[1::4]))
+    # White tile captions and light text on the dark surface share a mask.
+    mask = bytes(0 if min(r, g, b) > 160 else 255
+                 for r, g, b in zip(pixels[::4], pixels[1::4], pixels[2::4]))
     return f"P5\n{width} {height}\n255\n".encode() + mask
 
 
@@ -83,6 +83,29 @@ def check_dark_background():
     dark = sum(max(pixels[i:i+3]) < 80 for i in samples)
     if dark < 0.6 * len(samples):
         raise RuntimeError("The app background is light")
+
+
+def tap_control(label="", class_name="", last=False):
+    """Use Gio's Android accessibility nodes, including editors and duplicate labels."""
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        shell("uiautomator", "dump", "/data/local/tmp/muh-disk-ui.xml")
+        tree = ET.fromstring(shell("cat", "/data/local/tmp/muh-disk-ui.xml"))
+        matches = []
+        for n in tree.iter("node"):
+            if class_name and n.get("class") != class_name:
+                continue
+            if label and label not in (n.get("text"), n.get("content-desc")):
+                continue
+            x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", n.get("bounds", "")))
+            if x2 > x1 and y2 > y1:
+                matches.append(((x1+x2)//2, (y1+y2)//2))
+        if matches:
+            x, y = sorted(matches, key=lambda point: point[1])[-1 if last else 0]
+            shell("input", "tap", str(x), str(y))
+            return
+        time.sleep(0.25)
+    raise RuntimeError(f"No visible {class_name} control with label {label!r}")
 
 
 def tap(label):

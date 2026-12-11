@@ -15,42 +15,28 @@ import (
 
 func (p *panel) peerRows(r *replica.Repo) {
 	peers := r.Config().Peers
-	if len(peers) > 0 {
-		p.label("Saved peers")
-	}
-	for _, peer := range peers {
+	var items []tile
+	for i, peer := range peers {
 		label := peer.Name
-		if label == "" || label == peer.Address {
+		if label == "" {
 			label = peer.Address
-		} else {
-			label += " · " + peer.Address
 		}
-		p.navButton("peer/"+peer.ID, label, func() {
+		items = append(items, tile{"peer/" + peer.ID, label, indexedVisual(peerVisual, i), func() {
 			p.peer = peer
 			p.goTo("Peer details")
-		})
+		}})
 	}
-	if invite, _ := r.Invitation(); invite != "" {
-		p.label("This replica · " + invite)
-		p.rows = append(p.rows, func(g G) D {
-			return p.copyButton(g, "copy-local-invitation", "Copy invitation", invite)
-		})
-	}
+	p.tiles(items...)
+	invite, status := r.Invitation()
+	p.rows = append(p.rows, func(g G) D {
+		return p.replicaTile(g, invite, status)
+	})
 	p.input(&p.peerName, "Peer name")
-	p.input(&p.invitation, "Peer invitation · host:port#fingerprint")
-	p.addButton("pair", "Add peer", func() {
+	p.input(&p.invitation, "Peer invite")
+	p.tiles(tile{"pair", "Add peer", addPeerVisual, func() {
 		invitation, peerName := p.invitation.Text(), p.peerName.Text()
-		addr, id, ok := strings.Cut(strings.TrimSpace(invitation), "#")
-		if !ok {
-			p.log("error", "Paste the invitation from the other replica")
-			return
-		}
-		name := strings.TrimSpace(peerName)
-		if name == "" {
-			name = addr
-		}
 		p.action(func() error {
-			if err := r.Peer(replica.Peer{Address: addr, ID: id, Name: name}, false); err != nil {
+			if err := r.PairInvitation(peerName, invitation); err != nil {
 				return err
 			}
 			p.completed <- func() {
@@ -60,6 +46,37 @@ func (p *panel) peerRows(r *replica.Repo) {
 				}
 			}
 			return updateSyncJob()
+		})
+	}})
+}
+
+func (p *panel) replicaTile(g G, invite, status string) D {
+	b := p.click("this-replica")
+	value := invite
+	if value == "" {
+		value = status
+	}
+	if b.Clicked(g) {
+		g.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(value))})
+		p.log("result", "Copied replica information")
+	}
+	g.Constraints.Min.X = g.Constraints.Max.X
+	style := material.ButtonLayout(p.th, b)
+	style.Background, style.CornerRadius = deviceVisual.background, 0
+	return style.Layout(g, func(g G) D {
+		g.Constraints.Min.X = g.Constraints.Max.X
+		return layout.UniformInset(12).Layout(g, func(g G) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(g,
+				layout.Rigid(func(g G) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(g,
+						layout.Rigid(func(g G) D { return iconAt(g, deviceVisual.icon, 24) }),
+						layout.Rigid(layout.Spacer{Width: 8}.Layout),
+						layout.Rigid(material.Body1(p.th, "This replica").Layout),
+					)
+				}),
+				layout.Rigid(layout.Spacer{Height: 6}.Layout),
+				layout.Rigid(material.Body2(p.th, value).Layout),
+			)
 		})
 	})
 }
@@ -89,7 +106,7 @@ func (p *panel) peerDetails(r *replica.Repo) {
 		})
 	}
 	p.rows = append(p.rows, func(g G) D {
-		return p.copyButton(g, "copy-peer-invitation", "Copy invitation", peer.Address+"#"+peer.ID)
+		return p.copyButton(g, "copy-peer-invitation", "Copy invitation", r.PeerInvitation(peer))
 	})
 	p.addButton("remove-peer", "Remove peer", func() {
 		p.action(func() error {

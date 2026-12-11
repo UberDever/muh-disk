@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise a new shared folder on an unlocked test device with the APK installed."""
 import importlib.util
-import struct
 import time
 import uuid
 from pathlib import Path
@@ -12,35 +11,6 @@ spec = importlib.util.spec_from_file_location("launch", Path(__file__).with_name
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
 shell, adb = launch.shell, launch.adb
-
-
-def rendered_buttons():
-    raw = adb("exec-out", "screencap")
-    width, height, fmt = struct.unpack_from("<III", raw)
-    if (width, height, fmt) != (720, 1280, 1):
-        raise RuntimeError("Run the folder test on a 720 × 1280 RGBA display at 240 dpi")
-    pixels = memoryview(raw)[-4 * width * height:]
-    # Sample the left edge of list buttons, clear of their centered labels.
-    return {y for y in range(45, 960) if tuple(pixels[4*(y*width+48):4*(y*width+48)+3]) == (132, 223, 204)}
-
-
-def press(y):
-    shell("input", "swipe", "300", str(y), "300", str(y), "100")
-
-
-def wait_screen(on, off=(), tap_y=None):
-    until = time.monotonic() + 25
-    next_press = 0
-    while time.monotonic() < until:
-        buttons = rendered_buttons()
-        if all(y in buttons for y in on) and all(y not in buttons for y in off):
-            return
-        if tap_y is not None and tap_y in buttons and time.monotonic() >= next_press:
-            print(f"Tap row at y={tap_y}", flush=True)
-            press(tap_y)
-            next_press = time.monotonic() + 3
-        time.sleep(0.25)
-    raise RuntimeError(f"Screen did not contain button rows {on}, excluding {off}")
 
 
 def wait_commit(folder):
@@ -65,32 +35,30 @@ def run():
         shell("appops", "set", launch.PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
         shell("am", "force-stop", launch.PACKAGE)
         shell("am", "start", "-W", "-n", launch.ACTIVITY)
-        # Geometry comes from the same Gio layout driven by a local input
-        # router at 240 dpi. Verify visible buttons before sending input.
-        wait_screen([130, 192], [235])
-        wait_screen([235], [130], tap_y=192)
-        press(170)
+        launch.tap("Create repository")
+        launch.wait_for("Blob MIME types")
+        launch.tap_control(class_name="android.widget.EditText")
         shell("input", "keyevent", "KEYCODE_MOVE_END")
         shell("input", "text", name)
         if "mInputShown=true" in shell("dumpsys", "input_method"):
             shell("input", "keyevent", "KEYCODE_BACK")
-        wait_screen([130, 192, 254, 316], tap_y=235)
+        launch.tap_control("Create repository", last=True)
+        launch.wait_for("Transfers")
         assert shell("cat", folder + "/.muh-disk/registry.git/HEAD").startswith("ref: ")
-        wait_screen([130, 192, 377], [254], tap_y=192)
-        press(127)  # Stage all
-        time.sleep(0.6)
-        wait_screen([169, 231], [130], tap_y=189)  # Browse
-        press(169)  # notes/
-        time.sleep(0.4)
-        press(231)  # day.txt
-        wait_screen([211], [169, 251])
-        press(211)  # Unstage
-        wait_screen([169, 231], [198])
+        launch.tap("Commit")
+        launch.tap("Stage")
+        launch.wait_for("Submit")
+        launch.tap("Browse")
+        launch.tap("notes")
+        launch.tap("day.txt")
+        launch.tap("Unstage")
+        launch.wait_for("Parent folder")
         shell("input", "keyevent", "KEYCODE_BACK")
-        time.sleep(0.4)
+        launch.wait_for("notes")
         shell("input", "keyevent", "KEYCODE_BACK")
-        wait_screen([130, 192, 377], [254])
-        press(377)  # Commit staged files + sync
+        launch.tap("Submit")
+        launch.wait_for("0 selected · 1 submitted")
+        launch.tap_control("Commit", last=True)
         wait_commit(folder)
         db = Path(temp, "registry.git")
         adb("pull", folder + "/.muh-disk/registry.git", str(db))

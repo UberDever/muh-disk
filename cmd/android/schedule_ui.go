@@ -52,7 +52,7 @@ func (p *panel) syncScheduleRows(r *replica.Repo) {
 	if s.Disabled {
 		saveLabel = "Save and enable schedule"
 	}
-	p.addButton("save-sync-schedule", saveLabel, func() {
+	p.primary("save-sync-schedule", saveLabel, saveVisual, func() {
 		clock := strings.TrimSpace(p.syncStart.Text())
 		start, err := time.Parse("15:04", clock)
 		if err != nil || len(clock) != len("15:04") {

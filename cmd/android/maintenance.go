@@ -39,7 +39,7 @@ func (p *panel) archiveRows(r *replica.Repo) {
 	p.input(&p.archiveFolder, r.Folder+"-history")
 	p.label("Days to keep each blob on this device")
 	p.input(&p.archiveDays, strconv.Itoa(replica.DefaultArchiveDays))
-	p.addButton("save-archive", "Save schedule", func() {
+	p.primary("save-archive", "Save schedule", saveVisual, func() {
 		folder := strings.TrimSpace(p.archiveFolder.Text())
 		days, err := strconv.Atoi(strings.TrimSpace(p.archiveDays.Text()))
 		if err != nil || days < 1 {
@@ -78,7 +78,7 @@ func (p *panel) archiveRows(r *replica.Repo) {
 		return
 	}
 	if strings.TrimSpace(p.archiveFolder.Text()) == cfg.ArchiveFolder && strings.TrimSpace(p.archiveDays.Text()) == strconv.Itoa(cfg.ArchiveDays) {
-		p.addButton("run-archive", "Run saved schedule now", func() {
+		p.primary("run-archive", "Run saved schedule now", archiveVisual, func() {
 			p.action(func() error { return errors.Join(r.RunArchive(), updateArchiveJob()) })
 		})
 	}

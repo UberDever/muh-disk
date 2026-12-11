@@ -5,17 +5,28 @@ package main
 import (
 	"errors"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/widget/material"
+
 	"github.com/UberDever/muh-disk/internal/replica"
 )
 
-func (p *panel) chooseFolder(root, name string) {
+func (p *panel) chooseFolder(create bool, root, name string) {
+	p.creating = create
+	if create {
+		p.mimeRules.SetText(replica.DefaultMIMERules)
+	}
 	p.attachRoot = root
 	value := p.volume + "/"
 	if root != "" {
@@ -64,8 +75,12 @@ func (p *panel) attachFolder() {
 		}
 	}
 	dir, selected := p.root, p.attachRoot
+	var rules []string
+	if p.creating {
+		rules = []string{p.mimeRules.Text()}
+	}
 	p.action(func() error {
-		repo, err := deviceRepos.attach(dir, selected, folder, p.journal)
+		repo, err := deviceRepos.attach(dir, selected, folder, p.journal, rules...)
 		if err != nil {
 			return err
 		}
@@ -118,6 +133,8 @@ func (p *panel) showFolder(dir string) {
 		dir = ""
 	}
 	p.browseDir = dir
+	p.names = make(map[string]*layout.List)
+	p.sortOptions = false
 	p.file = ""
 	p.confirm = ""
 	p.browseRows = nil
@@ -144,77 +161,188 @@ func (p *panel) browser(r *replica.Repo) {
 					return
 				}
 				p.browseRows = items
+				p.sortFiles()
 			}
 			p.win.Invalidate()
 		}()
 	}
-	if p.file != "" {
-		for _, f := range p.browseRows {
-			if f.Path == p.file {
-				p.itemMenu(r, f)
-				return
+	p.browseToolbar()
+	for _, file := range p.browseRows {
+		p.rows = append(p.rows, func(g G) D { return p.fileTile(g, r, file) })
+	}
+}
+
+func (p *panel) sortFiles() {
+	slices.SortStableFunc(p.browseRows, func(a, b replica.WorkFile) int {
+		if a.Directory != b.Directory {
+			if a.Directory {
+				return -1
 			}
+			return 1
 		}
-		p.file = ""
+		if p.sortMode == 2 && a.State != b.State {
+			return strings.Compare(a.State, b.State)
+		}
+		order := strings.Compare(a.Path, b.Path)
+		if p.sortMode == 1 {
+			return -order
+		}
+		return order
+	})
+}
+
+func (p *panel) browseToolbar() {
+	p.rows = append(p.rows, func(g G) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(g,
+			layout.Flexed(1, func(g G) D { return p.scrollName(g, "path", "/"+p.browseDir) }),
+			layout.Rigid(func(g G) D {
+				return p.iconButton(g, "refresh-tree", "Refresh", refreshVisual, func() { p.refresh = true })
+			}),
+			layout.Rigid(func(g G) D {
+				return p.iconButton(g, "sort-tree", "Sort options", sortVisual, func() { p.sortOptions = !p.sortOptions })
+			}),
+		)
+	})
+	if p.sortOptions {
+		for i, label := range []string{"Name A–Z", "Name Z–A", "Status"} {
+			if i == p.sortMode {
+				label += " ✓"
+			}
+			p.addButton(fmt.Sprintf("sort/%d", i), label, func() { p.sortMode = i; p.sortFiles(); p.sortOptions = false })
+		}
 	}
-	p.label("/" + p.browseDir)
 	if p.browseDir != "" {
-		p.addButton("parent", "..", func() { p.showFolder(filepath.Dir(p.browseDir)) })
+		p.navButton("parent", "Parent folder", func() { p.showFolder(filepath.Dir(p.browseDir)) })
 	}
-	for _, f := range p.browseRows {
-		name := filepath.Base(f.Path)
-		if f.Directory {
-			p.rows = append(p.rows, func(g G) D {
-				id := "dir/" + f.Path
-				return layout.Flex{Alignment: layout.Middle}.Layout(g, layout.Flexed(1, func(g G) D {
-					return p.button(g, id, name+"/", func() {
-						history := p.click(id).History()
-						if len(history) > 0 {
-							press := history[len(history)-1]
-							if !press.Cancelled && press.End.Sub(press.Start) >= 500*time.Millisecond {
-								p.folderMenu(r, f.Path)
-								return
-							}
-						}
-						p.showFolder(f.Path)
-					})
-				}), layout.Rigid(func(g G) D { return p.button(g, "menu/"+f.Path, "…", func() { p.folderMenu(r, f.Path) }) }))
-			})
-			continue
+}
+
+func (p *panel) scrollName(g G, id, label string) D {
+	state := p.names[id]
+	if state == nil {
+		state = &layout.List{Axis: layout.Horizontal}
+		p.names[id] = state
+	}
+	return state.Layout(g, 1, func(g G, _ int) D {
+		l := material.Body1(p.th, label)
+		l.MaxLines = 1
+		return l.Layout(g)
+	})
+}
+
+var fileBadges = map[string]struct {
+	code  string
+	color uint32
+}{
+	replica.Present: {"P", 0x206b53}, replica.Removed: {"R", 0x9b3445},
+	replica.Unstaged: {"U", 0x296693}, replica.Staged: {"S", 0x6a4997},
+	replica.Waiting: {"W", 0x7d621c}, replica.PendingGC: {"G", 0x566776},
+	"Changed": {"C", 0x915318}, "Changed staged": {"CS", 0x724277},
+	"Removal selected": {"RS", 0x89305f}, "Discard selected": {"DS", 0x754b3a},
+	"Restore selected": {"R+", 0x00727d}, "Unstage selected": {"U−", 0x464d91},
+}
+
+func (p *panel) fileBadge(g G, f replica.WorkFile) D {
+	if f.Directory {
+		return iconAt(g, browseVisual.icon, 32)
+	}
+	badge, ok := fileBadges[f.State]
+	if !ok {
+		badge.code, badge.color = "?", 0x545e62
+	}
+	size := max(g.Dp(33), g.Sp(30))
+	g.Constraints = layout.Exact(image.Pt(size, size))
+	paint.FillShape(g.Ops, rgb(badge.color), clip.Rect{Max: g.Constraints.Max}.Op())
+	semantic.DescriptionOp(f.State).Add(g.Ops)
+	return layout.Center.Layout(g, material.Body2(p.th, badge.code).Layout)
+}
+
+func (p *panel) fileHeader(g G, r *replica.Repo, f replica.WorkFile) D {
+	b := p.click("file/" + f.Path)
+	if b.Clicked(g) {
+		switch {
+		case f.Directory:
+			history := b.History()
+			if len(history) > 0 && history[len(history)-1].End.Sub(history[len(history)-1].Start) >= 500*time.Millisecond {
+				p.folderMenu(r, f.Path)
+			} else {
+				p.showFolder(f.Path)
+			}
+		case p.file == f.Path:
+			p.file = ""
+		default:
+			p.file = f.Path
 		}
-		p.addButton("file/"+f.Path, name+" · "+f.State, func() { p.file = f.Path; p.confirm = ""; p.list.Position = layout.Position{} })
+		g.Execute(op.InvalidateCmd{})
 	}
-	p.addButton("refresh-tree", "Refresh", func() { p.refresh = true })
+	return layout.Flex{Alignment: layout.Middle}.Layout(g,
+		layout.Flexed(1, func(g G) D {
+			return material.Clickable(g, b, func(g G) D {
+				g.Constraints.Min.Y = g.Dp(48)
+				return layout.Flex{Alignment: layout.Middle}.Layout(g,
+					layout.Rigid(func(g G) D {
+						return layout.UniformInset(5).Layout(g, func(g G) D { return p.fileBadge(g, f) })
+					}),
+					layout.Flexed(1, func(g G) D { return p.scrollName(g, "name/"+f.Path, filepath.Base(f.Path)) }),
+				)
+			})
+		}),
+		layout.Rigid(func(g G) D {
+			if !f.Directory {
+				return D{}
+			}
+			return p.iconButton(g, "batch/"+f.Path, "Folder actions", moreVisual, func() { p.folderMenu(r, f.Path) })
+		}),
+	)
+}
+
+func (p *panel) fileTile(g G, r *replica.Repo, f replica.WorkFile) D {
+	return layout.Background{}.Layout(g, func(g G) D {
+		paint.FillShape(g.Ops, rgb(0x26343b), clip.Rect{Max: g.Constraints.Min}.Op())
+		return D{Size: g.Constraints.Min}
+	}, func(g G) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(func(g G) D { return p.fileHeader(g, r, f) }), layout.Rigid(func(g G) D {
+			if p.file != f.Path {
+				return D{}
+			}
+			return layout.UniformInset(8).Layout(g, func(g G) D { return p.itemMenu(g, r, f) })
+		}))
+	})
 }
 
 func (p *panel) folderMenu(r *replica.Repo, dir string) {
+	if p.busy {
+		return
+	}
+	if p.file == dir {
+		p.file = ""
+		return
+	}
 	p.file = dir
-	p.confirm = ""
 	p.folderContents = nil
-	p.list.Position = layout.Position{}
 	p.action(func() error {
 		contents, err := r.FolderContents(dir)
 		p.completed <- func() {
-			if p.file == dir && p.current == r {
+			if p.file == dir && p.current == r && p.page == "Browse" {
 				p.folderContents = contents
+				if err != nil {
+					p.file = ""
+				}
 			}
 		}
 		return err
 	})
 }
 
-func (p *panel) itemMenu(r *replica.Repo, f replica.WorkFile) {
-	p.label(f.Path)
+func (p *panel) itemMenu(g G, r *replica.Repo, f replica.WorkFile) D {
 	files := []replica.WorkFile{f}
-	var folder *replica.FolderContents
+	var children []layout.FlexChild
 	if f.Directory {
-		folder = p.folderContents
-		if folder == nil {
-			return
+		if p.folderContents == nil {
+			return material.Body2(p.th, "Reading folder…").Layout(g)
 		}
-		files = folder.Files
+		files = p.folderContents.Files
 	} else {
-		p.label(f.State)
+		children = append(children, layout.Rigid(material.Body2(p.th, f.State).Layout))
 	}
 	for _, action := range []string{"Stage", "Remove", "Discard", "Restore", "Unstage"} {
 		var paths []string
@@ -230,6 +358,17 @@ func (p *panel) itemMenu(r *replica.Repo, f replica.WorkFile) {
 		if f.Directory {
 			label = fmt.Sprintf("%s · %d files", action, len(paths))
 		}
-		p.addButton("action/"+action, label, func() { p.file = ""; p.action(func() error { return r.SelectFiles(paths, action) }) })
+		children = append(children, layout.Rigid(func(g G) D {
+			return layout.Inset{Top: 4}.Layout(g, func(g G) D {
+				return p.button(g, "action/"+f.Path+"/"+action, label, func() {
+					p.file = ""
+					p.action(func() error { return r.SelectFiles(paths, action) })
+				})
+			})
+		}))
 	}
+	if len(children) == 0 {
+		return material.Body2(p.th, "No available actions").Layout(g)
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(g, children...)
 }

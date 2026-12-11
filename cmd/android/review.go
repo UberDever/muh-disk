@@ -15,13 +15,17 @@ import (
 )
 
 func (p *panel) commitRows(r *replica.Repo) {
-	p.addButton("stage-all", "Stage all", func() { p.action(r.SelectAll) })
-	p.navButton("browse", "Browse", func() { p.goTo("Browse"); p.showFolder("") })
+	p.tiles(
+		tile{"stage-all", "Stage", stageVisual, func() { p.action(r.SelectAll) }},
+		tile{"browse", "Browse", browseVisual, func() { p.goTo("Browse"); p.showFolder("") }},
+	)
 	n := r.SelectionCount()
 	p.label(fmt.Sprintf("%d selected · %d submitted", n, r.StagedCount()))
 	if n > 0 {
-		p.addButton("submit", "Submit", func() { p.action(r.SubmitSelection) })
-		p.addButton("cancel-selection", "Cancel selection", func() { p.action(r.ClearSelection) })
+		p.tiles(
+			tile{"submit", "Submit", submitVisual, func() { p.action(r.SubmitSelection) }},
+			tile{"cancel-selection", "Cancel", cancelVisual, func() { p.action(r.ClearSelection) }},
+		)
 	}
 	cfg := r.Config()
 	p.label("Session peers")
@@ -30,7 +34,7 @@ func (p *panel) commitRows(r *replica.Repo) {
 		if p.sessionPeers[id] == nil {
 			p.sessionPeers[id] = new(widget.Bool)
 		}
-		p.rows = append(p.rows, material.CheckBox(p.th, p.sessionPeers[id], peer.Name+" · "+peer.Address).Layout)
+		p.rows = append(p.rows, material.CheckBox(p.th, p.sessionPeers[id], peer.Label()).Layout)
 	}
 	if len(cfg.Peers) == 0 {
 		p.label("No peers configured. You can commit offline.")
@@ -44,19 +48,21 @@ func (p *panel) commitRows(r *replica.Repo) {
 		}
 		return peers
 	}
-	p.addButton("commit", "Commit staged files + sync", func() {
-		peers := chosen()
-		p.action(func() error { return r.CommitSync(peers) })
-	})
-	p.addButton("sync", "Sync selected peers", func() {
-		peers := chosen()
-		p.action(func() error { return r.Sync(peers) })
-	})
+	p.tiles(
+		tile{"commit", "Commit", commitVisual, func() {
+			peers := chosen()
+			p.action(func() error { return r.CommitSync(peers) })
+		}},
+		tile{"sync", "Sync only", syncVisual, func() {
+			peers := chosen()
+			p.action(func() error { return r.Sync(peers) })
+		}},
+	)
 	if r.Conflict() {
 		p.label("Git conflict")
 		for _, path := range r.ConflictFiles() {
 			p.label(path)
-			if _, blob := replica.FileType(path); blob {
+			if _, blob := r.FileType(path); blob {
 				continue
 			}
 			if ed := p.mergeEditors[path]; ed != nil {
@@ -136,12 +142,18 @@ func (p *panel) transferRows(g G, r *replica.Repo) {
 		keys = append(keys, j.Path)
 	}
 	p.controls("job/", keys, []string{"path", "size", "progress"}, []string{"none", "state"})
+	var actions []tile
 	for _, a := range []string{"Retry", "Cancel"} {
-		p.addButton("jobAction"+a, a, func() {
+		style := cancelVisual
+		if a == "Retry" {
+			style = refreshVisual
+		}
+		actions = append(actions, tile{"jobAction" + a, a, style, func() {
 			paths := p.selected("job/")
 			p.action(func() error { r.Control(paths, a == "Retry"); return nil })
-		})
+		}})
 	}
+	p.tiles(actions...)
 	sort.SliceStable(jobs, func(i, j int) bool {
 		a, b := jobs[i], jobs[j]
 		if p.groupMode == 1 && a.State != b.State {
