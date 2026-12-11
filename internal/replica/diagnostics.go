@@ -10,10 +10,14 @@ import (
 func Diagnostics(root string, c Config, r *Repo) map[string]any {
 	const unknown = "Unavailable"
 	out := map[string]any{"repository": c.Name, "replica": c.Device, "folder": c.Folder, "port": c.Port, "peers": c.Peers, "schedule": c.SyncTiming(), "lastProcessedSlotUnix": c.LastSyncSlot, "archiveFolder": c.ArchiveFolder, "archiveDays": c.ArchiveDays, "archiveNextRunUnix": c.ArchiveNextRun, "archiveLastRunUnix": c.ArchiveLastRun, "fingerprint": unknown, "head": unknown, "oldHead": unknown, "pendingTransfers": unknown, "listenerAddress": unknown, "listenerStatus": "Offline"}
+	out["blobMIMERules"] = unknown
 	if r == nil {
 		store := root
 		if c.Folder != "" {
 			store = filepath.Join(c.Folder, ".muh-disk")
+		}
+		if policy, err := loadMIMEPolicy(store); err == nil {
+			out["blobMIMERules"] = policy.BlobRules()
 		}
 		db := gitdb.DB(filepath.Join(store, "registry.git"))
 		if head, err := db.Ref("HEAD"); err == nil {
@@ -27,6 +31,7 @@ func Diagnostics(root string, c Config, r *Repo) map[string]any {
 		}
 		return out
 	}
+	out["blobMIMERules"] = r.BlobRules()
 	out["fingerprint"] = r.ID
 	out["head"], out["oldHead"] = r.Heads()
 	invite, status := r.Invitation()

@@ -86,6 +86,14 @@ func (m mimePolicy) FileType(p string) (string, bool) {
 	return typ, false
 }
 
+// BlobRules is the creation setting to use when making another replica.
+func (m mimePolicy) BlobRules() string {
+	if !m.configured {
+		return "legacy"
+	}
+	return m.rules
+}
+
 func (m mimePolicy) signature() string {
 	if !m.configured {
 		return ""
