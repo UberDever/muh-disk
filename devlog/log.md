@@ -23,3 +23,5 @@
 - (#devlog #decision) Submit 0.3 changes on branch v0.3 through a pull request to master. The branch includes the final Android build-branch changes and retains the 0.3 rewrite.
 - [ ] (#android #ui) Use a standard Android navigation drawer on the left. List repositories first. Below a divider, show Create, Attach, Update app, and Grant permissions in that order. [Sketch transcription](artifacts/20261211-100846/side-panel.md).
 - [ ] (#android #ui) Use Segoe UI throughout the app.
+- [ ] (#android #ui) Use Windows Phone-style tiles for primary actions across all views. Give each tile a distinct color. Keep miscellaneous controls as buttons. Let the user set the grid column count in Settings. Default to two columns.
+- [ ] (#android #ui) Show Peers, Commit, Transfers, and Settings under the repository name. Keep recent events and log controls at the bottom. In landscape, show the side panel to the left of the repository view. [Sketch transcription](artifacts/20261211-101235/repository-view.md).
