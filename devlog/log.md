@@ -25,3 +25,4 @@
 - [ ] (#android #ui) Use Segoe UI throughout the app.
 - [ ] (#android #ui) Use Windows Phone-style tiles for primary actions across all views. Give each tile a distinct color. Keep miscellaneous controls as buttons. Let the user set the grid column count in Settings. Default to two columns.
 - [ ] (#android #ui) Show Peers, Commit, Transfers, and Settings under the repository name. Keep recent events and log controls at the bottom. In landscape, show the side panel to the left of the repository view. [Sketch transcription](artifacts/20261211-101235/repository-view.md).
+- [ ] (#android #ui) Give every tile an icon that represents its action or destination. Use a consistent Windows Phone icon style across all views. Reuse the same icon wherever the same action appears.
