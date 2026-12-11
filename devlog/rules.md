@@ -5,7 +5,7 @@
 ## Purpose
 
 `devlog/` is the project's development WAL and single source of truth.
-Keep all entries and rotations. The original replica worklog is retained as a historical source.
+Keep all entries and rotations.
 Replaying entries must recover decisions, constraints, rationale, unresolved questions, and pending work as they developed.
 A current-state summary alone cannot replace that history.
 
