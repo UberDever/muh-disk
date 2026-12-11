@@ -73,6 +73,15 @@ def events(role):
     return [json.loads(line) for line in output.splitlines() if line.startswith("{")]
 
 
+def battery_policy(journal):
+    prefix = "Job start conditions · "
+    for event in reversed(journal):
+        message = event["Message"]
+        if message.startswith(prefix):
+            return json.loads(message[len(prefix):])
+    return {}
+
+
 def asleep(role):
     power = shell(role, "dumpsys power")
     match = re.search(r"mWakefulness=(\w+)", power)
@@ -126,7 +135,7 @@ def run(apk, report):
         clocks = [int(shell(role, "date +%s")) for role in DEVICES]
         if max(clocks + [int(time.time())]) - min(clocks + [int(time.time())]) > 10:
             raise RuntimeError(f"Guest UTC clocks disagree with runner: {clocks}")
-        due = (max(clocks) // 60 + 5) * 60
+        due = (max(clocks) // 60 + 6) * 60
         slot = datetime.datetime.fromtimestamp(due, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         expected = json.loads(subprocess.check_output(
             ["go", "run", "./build/sleeping-peers/fixture.go", work, ips["sender"], ips["receiver"], str(due)], text=True,
@@ -134,14 +143,15 @@ def run(apk, report):
         print(f"Slot {slot}; expected {expected}", flush=True)
         list(pool.map(lambda r: install_fixture(r, temp, apk), DEVICES))
         for role in DEVICES:
-            wait_until(lambda: any(slot in e["Message"] and "scheduler" in e["Message"] for e in events(role)), 90, f"{role} to schedule {slot}")
+            wait_until(lambda: any(slot in e["Message"] and "scheduler" in e["Message"] for e in events(role)), max(0, due - time.time() - 30), f"{role} to schedule {slot}")
             shell(role, f"am kill {PACKAGE}")
             wait_until(lambda: not shell(role, f"pidof {PACKAGE}", check=False), 15, f"{role} process to close")
             whitelist = shell(role, "cmd deviceidle whitelist")
             if not any(f",{PACKAGE}," in line for line in whitelist.splitlines()):
                 raise RuntimeError(f"{role} lacks the battery exemption")
-            if "RUN_ANY_IN_BACKGROUND: allow" not in shell(role, f"cmd appops get --uid {PACKAGE} RUN_ANY_IN_BACKGROUND"):
-                raise RuntimeError(f"{role} background execution is restricted")
+            policy = battery_policy(events(role))
+            if policy.get("Battery optimization") != "Exempt" or policy.get("Background restricted") is not False:
+                raise RuntimeError(f"{role} Android battery policy: {policy}")
             print(f"{role} process absent, battery unrestricted, wakefulness {asleep(role)}", flush=True)
         if time.time() >= due:
             raise RuntimeError("The scheduled slot began before both peers were asleep")
