@@ -280,9 +280,13 @@ func (p *panel) fileHeader(g G, r *replica.Repo, f replica.WorkFile) D {
 				g.Constraints.Min.Y = g.Dp(48)
 				return layout.Flex{Alignment: layout.Middle}.Layout(g,
 					layout.Rigid(func(g G) D {
+						g.Constraints.Min.Y = 0
 						return layout.UniformInset(5).Layout(g, func(g G) D { return p.fileBadge(g, f) })
 					}),
-					layout.Flexed(1, func(g G) D { return p.scrollName(g, "name/"+f.Path, filepath.Base(f.Path)) }),
+					layout.Flexed(1, func(g G) D {
+						g.Constraints.Min.Y = 0
+						return p.scrollName(g, "name/"+f.Path, filepath.Base(f.Path))
+					}),
 				)
 			})
 		}),
