@@ -1,19 +1,22 @@
-//go:build android
-
 package main
 
 import (
 	"image"
 	"image/color"
-	"slices"
 
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"golang.org/x/exp/shiny/materialdesign/icons"
 )
+
+type G = layout.Context
+type D = layout.Dimensions
 
 type tileVisual struct {
 	icon       *widget.Icon
@@ -65,9 +68,18 @@ var (
 )
 
 type tile struct {
-	id, label string
-	style     tileVisual
-	action    func()
+	id, label    string
+	style        tileVisual
+	action       func()
+	requiresIdle bool
+}
+
+func navTile(id, label string, style tileVisual, action func()) tile {
+	return tile{id: id, label: label, style: style, action: action}
+}
+
+func workTile(id, label string, style tileVisual, action func()) tile {
+	return tile{id: id, label: label, style: style, action: action, requiresIdle: true}
 }
 
 func iconAt(g G, icon *widget.Icon, size unit.Dp) D {
@@ -76,42 +88,11 @@ func iconAt(g G, icon *widget.Icon, size unit.Dp) D {
 	return icon.Layout(g, rgb(0xffffff))
 }
 
-func (p *panel) iconButton(g G, id, label string, v tileVisual, fn func()) D {
-	button := p.click(id)
-	if button.Clicked(g) {
-		fn()
-		g.Execute(op.InvalidateCmd{})
+func (t tile) layout(g G, theme *material.Theme, button *widget.Clickable, busy bool) D {
+	if t.requiresIdle && busy {
+		g = g.Disabled()
 	}
-	style := material.IconButton(p.th, button, v.icon, label)
-	style.Color, style.Background = rgb(0xffffff), v.background
-	style.Inset = layout.UniformInset(11)
-	style.Size = 22
-	return style.Layout(g)
-}
-
-// Chunking actions into list rows keeps scrolling lazy. Empty cells retain
-// their share of the row so the final tile has the same width as its peers.
-func (p *panel) tiles(items ...tile) {
-	columns := max(1, min(p.columns, p.gridLimit))
-	for row := range slices.Chunk(items, columns) {
-		p.rows = append(p.rows, func(g G) D {
-			children := make([]layout.FlexChild, 0, columns)
-			for i := range columns {
-				children = append(children, layout.Flexed(1, func(g G) D {
-					if i >= len(row) {
-						return D{}
-					}
-					return p.actionTile(g, row[i])
-				}))
-			}
-			return layout.Flex{Gap: g.Dp(6)}.Layout(g, children...)
-		})
-	}
-}
-
-func (p *panel) actionTile(g G, t tile) D {
-	button := p.click(t.id)
-	if button.Clicked(g) {
+	if button.Clicked(g) && g.Enabled() {
 		t.action()
 		g.Execute(op.InvalidateCmd{})
 	}
@@ -119,20 +100,35 @@ func (p *panel) actionTile(g G, t tile) D {
 	// are shared between the repository tiles and primary action tiles.
 	g.Constraints.Min.Y = min(g.Constraints.Max.Y, max(g.Dp(94), g.Sp(90)))
 	g.Constraints.Max.Y = g.Constraints.Min.Y
-	style := material.ButtonLayout(p.th, button)
+	if !g.Enabled() {
+		// Remove the action's hit target throughout the job. A press that
+		// begins during Submit must not become a Commit when released later.
+		defer clip.Rect{Max: g.Constraints.Max}.Push(g.Ops).Pop()
+		paint.Fill(g.Ops, rgb(0x344047))
+		semantic.Button.Add(g.Ops)
+		semantic.EnabledOp(false).Add(g.Ops)
+		return t.contents(g, theme)
+	}
+	style := material.ButtonLayout(theme, button)
 	style.Background, style.CornerRadius = t.style.background, 0
-	return style.Layout(g, func(g G) D {
-		g.Constraints.Min = g.Constraints.Max
-		return layout.Inset{Top: 7, Bottom: 6, Left: 9, Right: 9}.Layout(g, func(g G) D {
-			return layout.Flex{Axis: layout.Vertical}.Layout(g,
-				layout.Flexed(1, func(g G) D { return layout.Center.Layout(g, func(g G) D { return iconAt(g, t.style.icon, 33) }) }),
-				layout.Rigid(func(g G) D {
-					label := material.Body2(p.th, t.label)
-					label.Color, label.MaxLines = rgb(0xffffff), 2
-					return label.Layout(g)
-				}),
-			)
-		})
+	return style.Layout(g, func(g G) D { return t.contents(g, theme) })
+}
+
+func (t tile) contents(g G, theme *material.Theme) D {
+	semantic.DescriptionOp(t.label).Add(g.Ops)
+	g.Constraints.Min = g.Constraints.Max
+	return layout.Inset{Top: 7, Bottom: 6, Left: 9, Right: 9}.Layout(g, func(g G) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(g,
+			layout.Flexed(1, func(g G) D { return layout.Center.Layout(g, func(g G) D { return iconAt(g, t.style.icon, 33) }) }),
+			layout.Rigid(func(g G) D {
+				label := material.Body2(theme, t.label)
+				label.Color, label.MaxLines = rgb(0xffffff), 2
+				if !g.Enabled() {
+					label.Color = rgb(0xb8c0c5)
+				}
+				return label.Layout(g)
+			}),
+		)
 	})
 }
 
@@ -150,8 +146,4 @@ func indexedVisual(base tileVisual, index int) tileVisual {
 		}
 	}
 	return base
-}
-
-func (p *panel) primary(id, label string, style tileVisual, action func()) {
-	p.tiles(tile{id, label, style, action})
 }

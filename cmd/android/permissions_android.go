@@ -22,14 +22,21 @@ func readPlatform() map[string]any {
 	return out
 }
 func (p *panel) readAccess() {
-	p.action(func() error {
+	if p.readingAccess {
+		return
+	}
+	p.readingAccess = true
+	go func() {
 		report := readPlatform()
-		p.completed <- func() { p.access = report }
-		if report["error"] != nil {
-			return fmt.Errorf("Android access: %v", report["error"])
+		p.completed <- func() {
+			p.readingAccess = false
+			p.access = report
+			if err := report["error"]; err != nil {
+				p.journal.Add("", "error", fmt.Sprintf("Android access: %v", err))
+			}
 		}
-		return nil
-	})
+		p.win.Invalidate()
+	}()
 }
 func (p *panel) permissionRows() {
 	var actions []tile
@@ -47,9 +54,9 @@ func (p *panel) permissionRows() {
 			value = "Unavailable"
 		}
 		p.label(fmt.Sprintf("%s · %v", access.reportKey, value))
-		actions = append(actions, tile{"grant-" + access.id, access.label, access.style, func() {
+		actions = append(actions, workTile("grant-"+access.id, access.label, access.style, func() {
 			p.action(func() error { _, err := deviceAccess(access.id); return err })
-		}})
+		}))
 	}
 	p.tiles(actions...)
 	p.addButton("refresh-access", "Refresh status", p.readAccess)

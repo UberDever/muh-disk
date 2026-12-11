@@ -30,9 +30,6 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 )
 
-type G = layout.Context
-type D = layout.Dimensions
-
 var versionName = "development"
 
 var diskPalette = material.Palette{
@@ -52,6 +49,7 @@ type panel struct {
 	names                            map[string]*layout.List
 
 	access                               map[string]any
+	readingAccess                        bool
 	picker                               *explorer.Explorer
 	exporting                            bool
 	peer                                 replica.Peer
@@ -573,9 +571,9 @@ func (p *panel) pageRows(g G) {
 			p.label("Blob MIME types")
 			p.input(&p.mimeRules, "Comma-separated MIME types")
 			p.label("Matching files use blob storage. Other files are notes. Use the same rules on both peers. To pair with an older repository, enter legacy.")
-			p.tiles(tile{"create-folder", "Create repository", createVisual, p.attachFolder})
+			p.tiles(workTile("create-folder", "Create repository", createVisual, p.attachFolder))
 		} else {
-			p.tiles(tile{"attach-folder", "Attach repository", attachVisual, p.attachFolder})
+			p.tiles(workTile("attach-folder", "Attach repository", attachVisual, p.attachFolder))
 		}
 		p.addButton("access", "Storage access", func() {
 			if err := openStorageSettings(); err != nil {
@@ -593,13 +591,13 @@ func (p *panel) pageRows(g G) {
 
 	case "Repository":
 		p.tiles(
-			tile{"peers", "Peers", peersVisual, func() { p.goTo("Peers") }},
-			tile{"commit", "Commit", commitVisual, func() { p.goTo("Commit") }},
-			tile{"transfers", "Transfers", transfersVisual, func() { p.goTo("Transfers") }},
-			tile{"settings", "Settings", settingsVisual, func() {
+			navTile("peers", "Peers", peersVisual, func() { p.goTo("Peers") }),
+			navTile("commit", "Commit", commitVisual, func() { p.goTo("Commit") }),
+			navTile("transfers", "Transfers", transfersVisual, func() { p.goTo("Transfers") }),
+			navTile("settings", "Settings", settingsVisual, func() {
 				p.device.SetText(r.Config().Device)
 				p.goTo("Repository settings")
-			}},
+			}),
 		)
 
 	case "Peers":
@@ -621,11 +619,17 @@ func (p *panel) pageRows(g G) {
 				p.log("result", "Saved device name")
 			}
 		})
+		rules := r.BlobRules()
+		if rules == "" {
+			rules = "None (all files inline)"
+		}
+		p.label("Blob MIME types")
+		p.label(rules)
 		p.appearanceRows()
 		p.tiles(
-			tile{"sync-schedule", "Sync schedule", scheduleVisual, func() { p.openSyncSchedule(r) }},
-			tile{"archive", "Archive (TTL)", archiveVisual, func() { p.openArchive(r) }},
-			tile{"gc", "Garbage collection", gcVisual, func() { p.goTo("Garbage collection") }},
+			navTile("sync-schedule", "Sync schedule", scheduleVisual, func() { p.openSyncSchedule(r) }),
+			navTile("archive", "Archive (TTL)", archiveVisual, func() { p.openArchive(r) }),
+			navTile("gc", "Garbage collection", gcVisual, func() { p.goTo("Garbage collection") }),
 		)
 		p.addButton("detach", "Detach repository", func() { p.confirm = "detach" })
 		if p.confirm == "detach" {
@@ -655,7 +659,7 @@ func (p *panel) pageRows(g G) {
 		p.transferRows(g, r)
 	case "Garbage collection":
 		p.label("Remove unused blobs and abandoned transfer files on this device. A folder is removed when its last file is deleted.")
-		p.tiles(tile{"run-gc", "Run GC", gcVisual, func() { p.action(r.CollectGarbage) }})
+		p.tiles(workTile("run-gc", "Run GC", gcVisual, func() { p.action(r.CollectGarbage) }))
 	case "Archive (TTL)":
 		p.archiveRows(r)
 	case "Sync schedule":

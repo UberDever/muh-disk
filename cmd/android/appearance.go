@@ -119,7 +119,9 @@ func (p *panel) appearanceRows() {
 
 func (p *panel) importFont() {
 	p.action(func() error {
-		f, err := p.picker.ChooseFile(".ttf", ".ttc", ".otf")
+		// Android document providers can report font files as generic binary data.
+		// Validate the selected file by its OpenType metadata below.
+		f, err := p.picker.ChooseFile()
 		if errors.Is(err, explorer.ErrUserDecline) {
 			return nil
 		}

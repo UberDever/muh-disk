@@ -59,23 +59,23 @@ func (p *panel) repositories() []tile {
 			label = fmt.Sprintf("%s · %.12s", repo.Folder, repo.ID)
 		}
 		style := indexedVisual(repoVisual, i)
-		items = append(items, tile{root, label, style, func() { p.current = repo; p.goTo("Repository") }})
+		items = append(items, navTile(root, label, style, func() { p.current = repo; p.goTo("Repository") }))
 	}
 	for i, root := range slices.Sorted(maps.Keys(p.detached)) {
 		cfg := p.detached[root]
-		items = append(items, tile{root, cfg.Name + " · detached", indexedVisual(attachVisual, len(roots)+i), func() {
+		items = append(items, navTile(root, cfg.Name+" · detached", indexedVisual(attachVisual, len(roots)+i), func() {
 			p.current = nil
 			p.chooseFolder(false, root, cfg.Name)
-		}})
+		}))
 	}
 	return items
 }
 
 func (p *panel) deviceActions() []tile {
 	return []tile{
-		{"create", "Create repository", createVisual, func() { p.current = nil; p.chooseFolder(true, "", "") }},
-		{"attach", "Attach repository", attachVisual, func() { p.current = nil; p.chooseFolder(false, "", "") }},
-		{"update", "Update app", updateVisual, func() {
+		navTile("create", "Create repository", createVisual, func() { p.current = nil; p.chooseFolder(true, "", "") }),
+		navTile("attach", "Attach repository", attachVisual, func() { p.current = nil; p.chooseFolder(false, "", "") }),
+		workTile("update", "Update app", updateVisual, func() {
 			p.action(func() error {
 				p.journal.Add("", "result", "Checking GitHub for an app update")
 				message, err := checkAppUpdate()
@@ -84,12 +84,12 @@ func (p *panel) deviceActions() []tile {
 				}
 				return err
 			})
-		}},
-		{"access", "Grant permissions", accessVisual, func() {
+		}),
+		navTile("access", "Grant permissions", accessVisual, func() {
 			p.current = nil
 			p.goTo("Grant permissions")
 			p.readAccess()
-		}},
+		}),
 	}
 }
 
@@ -145,8 +145,11 @@ func (p *panel) sidePanel(g G) D {
 							g = g.Disabled()
 						}
 					}
+					if item.requiresIdle && p.busy {
+						g = g.Disabled()
+					}
 					b := p.click("drawer/" + item.id)
-					if b.Clicked(g) {
+					if b.Clicked(g) && g.Enabled() {
 						if !p.landscape {
 							p.drawer.Disappear(g.Now)
 						}
@@ -163,7 +166,13 @@ func (p *panel) sidePanel(g G) D {
 							return layout.Flex{Alignment: layout.Middle}.Layout(g,
 								layout.Rigid(func(g G) D { return iconAt(g, item.style.icon, 22) }),
 								layout.Rigid(layout.Spacer{Width: 14}.Layout),
-								layout.Flexed(1, material.Body1(p.th, item.label).Layout),
+								layout.Flexed(1, func(g G) D {
+									label := material.Body1(p.th, item.label)
+									if !g.Enabled() {
+										label.Color = rgb(0x9aa5aa)
+									}
+									return label.Layout(g)
+								}),
 							)
 						})
 					})

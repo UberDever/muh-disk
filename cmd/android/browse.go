@@ -290,6 +290,9 @@ func (p *panel) fileHeader(g G, r *replica.Repo, f replica.WorkFile) D {
 			if !f.Directory {
 				return D{}
 			}
+			if p.busy {
+				g = g.Disabled()
+			}
 			return p.iconButton(g, "batch/"+f.Path, "Folder actions", moreVisual, func() { p.folderMenu(r, f.Path) })
 		}),
 	)

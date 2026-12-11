@@ -21,10 +21,10 @@ func (p *panel) peerRows(r *replica.Repo) {
 		if label == "" {
 			label = peer.Address
 		}
-		items = append(items, tile{"peer/" + peer.ID, label, indexedVisual(peerVisual, i), func() {
+		items = append(items, navTile("peer/"+peer.ID, label, indexedVisual(peerVisual, i), func() {
 			p.peer = peer
 			p.goTo("Peer details")
-		}})
+		}))
 	}
 	p.tiles(items...)
 	invite, status := r.Invitation()
@@ -33,7 +33,7 @@ func (p *panel) peerRows(r *replica.Repo) {
 	})
 	p.input(&p.peerName, "Peer name")
 	p.input(&p.invitation, "Peer invite")
-	p.tiles(tile{"pair", "Add peer", addPeerVisual, func() {
+	p.tiles(workTile("pair", "Add peer", addPeerVisual, func() {
 		invitation, peerName := p.invitation.Text(), p.peerName.Text()
 		p.action(func() error {
 			if err := r.PairInvitation(peerName, invitation); err != nil {
@@ -47,7 +47,7 @@ func (p *panel) peerRows(r *replica.Repo) {
 			}
 			return updateSyncJob()
 		})
-	}})
+	}))
 }
 
 func (p *panel) replicaTile(g G, invite, status string) D {

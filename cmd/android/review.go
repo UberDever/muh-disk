@@ -16,15 +16,15 @@ import (
 
 func (p *panel) commitRows(r *replica.Repo) {
 	p.tiles(
-		tile{"stage-all", "Stage", stageVisual, func() { p.action(r.SelectAll) }},
-		tile{"browse", "Browse", browseVisual, func() { p.goTo("Browse"); p.showFolder("") }},
+		workTile("stage-all", "Stage", stageVisual, func() { p.action(r.SelectAll) }),
+		navTile("browse", "Browse", browseVisual, func() { p.goTo("Browse"); p.showFolder("") }),
 	)
 	n := r.SelectionCount()
 	p.label(fmt.Sprintf("%d selected · %d submitted", n, r.StagedCount()))
 	if n > 0 {
 		p.tiles(
-			tile{"submit", "Submit", submitVisual, func() { p.action(r.SubmitSelection) }},
-			tile{"cancel-selection", "Cancel", cancelVisual, func() { p.action(r.ClearSelection) }},
+			workTile("submit", "Submit", submitVisual, func() { p.action(r.SubmitSelection) }),
+			workTile("cancel-selection", "Cancel", cancelVisual, func() { p.action(r.ClearSelection) }),
 		)
 	}
 	cfg := r.Config()
@@ -49,14 +49,14 @@ func (p *panel) commitRows(r *replica.Repo) {
 		return peers
 	}
 	p.tiles(
-		tile{"commit", "Commit", commitVisual, func() {
+		workTile("commit", "Commit", commitVisual, func() {
 			peers := chosen()
 			p.action(func() error { return r.CommitSync(peers) })
-		}},
-		tile{"sync", "Sync only", syncVisual, func() {
+		}),
+		workTile("sync", "Sync only", syncVisual, func() {
 			peers := chosen()
 			p.action(func() error { return r.Sync(peers) })
-		}},
+		}),
 	)
 	if r.Conflict() {
 		p.label("Git conflict")
@@ -148,10 +148,10 @@ func (p *panel) transferRows(g G, r *replica.Repo) {
 		if a == "Retry" {
 			style = refreshVisual
 		}
-		actions = append(actions, tile{"jobAction" + a, a, style, func() {
+		actions = append(actions, workTile("jobAction"+a, a, style, func() {
 			paths := p.selected("job/")
 			p.action(func() error { r.Control(paths, a == "Retry"); return nil })
-		}})
+		}))
 	}
 	p.tiles(actions...)
 	sort.SliceStable(jobs, func(i, j int) bool {
