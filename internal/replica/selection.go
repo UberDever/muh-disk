@@ -125,6 +125,11 @@ func (r *Repo) SelectFiles(paths []string, action string) error {
 		if err != nil {
 			return err
 		}
+		if action == "Stage" {
+			if err := s.checkInlineSize(p, c.Observed.Size); err != nil {
+				return err
+			}
+		}
 		next[p] = c
 	}
 	r.setChoices(next)
@@ -163,7 +168,17 @@ func (r *Repo) SelectAll() error {
 	return r.SelectAllContext(r.ctx)
 }
 
+func (s *reviewScan) closeParent() {
+	if s.parent != nil {
+		s.parent.Close()
+		s.parent = nil
+	}
+}
+
 type reviewScan struct {
+	parent     *os.File
+	dir        string
+	siblings   bool
 	phase      string
 	total      int
 	ctx        context.Context
@@ -190,7 +205,13 @@ func (s *reviewScan) check() error {
 }
 
 func (s *reviewScan) observe(root *os.Root, path string, buf []byte) (observation, error) {
-	file, err := openRegular(root, path)
+	var file *os.File
+	var err error
+	if s.siblings {
+		file, err = s.openSibling(root, path)
+	} else {
+		file, err = openRegular(root, path)
+	}
 	if os.IsNotExist(err) {
 		return observation{}, nil
 	}
@@ -236,7 +257,27 @@ func (r *Repo) lockReview(ctx context.Context, action string) error {
 	}
 }
 
-func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
+func (m mimePolicy) checkInlineSize(p string, size int64) error {
+	if size > noteLimit {
+		if typ, blob := m.FileType(p); !blob {
+			return fmt.Errorf("%s · %s · %d bytes exceeds the %d MiB inline limit", p, typ, size, noteLimit>>20)
+		}
+	}
+	return nil
+}
+
+func (r *Repo) SelectAllContext(ctx context.Context) error {
+	return r.selectAll(ctx, false)
+}
+
+// SelectEligibleContext lets the user review a partial selection before Submit.
+// The noninteractive CLI requires the whole batch to fit.
+func (r *Repo) SelectEligibleContext(ctx context.Context) error {
+	return r.selectAll(ctx, true)
+}
+
+func (r *Repo) selectAll(ctx context.Context, allowSkipped bool) (err error) {
+	skipped := 0
 	start := time.Now()
 	r.event("result", "Stage · scanning for changes")
 	defer func() {
@@ -263,7 +304,8 @@ func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
 		return err
 	}
 	s.choices = nil
-	scan := reviewScan{phase: "Stage", ctx: ctx, repo: r, nextReport: start.Add(2 * time.Second)}
+	scan := reviewScan{siblings: true, phase: "Stage", ctx: ctx, repo: r, nextReport: start.Add(2 * time.Second)}
+	defer scan.closeParent()
 	buf := make([]byte, chunkSize)
 	next := map[string]choice{}
 	dirs := []string{""}
@@ -305,6 +347,14 @@ func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
 			default:
 				continue
 			}
+			if err := s.checkInlineSize(path, o.Size); err != nil {
+				if !allowSkipped {
+					return err
+				}
+				skipped++
+				r.event("info", "Stage skipped · "+err.Error())
+				continue
+			}
 			next[path] = choice{action, entryID(s.entries, path), f.State, o, s.drafts[path]}
 		}
 	}
@@ -312,6 +362,9 @@ func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
 		return err
 	}
 	r.setChoices(next)
+	if skipped > 0 {
+		r.event("warning", fmt.Sprintf("Stage · %d skipped above %d MiB inline limit · see Full log", skipped, noteLimit>>20))
+	}
 	r.event("result", fmt.Sprintf("Stage complete · %d selected · %d files checked · %s", len(next), scan.files, time.Since(start).Round(time.Millisecond)))
 	return nil
 }
@@ -351,7 +404,12 @@ func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err
 		return nil
 	}
 	scan := reviewScan{ctx: ctx, repo: r, phase: "Submit · checking", total: len(paths), nextReport: start.Add(2 * time.Second)}
+	defer scan.closeParent()
 	buf := make([]byte, chunkSize)
+	// For a pure Stage batch, capture verifies the selected hash while
+	// reading the bytes. Mixed edits still require the full preflight.
+	stageOnly := !slices.ContainsFunc(paths, func(p string) bool { return r.choices[p].Action != "Stage" })
+	scan.siblings = stageOnly
 	next := map[string]Draft{}
 	replacements := map[string]*preparedEntry{}
 	for i, p := range paths {
@@ -360,8 +418,10 @@ func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err
 			return err
 		}
 		c := r.choices[p]
-		if err := c.validateFile(root, p, &scan, buf); err != nil {
-			return err
+		if !stageOnly {
+			if err := c.validateFile(root, p, &scan, buf); err != nil {
+				return err
+			}
 		}
 		if entryID(s.entries, p) != c.Base || !sameDraft(s.drafts[p], c.Draft) {
 			return fmt.Errorf("%s: Git entry changed since selection", p)
@@ -377,16 +437,16 @@ func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err
 		o := c.Observed
 		switch c.Action {
 		case "Stage":
-			b, err := r.captureReview(root, p, &scan)
+			b, err := r.captureReview(root, p, &scan, o.Hash)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s: %w", p, err)
 			}
 			hash, err := r.contentID(p, b)
 			if err != nil {
 				return err
 			}
 			if hash != o.Hash {
-				return fmt.Errorf("%s changed during Submit", p)
+				return fmt.Errorf("%s changed since selection", p)
 			}
 			next[p] = Draft{Data: b, Submitted: true, Staged: true, Base: c.Base}
 		case "Remove":
@@ -411,6 +471,21 @@ func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err
 			replacements[p] = entry
 		default:
 			return fmt.Errorf("unsupported action %q", c.Action)
+		}
+	}
+	// A file read early can disappear while we capture a later file.
+	// Resolve parents again and check presence without reading the data twice.
+	if stageOnly {
+		scan.closeParent()
+		scan.phase = "Submit · checking presence"
+		for i, p := range paths {
+			scan.files = i
+			if err := scan.check(); err != nil {
+				return err
+			}
+			if err := scan.checkSibling(root, p, r.choices[p].Observed.Size); err != nil {
+				return fmt.Errorf("%s missing or changed during Submit: %w", p, err)
+			}
 		}
 	}
 	r.mu.Lock()

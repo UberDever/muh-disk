@@ -38,7 +38,7 @@ func (p *panel) commitRows(r *replica.Repo) {
 		p.cancelStage = cancel
 		p.action(func() error {
 			defer cancel()
-			err := r.SelectAllContext(ctx)
+			err := r.SelectEligibleContext(ctx)
 			p.completed <- func() { p.cancelStage = nil }
 			if errors.Is(err, context.Canceled) {
 				return nil

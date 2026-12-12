@@ -217,3 +217,92 @@ func TestCancelSubmitBeforeApply(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestStageOversizedInline(t *testing.T) {
+	r := sharedTest(t)
+	putFile(t, r, "large.txt", "original")
+	must(t, r.SelectAll())
+	must(t, r.SubmitSelection())
+	must(t, r.CommitSync(nil))
+	large := strings.Repeat("x", noteLimit+1)
+	putFile(t, r, "large.txt", large)
+	putFile(t, r, "limit.md", large[:noteLimit])
+	putFile(t, r, "blob.jpg", large)
+	for _, err := range []error{r.SelectAll(), r.SelectFiles([]string{"limit.md", "large.txt"}, "Stage")} {
+		if err == nil || !strings.Contains(err.Error(), "large.txt · text/plain") || r.SelectionCount() != 0 {
+			t.Fatal(err)
+		}
+	}
+	must(t, r.SelectEligibleContext(t.Context()))
+	if r.SelectionCount() != 2 || r.choices["large.txt"].Action != "" {
+		t.Fatal("wrong selection")
+	}
+	found := false
+	for _, e := range r.log.RecentEvents(r.Root) {
+		if strings.Contains(e.Message, "1 skipped") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing skip warning")
+	}
+	must(t, r.SubmitSelection())
+	must(t, r.CommitSync(nil))
+	wantFile(t, r, "large.txt", large)
+	s, err := r.snapshot()
+	must(t, err)
+	if string(s.entries["large.txt"]) != "original" || len(s.entries["limit.md"]) != noteLimit || len(s.entries["blob.jpg"]) > 4096 {
+		t.Fatal("wrong committed contents")
+	}
+}
+
+func TestSubmitStageBatchRechecksEachFile(t *testing.T) {
+	for _, name := range []string{"z.txt", "z.jpg"} {
+		for _, change := range []string{"deleted", "same size", "symlink"} {
+			t.Run(name+"/"+change, func(t *testing.T) {
+				r := sharedTest(t)
+				putFile(t, r, "a.txt", "first")
+				putFile(t, r, name, "first")
+				must(t, r.SelectEligibleContext(t.Context()))
+				p := filepath.Join(r.Folder, name)
+				switch change {
+				case "deleted":
+					must(t, os.Remove(p))
+				case "same size":
+					putFile(t, r, name, "other")
+				case "symlink":
+					must(t, os.Remove(p))
+					must(t, os.Symlink("a.txt", p))
+				}
+				if err := r.SubmitSelection(); err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatal(err)
+				}
+				if r.SelectionCount() != 2 || r.StagedCount() != 0 {
+					t.Fatal("partial submission")
+				}
+				must(t, os.RemoveAll(p))
+				putFile(t, r, name, "first")
+				must(t, r.SubmitSelection())
+				if r.StagedCount() != 2 {
+					t.Fatal("retry failed")
+				}
+			})
+		}
+	}
+}
+
+func TestSubmitEarlyFileDisappearsDuringCapture(t *testing.T) {
+	r := sharedTest(t)
+	putFile(t, r, "a.txt", "first")
+	putFile(t, r, "z.jpg", "last")
+	must(t, r.SelectAll())
+	r.log.SetNotify(func() {
+		if strings.Contains(r.log.Events(r.Root, 1)[0].Message, "Recorded first verified local presence") {
+			must(t, os.Remove(filepath.Join(r.Folder, "a.txt")))
+		}
+	})
+	defer r.log.SetNotify(nil)
+	if err := r.SubmitSelection(); err == nil || !strings.Contains(err.Error(), "a.txt") || r.StagedCount() != 0 || r.SelectionCount() != 2 {
+		t.Fatal(err)
+	}
+}
