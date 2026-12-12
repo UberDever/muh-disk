@@ -3,7 +3,7 @@ name: Sleeping Android peers
 on:
   workflow_dispatch:
   pull_request:
-    branches: [master, v0.3]
+    branches: [master]
     types: [labeled]
 
 permissions:
