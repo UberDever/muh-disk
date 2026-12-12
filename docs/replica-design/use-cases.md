@@ -9,7 +9,7 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 **Main flow**
 
 1. The owner edits ordinary files in the shared repository folder.
-2. **Stage** selects local changes in RAM. The owner can change or cancel each choice in **Browse**.
+2. **Stage all** scans the current repository and selects its local changes in RAM. The owner can change or cancel each choice in **Browse**.
 3. **Submit** checks the selected paths and hashes. If one differs, the app keeps the selection for review. Otherwise it applies the choices, including local removals. **Commit** publishes the submitted note bytes and photo nodes.
 4. The app starts a sync with the selected peers (UC2).
 

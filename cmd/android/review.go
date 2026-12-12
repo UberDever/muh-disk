@@ -33,7 +33,7 @@ func (p *panel) submit(r *replica.Repo) {
 }
 
 func (p *panel) commitRows(r *replica.Repo) {
-	stage := workTile("stage-all", "Stage", stageVisual, func() {
+	stage := workTile("stage-all", "Stage all", stageVisual, func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		p.cancelStage = cancel
 		p.action(func() error {

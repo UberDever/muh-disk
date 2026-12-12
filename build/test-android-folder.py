@@ -46,7 +46,7 @@ def run():
         launch.wait_for("Transfers")
         assert shell("cat", folder + "/.muh-disk/registry.git/HEAD").startswith("ref: ")
         launch.tap("Commit")
-        launch.tap("Stage")
+        launch.tap("Stage all")
         launch.wait_for("Submit")
         launch.tap("Browse")
         launch.tap("notes")
