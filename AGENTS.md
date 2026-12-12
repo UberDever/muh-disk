@@ -1,0 +1,1 @@
+Read [the devlog rules](devlog/rules.md) before changing the project. Search the current log and its rotations for relevant decisions and pending work. Record meaningful changes in [the development log](devlog/log.md) using [its format](devlog/format.md).

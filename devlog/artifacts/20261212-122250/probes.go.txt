@@ -1,0 +1,156 @@
+package replica
+
+import (
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAudit35(t *testing.T) {
+	measure := func(label string, f func()) {
+		runtime.GC()
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		st := time.Now()
+		f()
+		elapsed := time.Since(st)
+		runtime.ReadMemStats(&b)
+		t.Logf("%s %v alloc %.2f MiB", label, elapsed, float64(b.TotalAlloc-a.TotalAlloc)/(1<<20))
+	}
+	root, e := os.OpenRoot(t.TempDir())
+	must(t, e)
+	defer root.Close()
+	for _, d := range []int{10, 100, 1000, 3000} {
+		s := treeSnapshot{entries: map[string][]byte{}}
+		for i := 0; i < 11249; i++ {
+			s.entries[fmt.Sprintf("a%04d/%d", i%d, i)] = nil
+		}
+		measure(fmt.Sprint("dirs ", d), func() {
+			count := 0
+			for i := 0; i < d; i++ {
+				m, e := s.directoryItems(root, fmt.Sprintf("a%04d", i))
+				must(t, e)
+				count += len(m)
+			}
+			if count != 11249 {
+				t.Fatal(count)
+			}
+		})
+	}
+	for _, d := range []int{1, 5, 20, 50} {
+		dir := strings.Repeat("x/", d)
+		must(t, root.MkdirAll(dir, 0700))
+		must(t, root.WriteFile(dir+"f", nil, 0600))
+		measure(fmt.Sprint("1000 opens depth ", d), func() {
+			for i := 0; i < 1000; i++ {
+				f, e := openRegular(root, dir+"f")
+				must(t, e)
+				f.Close()
+			}
+		})
+	}
+	r := sharedTest(t)
+	for _, n := range []int{0, 11249, 100000} {
+		m := map[string]string{}
+		for i := 0; i < n; i++ {
+			m[fmt.Sprintf("some/long/subdir/%d", i)] = strings.Repeat("a", 64)
+		}
+		must(t, writeJSON(filepath.Join(r.Root, "checkout.json"), m))
+		measure(fmt.Sprint("10 empty browse ", n), func() {
+			for i := 0; i < 10; i++ {
+				_, e := r.Browse("")
+				must(t, e)
+			}
+		})
+	}
+	must(t, os.Remove(filepath.Join(r.Root, "checkout.json")))
+	for _, size := range []int64{1, 128} {
+		p := "dir/test.zip"
+		putFile(t, r, p, "")
+		must(t, os.Truncate(filepath.Join(r.Folder, p), size<<20))
+		must(t, r.SelectAll())
+		must(t, r.SubmitSelection())
+		must(t, r.CommitSync(nil))
+		waitComplete(t, r)
+		measure(fmt.Sprint("5 browse MiB ", size), func() {
+			for i := 0; i < 5; i++ {
+				rows, e := r.Browse("dir")
+				must(t, e)
+				if len(rows) != 1 {
+					t.Fatal(rows)
+				}
+			}
+		})
+	}
+	t.Log("CID length", len(blockID(nil)))
+	rng := rand.New(rand.NewSource(2))
+	b := make([]byte, 1<<20)
+	for i := 1; i <= 16; i++ {
+		rng.Read(b)
+		must(t, r.db.Commit(map[string]*[]byte{"a.txt": &b}, "audit"))
+		if i == 1 || i == 16 {
+			measure(fmt.Sprint("pack ", i), func() { _, pack, e := r.db.Pack(); must(t, e); t.Log("pack bytes", len(pack)) })
+		}
+	}
+}
+func TestAuditContention(t *testing.T) {
+	r := sharedTest(t)
+	for i := 0; i < 11249; i++ {
+		putFile(t, r, fmt.Sprintf("lib/%03d/%05d.txt", i/50, i), fmt.Sprint(i))
+	}
+	must(t, r.SelectAll())
+	must(t, r.SubmitSelection())
+	must(t, r.CommitSync(nil))
+	for until := time.Now().Add(time.Minute); time.Now().Before(until); {
+		h, c := r.Heads()
+		if h != "" && c == h {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	waitComplete(t, r)
+	browse := func() {
+		st := time.Now()
+		rows, e := r.Browse("")
+		must(t, e)
+		if len(rows) != 1 {
+			t.Fatal(len(rows))
+		}
+		t.Log("root browse", time.Since(st))
+	}
+	browse()
+	browse()
+	must(t, r.ResumeCheckout())
+	deadline := time.Now().Add(time.Second)
+	for r.treeMu.TryLock() {
+		r.treeMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("no checkout")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	browse()
+	browse()
+	for _, n := range []int{1000, 11249, 50000} {
+		x := &Repo{jobs: map[string]*task{}}
+		for i := 0; i < n; i++ {
+			p := fmt.Sprintf("lib/%06d", i)
+			x.jobs[p] = &task{Transfer: Transfer{Path: p}}
+		}
+		runtime.GC()
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		st := time.Now()
+		for i := 0; i < 10; i++ {
+			x.Transfers()
+		}
+		elapsed := time.Since(st)
+		runtime.ReadMemStats(&b)
+		t.Logf("%d job snapshot avg %v alloc %.2f MiB", n, elapsed/10, float64(b.TotalAlloc-a.TotalAlloc)/10/(1<<20))
+	}
+}
