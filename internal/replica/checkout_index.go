@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"time"
 
 	"github.com/UberDever/muh-disk/internal/gitdb"
 )
@@ -83,40 +84,40 @@ func (r *Repo) checkoutSnapshot(stats *checkoutStats, report func(int, int)) (s 
 
 // Reuse a digest only for the same opened, unchanged file. Take a new
 // fingerprint on both sides of hashing. An interrupted read cannot seed it.
-func (r *Repo) checkoutDigest(root *os.Root, p string, n Node, stats *checkoutStats) (string, error) {
+func (r *Repo) checkoutDigest(root *os.Root, p string, n Node, stats *checkoutStats) (string, time.Time, error) {
 	f, err := openRegular(root, p)
 	if os.IsNotExist(err) {
-		return "", nil
+		return "", time.Time{}, nil
 	}
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	v := r.checked[p]
 	if sameRegularFile(v.stamp, st) {
 		stats.reused++
-		return n.SHA256, nil
+		return n.SHA256, st.ModTime(), nil
 	}
 	h, size, err := fileDigest(f)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	stats.hashed++
 	stats.hashedBytes += size
 	after, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if !sameRegularFile(st, after) {
-		return "", fmt.Errorf("%s: %w", p, errCheckoutChanged)
+		return "", time.Time{}, fmt.Errorf("%s: %w", p, errCheckoutChanged)
 	}
 	if h == n.SHA256 {
 		v.stamp = after
 		r.checked[p] = v
 	}
-	return h, nil
+	return h, after.ModTime(), nil
 }

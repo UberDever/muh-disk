@@ -64,9 +64,9 @@ type panel struct {
 	exporting                            bool
 	peer                                 replica.Peer
 	transferView                         []replica.Transfer
-	transferSort, transferGroup          int
+	transferSort                         int
 	transferRowsCache                    []layout.Widget
-	transferKeys                         []string
+	transferDir                          string
 	mergeEditors                         map[string]*widget.Editor
 	mergePeer                            map[string]string
 	detached                             replica.InactiveRegistrations
@@ -95,9 +95,9 @@ type panel struct {
 	archiveFolder, archiveDays           widget.Editor
 	syncStart, syncHours, syncMinutes    widget.Editor
 
-	sortMode, groupMode int
-	confirm             string
-	refresh             bool
+	sortMode int
+	confirm  string
+	refresh  bool
 }
 
 func main() {
@@ -294,7 +294,7 @@ func (p *panel) goTo(page string) {
 	p.browseLoading, p.browseFailed = false, false
 	p.transferView = nil
 	p.transferRowsCache = nil
-	p.transferKeys = nil
+	p.transferDir = ""
 	p.closeFolderMenu()
 	p.file = ""
 	p.confirm = ""
@@ -310,7 +310,6 @@ func (p *panel) goTo(page string) {
 	p.btn = map[string]*widget.Clickable{}
 	p.refresh = true
 	p.sortMode = 0
-	p.groupMode = 0
 	p.win.Invalidate()
 }
 func (p *panel) back() {
@@ -325,6 +324,10 @@ func (p *panel) back() {
 		p.closeFolderMenu()
 		p.file = ""
 		p.win.Invalidate()
+		return
+	}
+	if p.page == "Transfers" && p.transferDir != "" {
+		p.showTransfers(filepath.Dir(p.transferDir))
 		return
 	}
 	if p.page == "Browse" {
@@ -418,22 +421,6 @@ func (p *panel) selected(prefix string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-func (p *panel) controls(prefix string, keys []string, sorts, groups []string) {
-	p.addButton(prefix+"all", "Select all / clear", func() {
-		all := len(keys) > 0
-		for _, k := range keys {
-			v := p.selects[prefix+k]
-			all = all && v != nil && v.Value
-		}
-		for _, k := range keys {
-			if v := p.selects[prefix+k]; v != nil {
-				v.Value = !all
-			}
-		}
-	})
-	p.addButton(prefix+"sort", "Sort by "+sorts[p.sortMode], func() { p.sortMode = (p.sortMode + 1) % len(sorts) })
-	p.addButton(prefix+"group", "Group by "+groups[p.groupMode], func() { p.groupMode = (p.groupMode + 1) % len(groups) })
 }
 func (p *panel) draw(g G) D {
 	if p.page != "Repositories" || p.full || p.modal.Visible() {

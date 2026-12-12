@@ -19,6 +19,7 @@ import (
 )
 
 type Transfer struct {
+	Modified           time.Time // Local destination at checkout. Zero for a missing file.
 	Path, State, Error string
 	Done, Size         int64
 }

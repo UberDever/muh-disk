@@ -228,7 +228,7 @@ func (p *panel) browser(r *replica.Repo) {
 			})
 		}()
 	}
-	p.browseToolbar()
+	p.folderToolbar(p.browseDir, p.showFolder, p.sortFiles)
 	if len(p.browseRows) == 0 {
 		switch {
 		case p.browseLoading:
@@ -246,33 +246,18 @@ func (p *panel) browser(r *replica.Repo) {
 
 func (p *panel) sortFiles() {
 	slices.SortStableFunc(p.browseRows, func(a, b replica.WorkFile) int {
-		if a.Directory != b.Directory {
-			if a.Directory {
-				return -1
-			}
-			return 1
-		}
-		if p.sortMode == 2 && a.State != b.State {
-			return strings.Compare(a.State, b.State)
-		}
-		if p.sortMode == 3 {
-			if order := b.Modified.Compare(a.Modified); order != 0 {
-				return order
-			}
-		}
-		order := strings.Compare(a.Path, b.Path)
-		if p.sortMode == 1 {
-			return -order
-		}
-		return order
+		return compareFiles(a, b, p.sortMode)
 	})
 }
 
-func (p *panel) browseToolbar() {
+func (p *panel) folderToolbar(dir string, open func(string), resort func()) {
 	p.rows = append(p.rows, func(g G) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(g,
-			layout.Flexed(1, func(g G) D { return p.scrollName(g, "path", "/"+p.browseDir) }),
+			layout.Flexed(1, func(g G) D { return p.scrollName(g, "path", "/"+dir) }),
 			layout.Rigid(func(g G) D {
+				if p.page == "Transfers" {
+					return D{} // The live queue needs no manual refresh.
+				}
 				return p.iconButton(g, "refresh-tree", "Refresh", refreshVisual, func() { p.refresh = true })
 			}),
 			layout.Rigid(func(g G) D {
@@ -285,11 +270,11 @@ func (p *panel) browseToolbar() {
 			if i == p.sortMode {
 				label += " ✓"
 			}
-			p.addButton(fmt.Sprintf("sort/%d", i), label, func() { p.sortMode = i; p.sortFiles(); p.sortOptions = false })
+			p.navButton(fmt.Sprintf("sort/%d", i), label, func() { p.sortMode = i; resort(); p.sortOptions = false })
 		}
 	}
-	if p.browseDir != "" {
-		p.navButton("parent", "Parent folder", func() { p.showFolder(filepath.Dir(p.browseDir)) })
+	if dir != "" {
+		p.navButton("parent", "Parent folder", func() { open(filepath.Dir(dir)) })
 	}
 }
 
@@ -378,16 +363,20 @@ func (p *panel) fileHeader(g G, r *replica.Repo, f replica.WorkFile) D {
 	)
 }
 
+func entryBackground(g G, body layout.Widget) D {
+	return layout.Background{}.Layout(g, func(g G) D {
+		paint.FillShape(g.Ops, rgb(0x26343b), clip.Rect{Max: g.Constraints.Min}.Op())
+		return D{Size: g.Constraints.Min}
+	}, body)
+}
+
 func (p *panel) fileTile(g G, r *replica.Repo, f replica.WorkFile) D {
 	if !f.Directory && p.file == f.Path {
 		return p.entryActions(g, f.Path, f.ReviewActions(), func(action string) {
 			p.action(func() error { return r.SelectFiles([]string{f.Path}, action) })
 		})
 	}
-	return layout.Background{}.Layout(g, func(g G) D {
-		paint.FillShape(g.Ops, rgb(0x26343b), clip.Rect{Max: g.Constraints.Min}.Op())
-		return D{Size: g.Constraints.Min}
-	}, func(g G) D {
+	return entryBackground(g, func(g G) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(func(g G) D { return p.fileHeader(g, r, f) }), layout.Rigid(func(g G) D {
 			if !f.Directory || p.file != f.Path {
 				return D{}

@@ -391,7 +391,7 @@ func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, 
 	if head == checkpoint && previous == n.SHA256 && r.index.residentSince(p, n) != 0 {
 		return true, nil
 	}
-	current, err := r.checkoutDigest(root, p, n, stats)
+	current, modified, err := r.checkoutDigest(root, p, n, stats)
 	if err != nil && !errors.Is(err, errFileType) {
 		return false, err
 	}
@@ -437,6 +437,7 @@ func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, 
 		j = &task{Transfer: Transfer{Path: p, Size: n.Size}, n: n}
 		r.jobs[p] = j
 	}
+	j.Modified = modified
 	if conflict != "" {
 		if j.State != "Failed" || j.Error != conflict {
 			if j.cancel != nil {

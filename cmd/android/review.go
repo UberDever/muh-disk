@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"path/filepath"
 	"time"
 
 	"gioui.org/layout"
@@ -157,6 +157,19 @@ func sizeText(n int64) string {
 	}
 	return fmt.Sprintf("%d B", n)
 }
+func (p *panel) showTransfers(dir string) {
+	if dir == "." {
+		dir = ""
+	}
+	p.transferDir = dir
+	p.file = ""
+	p.sortOptions = false
+	p.names = make(map[string]*layout.List)
+	p.transferRowsCache = nil
+	p.list.Position = layout.Position{}
+	p.win.Invalidate()
+}
+
 func (p *panel) transferRows(g G, r *replica.Repo) {
 	jobs, changed, ready := r.TransferChanges(p.transferView)
 	if !ready {
@@ -167,108 +180,102 @@ func (p *panel) transferRows(g G, r *replica.Repo) {
 		}
 	}
 	p.transferView = jobs
-	if changed {
-		p.transferRowsCache = nil
-		p.transferKeys = nil
+	if changed || p.transferRowsCache == nil || p.sortMode != p.transferSort {
+		rows := transferFolder(jobs, p.transferDir, p.sortMode)
+		p.transferSort = p.sortMode
+		p.transferRowsCache = make([]layout.Widget, 0, len(rows))
+		open := false
+		for _, row := range rows {
+			open = open || p.file == row.Path
+			p.transferRowsCache = append(p.transferRowsCache, func(g G) D { return p.transferEntry(g, r, row) })
+		}
+		if !open {
+			p.file = ""
+		}
+		if len(rows) == 0 {
+			p.list.Position = layout.Position{}
+			p.sortOptions = false
+		}
 	}
-	if len(jobs) == 0 {
-		p.label("No blob transfers")
+	if len(p.transferRowsCache) == 0 {
+		if p.transferDir != "" {
+			p.navButton("parent", "Parent folder", func() { p.showTransfers(filepath.Dir(p.transferDir)) })
+			p.label("No pending transfers in this folder")
+		} else {
+			p.label("No pending transfers")
+		}
 		return
 	}
-	if p.transferKeys == nil {
-		for _, j := range jobs {
-			p.transferKeys = append(p.transferKeys, j.Path)
-		}
-	}
-	keys := p.transferKeys
-	p.controls("job/", keys, []string{"path", "size", "progress"}, []string{"none", "state"})
-	var actions []tile
-	for _, a := range []string{"Retry", "Cancel"} {
-		style := cancelVisual
-		if a == "Retry" {
-			style = refreshVisual
-		}
-		actions = append(actions, workTile("jobAction"+a, a, style, func() {
-			paths := p.selected("job/")
-			p.action(func() error { r.Control(paths, a == "Retry"); return nil })
-		}))
-	}
-	p.tiles(actions...)
-	if p.transferRowsCache != nil && p.sortMode == p.transferSort && p.groupMode == p.transferGroup {
-		p.rows = append(p.rows, p.transferRowsCache...)
-		return
-	}
-	p.transferSort, p.transferGroup = p.sortMode, p.groupMode
-	first := len(p.rows)
-	sort.Slice(jobs, func(i, j int) bool {
-		a, b := jobs[i], jobs[j]
-		if p.groupMode == 1 && a.State != b.State {
-			return a.State < b.State
-		}
-		if p.sortMode == 1 && a.Size != b.Size {
-			return a.Size > b.Size
-		}
-		if p.sortMode == 2 && fraction(a) != fraction(b) {
-			return fraction(a) > fraction(b)
-		}
-		return a.Path < b.Path
-	})
-	last := ""
-	for _, j := range jobs {
-		if p.groupMode == 1 && j.State != last {
-			last = j.State
-			p.label(last)
-		}
-		id := "job/" + j.Path
-		if p.selects[id] == nil {
-			p.selects[id] = new(widget.Bool)
-		}
-		p.rows = append(p.rows, func(g G) D { return p.transferEntry(g, r, j, p.selects[id]) })
-	}
-	p.transferRowsCache = append([]layout.Widget(nil), p.rows[first:]...)
+	p.folderToolbar(p.transferDir, p.showTransfers, func() { p.transferRowsCache = nil })
+	p.rows = append(p.rows, p.transferRowsCache...)
 }
 
-func (p *panel) transferEntry(g G, r *replica.Repo, j replica.Transfer, selected *widget.Bool) D {
+func (p *panel) transferEntry(g G, r *replica.Repo, row transferRow) D {
 	g.Constraints.Min.Y = max(g.Dp(64), g.Sp(64))
-	if p.file == j.Path {
-		var actions []string
-		switch j.State {
-		case "Queued", "Receiving":
-			actions = []string{"Cancel"}
-		case "Failed", "Cancelled":
-			actions = []string{"Retry"}
-		}
-		return p.entryActions(g, j.Path, actions, func(action string) {
+	if p.file == row.Path {
+		return p.entryActions(g, row.Path, row.actions(), func(action string) {
+			jobs := p.transferView
 			p.action(func() error {
-				r.Control([]string{j.Path}, action == "Retry")
+				r.Control(row.targets(jobs, action), action == "Retry")
 				return nil
 			})
 		})
 	}
-	return layout.Flex{Alignment: layout.Middle}.Layout(g,
-		layout.Rigid(func(g G) D {
-			g.Constraints.Min.Y = 0
-			return material.CheckBox(p.th, selected, "").Layout(g)
-		}),
-		layout.Flexed(1, func(g G) D {
-			button := p.click("transfer/" + j.Path)
-			if button.Clicked(g) {
-				p.file = j.Path
-				g.Execute(op.InvalidateCmd{})
-			}
-			return material.Clickable(g, button, func(g G) D {
-				return layout.W.Layout(g, func(g G) D {
-					g.Constraints.Min.X = g.Constraints.Max.X
-					status := fmt.Sprintf("%s · %s / %s", j.State, sizeText(j.Done), sizeText(j.Size))
-					return layout.Flex{Axis: layout.Vertical}.Layout(g,
-						layout.Rigid(func(g G) D { return p.scrollName(g, "job/"+j.Path, j.Path) }),
-						layout.Rigid(material.Body2(p.th, status).Layout),
-						layout.Rigid(material.ProgressBar(p.th, fraction(j)).Layout),
-					)
+	button := p.click("transfer/" + row.Path)
+	if button.Clicked(g) {
+		if row.Directory {
+			p.showTransfers(row.Path)
+		} else {
+			p.file = row.Path
+		}
+		g.Execute(op.InvalidateCmd{})
+	}
+	return entryBackground(g, func(g G) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(g,
+			layout.Flexed(1, func(g G) D {
+				return material.Clickable(g, button, func(g G) D {
+					return layout.Inset{Left: 8, Right: 8}.Layout(g, func(g G) D {
+						return layout.Flex{Alignment: layout.Middle}.Layout(g,
+							layout.Rigid(func(g G) D {
+								if !row.Directory {
+									return D{}
+								}
+								g.Constraints.Min.Y = 0
+								return layout.Inset{Right: 6}.Layout(g, func(g G) D { return p.fileBadge(g, row.WorkFile) })
+							}),
+							layout.Flexed(1, func(g G) D { return p.transferProgress(g, row) }),
+						)
+					})
 				})
-			})
-		}),
-	)
+			}),
+			layout.Rigid(func(g G) D {
+				if !row.Directory {
+					return D{}
+				}
+				return p.iconButton(g, "batch/"+row.Path, "Folder actions", moreVisual, func() { p.file = row.Path })
+			}),
+		)
+	})
+}
+
+func (p *panel) transferProgress(g G, row transferRow) D {
+	status := row.State
+	if row.Directory {
+		status = fmt.Sprintf("%d pending", row.retry+row.cancel)
+		if row.retry > 0 {
+			status += fmt.Sprintf(" · %d to retry", row.retry)
+		}
+	}
+	status += fmt.Sprintf(" · %s / %s", sizeText(row.done), sizeText(row.size))
+	progress := float32(row.done) / float32(max(int64(1), row.size))
+	return layout.W.Layout(g, func(g G) D {
+		g.Constraints.Min.X = g.Constraints.Max.X
+		return layout.Flex{Axis: layout.Vertical}.Layout(g,
+			layout.Rigid(func(g G) D { return p.scrollName(g, "job/"+row.Path, filepath.Base(row.Path)) }),
+			layout.Rigid(material.Body2(p.th, status).Layout),
+			layout.Rigid(material.ProgressBar(p.th, progress).Layout),
+		)
+	})
 }
 
 func (p *panel) entryActions(g G, path string, actions []string, apply func(string)) D {
@@ -302,11 +309,4 @@ func (p *panel) entryActions(g G, path string, actions []string, apply func(stri
 		}))
 	}
 	return layout.Flex{}.Layout(g, children...)
-}
-
-func fraction(j replica.Transfer) float32 {
-	if j.State == "Complete" {
-		return 1
-	}
-	return float32(j.Done) / float32(max(int64(1), j.Size))
 }

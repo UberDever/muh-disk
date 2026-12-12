@@ -19,7 +19,7 @@ Choose **Create repository** or **Attach repository**. Enter a folder under `/st
 2. Put files in the folder with your usual apps. Open **Commit**. Tap **Stage all** to scan this repository and select all changes. To select specific files, tap **Browse** and then **Stage** on each file. Tap a file for its actions or a folder’s **…** for batch actions. Use Android Back to return to Commit.
 3. **Submit** checks the selected files and applies the selection. **Cancel** clears it. These controls appear while the selection has pending changes. Submitting **Remove** erases the matching local file and stages its Git removal. **Commit** publishes submitted changes. A peer keeps any conflicting local edit.
 4. On the Commit screen, select peers for **Commit** or tap **Sync only** to exchange existing commits. An empty peer selection allows a local commit.
-5. Open **Transfers** for progress, retry, and cancel. **Recent events** shows results and problems. Tap **Full log** for details or **Export logs** to save the rotated logs and diagnostics.
+5. Open **Transfers** to see pending files grouped by folder. Tap a file for **Cancel** or **Retry**. Tap **OK** to dismiss the actions. Use **…** on a folder for batch actions. Completed files disappear automatically. The sort menu matches Browse. Files without a local modification date come last in date order. **Recent events** shows results and problems. Tap **Full log** for details or **Export logs** to save the rotated logs and diagnostics.
 
 ### Scheduled sync
 
