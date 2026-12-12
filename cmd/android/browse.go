@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -132,6 +133,7 @@ func (p *panel) showFolder(dir string) {
 	if dir == "." {
 		dir = ""
 	}
+	p.closeFolderMenu()
 	p.browseDir = dir
 	p.names = make(map[string]*layout.List)
 	p.sortOptions = false
@@ -288,6 +290,7 @@ func (p *panel) fileHeader(g G, r *replica.Repo, f replica.WorkFile) D {
 				p.showFolder(f.Path)
 			}
 		default:
+			p.closeFolderMenu()
 			p.file = f.Path
 		}
 		g.Execute(op.InvalidateCmd{})
@@ -339,42 +342,73 @@ func (p *panel) fileTile(g G, r *replica.Repo, f replica.WorkFile) D {
 	})
 }
 
+func (p *panel) closeFolderMenu() {
+	if p.cancelFolder != nil {
+		p.cancelFolder()
+		p.cancelFolder = nil
+	}
+	p.folderPaths = nil
+}
+
 func (p *panel) folderMenu(r *replica.Repo, dir string) {
 	if p.busy {
 		return
 	}
+	p.closeFolderMenu()
 	if p.file == dir {
 		p.file = ""
 		return
 	}
 	p.file = dir
-	p.folderContents = nil
-	p.action(func() error {
-		contents, err := r.FolderContents(dir)
-		p.completed <- func() {
-			if p.file == dir && p.current == r && p.page == "Browse" {
-				p.folderContents = contents
-				if err != nil {
-					p.file = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancelFolder = cancel
+	go func() {
+		contents, err := r.FolderContentsContext(ctx, dir)
+		paths := make(map[string][]string)
+		if err == nil {
+			for _, item := range contents.Files {
+				if ctx.Err() != nil {
+					return
+				}
+				for _, action := range item.ReviewActions() {
+					paths[action] = append(paths[action], item.Path)
 				}
 			}
 		}
-		return err
-	})
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case p.completed <- func() {
+			if ctx.Err() != nil {
+				return
+			}
+			cancel()
+			p.cancelFolder = nil
+			if p.file != dir || p.current != r || p.page != "Browse" {
+				return
+			}
+			if err != nil {
+				p.file = ""
+				p.log("error", "Folder actions · "+err.Error())
+				return
+			}
+			p.folderPaths = paths
+		}:
+			p.win.Invalidate()
+		}
+	}()
 }
 
 func (p *panel) folderActions(g G, r *replica.Repo, f replica.WorkFile) D {
-	if p.folderContents == nil {
+	if p.folderPaths == nil {
 		return material.Body2(p.th, "Reading folder…").Layout(g)
 	}
 	var children []layout.FlexChild
 	for _, action := range []string{"Stage", "Remove", "Discard", "Restore", "Unstage"} {
-		var paths []string
-		for _, item := range p.folderContents.Files {
-			if slices.Contains(item.ReviewActions(), action) {
-				paths = append(paths, item.Path)
-			}
-		}
+		paths := p.folderPaths[action]
 		if len(paths) == 0 {
 			continue
 		}
@@ -382,6 +416,7 @@ func (p *panel) folderActions(g G, r *replica.Repo, f replica.WorkFile) D {
 		children = append(children, layout.Rigid(func(g G) D {
 			return layout.Inset{Top: 4}.Layout(g, func(g G) D {
 				return p.button(g, "action/"+f.Path+"/"+action, label, func() {
+					p.closeFolderMenu()
 					p.file = ""
 					p.action(func() error { return r.SelectFiles(paths, action) })
 				})

@@ -1,12 +1,14 @@
 package replica
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func makeWorkFolder(t *testing.T, r *Repo, dir string) {
@@ -195,4 +197,40 @@ func TestCheckoutPrunesRemovedNoteParents(t *testing.T) {
 	waitComplete(t, b)
 	wantWorkPathGone(t, b, "notes")
 	wantWorkPathGone(t, a, "notes")
+}
+
+func TestFolderMenuIsolatedFromUnrelatedGitEntries(t *testing.T) {
+	r := sharedTest(t)
+	bad := make([]byte, (8<<20)+1)
+	data := []byte("original")
+	const name = "docs/one.sdr/nested/one.md"
+	must(t, r.db.Commit(map[string]*[]byte{"docs/other/bad.txt": &bad, name: &data}, "test"))
+	putFile(t, r, name, "edited")
+	contents, err := r.FolderContents("docs/one.sdr")
+	must(t, err)
+	if len(contents.Files) != 1 || contents.Files[0].Path != name || contents.Files[0].State != "Changed" {
+		t.Fatal(contents.Files)
+	}
+	must(t, r.SelectFiles([]string{name}, "Stage"))
+	contents, err = r.FolderContents("docs/one.sdr")
+	must(t, err)
+	if len(contents.Files) != 1 || contents.Files[0].Pending != "Stage" {
+		t.Fatal(contents.Files)
+	}
+	must(t, r.SelectFiles([]string{name}, "Unstage"))
+	if _, err = r.FolderContents("docs/other"); err == nil {
+		t.Fatal("expected invalid sibling entry")
+	}
+}
+
+func TestFolderMenuCancelWhileWaiting(t *testing.T) {
+	r := sharedTest(t)
+	r.treeMu.Lock()
+	defer r.treeMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := r.FolderContentsContext(ctx, "docs")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
 }

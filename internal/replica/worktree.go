@@ -2,12 +2,14 @@ package replica
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -138,10 +140,8 @@ func (r *Repo) snapshotProgress(report func(int, int)) (treeSnapshot, error) {
 func (r *Repo) readSnapshot(dir *string, report func(int, int)) (s treeSnapshot, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s.mimePolicy = r.mimePolicy
-	s.choices = r.choices
 	if dir != nil {
-		s.entries, s.folders, err = r.db.Directory(*dir)
+		s.entries, s.folders, err = r.db.Directory(r.ctx, "HEAD", *dir)
 	} else {
 		s.head, err = r.db.Ref("HEAD")
 		if err != nil {
@@ -152,12 +152,18 @@ func (r *Repo) readSnapshot(dir *string, report func(int, int)) (s treeSnapshot,
 	if err != nil {
 		return
 	}
-	s.drafts = make(map[string]Draft, len(r.drafts))
-	for p, d := range r.drafts {
-		s.drafts[p] = d
-	}
-	s.previous, err = r.checkoutBaseline()
+	err = r.localSnapshotLocked(&s)
 	return
+}
+
+// Called under treeMu and mu. Choices and drafts are replaced on edit.
+func (r *Repo) localSnapshotLocked(s *treeSnapshot) error {
+	s.mimePolicy = r.mimePolicy
+	s.choices = r.choices
+	s.drafts = maps.Clone(r.drafts)
+	var err error
+	s.previous, err = r.checkoutBaseline()
+	return err
 }
 
 func (r *Repo) checkoutBaseline() (map[string]string, error) {
@@ -322,7 +328,7 @@ func (r *Repo) Browse(dir string) ([]WorkFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.browse(root, dir)
+	rows, err := s.browse(root, dir, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -387,13 +393,21 @@ func (s treeSnapshot) directoryItems(root *os.Root, dir string) (map[string]Work
 	return items, nil
 }
 
-func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
+func (s treeSnapshot) browse(root *os.Root, dir string, scan *reviewScan, buf []byte) ([]WorkFile, error) {
 	items, err := s.directoryItems(root, dir)
 	if err != nil {
 		return nil, err
 	}
 	var out []WorkFile
 	for _, f := range items {
+		if scan != nil {
+			if err := scan.check(); err != nil {
+				return nil, err
+			}
+			if !f.Directory {
+				scan.files++
+			}
+		}
 		if c, selected := s.choices[f.Path]; selected {
 			preview, err := s.reviewFile(f.Path, c.Observed.Hash)
 			if err != nil {
@@ -405,7 +419,13 @@ func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
 		if !f.Directory {
 			var id string
 			if _, tracked := s.entries[f.Path]; tracked || s.drafts[f.Path].Staged || strings.HasPrefix(s.previous[f.Path], retiredPrefix) {
-				id, err = diskID(root, f.Path)
+				if scan != nil {
+					var o observation
+					o, err = scan.observe(root, f.Path, buf)
+					id = o.Hash
+				} else {
+					id, err = diskID(root, f.Path)
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -434,26 +454,64 @@ type FolderContents struct {
 }
 
 func (r *Repo) FolderContents(dir string) (*FolderContents, error) {
+	return r.FolderContentsContext(r.ctx, dir)
+}
+
+// Pin the Git revision and review state, then release the working tree
+// before walking the subtree. SelectFiles checks the paths again on tap.
+func (r *Repo) folderSnapshot(ctx context.Context) (s treeSnapshot, err error) {
+	if err = r.lockReview(ctx, "Folder actions"); err != nil {
+		return
+	}
+	defer r.treeMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err = ctx.Err(); err != nil {
+		return
+	}
+	s.head, err = r.db.Ref("HEAD")
+	if err == nil {
+		err = r.localSnapshotLocked(&s)
+	}
+	return
+}
+
+func (r *Repo) FolderContentsContext(ctx context.Context, dir string) (*FolderContents, error) {
 	if !workFolderPath(dir) {
 		return nil, errors.New("choose a repository folder")
 	}
-	r.treeMu.Lock()
-	defer r.treeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s, err := r.folderSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
 	root, err := os.OpenRoot(r.Folder)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	s, err := r.snapshot()
-	if err != nil {
-		return nil, err
-	}
+	scan := reviewScan{ctx: ctx, repo: r, phase: "Folder actions", siblings: true, nextReport: time.Now().Add(5 * time.Second)}
+	defer scan.closeParent()
+	buf := make([]byte, chunkSize)
 	var contents FolderContents
 	queue := []string{dir}
 	for len(queue) > 0 {
 		dir = queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
-		rows, err := s.browse(root, dir)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if s.head != "" {
+			r.mu.Lock()
+			s.entries, s.folders, err = r.db.Directory(ctx, s.head, dir)
+			r.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+		}
+		rows, err := s.browse(root, dir, &scan, buf)
 		if err != nil {
 			return nil, err
 		}

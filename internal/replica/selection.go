@@ -105,7 +105,18 @@ func (r *Repo) SelectFiles(paths []string, action string) error {
 		return err
 	}
 	defer root.Close()
-	s, err := r.snapshot()
+	for _, p := range paths {
+		if !safePath(p) {
+			return fmt.Errorf("invalid file path %q", p)
+		}
+	}
+	var s treeSnapshot
+	r.mu.Lock()
+	s.entries, err = r.db.SelectedEntries(paths)
+	if err == nil {
+		err = r.localSnapshotLocked(&s)
+	}
+	r.mu.Unlock()
 	if err != nil {
 		return err
 	}

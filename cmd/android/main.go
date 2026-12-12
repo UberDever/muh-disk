@@ -66,7 +66,8 @@ type panel struct {
 	th                                   *material.Theme
 	volume, attachRoot, browseDir, file  string
 	browseRows                           []replica.WorkFile
-	folderContents                       *replica.FolderContents
+	folderPaths                          map[string][]string
+	cancelFolder                         func()
 	browseSeq                            uint64
 	browseLoading, browseFailed          bool
 	sessionPeers                         map[string]*widget.Bool
@@ -260,6 +261,7 @@ func (p *panel) goTo(page string) {
 	p.browseSeq++
 	p.browseLoading, p.browseFailed = false, false
 	p.transferView = nil
+	p.closeFolderMenu()
 	p.file = ""
 	p.confirm = ""
 	p.rows = nil
@@ -286,6 +288,7 @@ func (p *panel) back() {
 		return
 	}
 	if p.file != "" {
+		p.closeFolderMenu()
 		p.file = ""
 		p.win.Invalidate()
 		return

@@ -8,6 +8,7 @@ package gitdb
 */
 import "C"
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -291,10 +292,10 @@ func readEntry(r *C.git_repository, id *C.git_oid) ([]byte, error) {
 
 // Directory reads one tree directly. Building a Git index would expand
 // every subtree, even when Browse only needs the names of those folders.
-func (d DB) Directory(dir string) (files map[string][]byte, folders []string, err error) {
+func (d DB) Directory(ctx context.Context, ref, dir string) (files map[string][]byte, folders []string, err error) {
 	files = map[string][]byte{}
 	err = d.with(false, func(r *C.git_repository) error {
-		head, e := lookup(r, "HEAD")
+		head, e := lookup(r, ref)
 		if e != nil || head == nil {
 			return e
 		}
@@ -330,6 +331,9 @@ func (d DB) Directory(dir string) (files map[string][]byte, folders []string, er
 		}
 		total := C.git_tree_entrycount(tree)
 		for i := C.size_t(0); i < total; i++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			entry := C.git_tree_entry_byindex(tree, i)
 			name := prefix + C.GoString(C.git_tree_entry_name(entry))
 			switch C.git_tree_entry_filemode(entry) {
@@ -348,6 +352,53 @@ func (d DB) Directory(dir string) (files map[string][]byte, folders []string, er
 		return nil
 	})
 	return
+}
+
+// SelectedEntries reads exactly the paths needed to validate a selection.
+// Absence from the tree is normal for new files.
+func (d DB) SelectedEntries(paths []string) (map[string][]byte, error) {
+	files := make(map[string][]byte, len(paths))
+	err := d.with(false, func(r *C.git_repository) error {
+		head, e := lookup(r, "HEAD")
+		if e != nil || head == nil {
+			return e
+		}
+		defer C.git_commit_free(head)
+		var tree *C.git_tree
+		if e = check(C.git_commit_tree(&tree, head)); e != nil {
+			return e
+		}
+		defer C.git_tree_free(tree)
+		for _, name := range paths {
+			p, free := str(name)
+			var entry *C.git_tree_entry
+			rc := C.git_tree_entry_bypath(&entry, tree, p)
+			free()
+			if rc == C.GIT_ENOTFOUND {
+				continue
+			}
+			if err := check(rc); err != nil {
+				return err
+			}
+			mode := C.git_tree_entry_filemode(entry)
+			if mode == C.GIT_FILEMODE_TREE {
+				C.git_tree_entry_free(entry)
+				continue
+			}
+			if mode != C.GIT_FILEMODE_BLOB {
+				C.git_tree_entry_free(entry)
+				return errors.New("unsupported Git entry")
+			}
+			data, err := readEntry(r, C.git_tree_entry_id(entry))
+			C.git_tree_entry_free(entry)
+			if err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			files[name] = data
+		}
+		return nil
+	})
+	return files, err
 }
 
 // PreviousEntries returns the last recorded value of each currently absent
