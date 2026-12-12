@@ -108,7 +108,7 @@ func (t *siblingTemp) install(root *os.Root, p, expected string) error {
 	}
 	base := path.Base(p)
 	if expected == "" {
-		if err := renameExclusive(t.dir, t.name, base); err != nil {
+		if err := publishSharedFile(t.dir, t.name, base); err != nil {
 			return err
 		}
 	} else {
