@@ -58,6 +58,9 @@ type panel struct {
 	exporting                            bool
 	peer                                 replica.Peer
 	transferView                         []replica.Transfer
+	transferSort, transferGroup          int
+	transferRowsCache                    []layout.Widget
+	transferKeys                         []string
 	mergeEditors                         map[string]*widget.Editor
 	mergePeer                            map[string]string
 	detached                             replica.InactiveRegistrations
@@ -68,6 +71,7 @@ type panel struct {
 	browseRows                           []replica.WorkFile
 	folderPaths                          map[string][]string
 	cancelFolder                         func()
+	cancelBrowse                         func()
 	browseSeq                            uint64
 	browseLoading, browseFailed          bool
 	sessionPeers                         map[string]*widget.Bool
@@ -112,6 +116,7 @@ func run(w *app.Window) error {
 	// Batch log redraws without calling into Android while a replica holds a lock.
 	wake, stop := make(chan struct{}, 1), make(chan struct{})
 	defer close(stop)
+	defer p.stopBrowse()
 	p.journal.SetNotify(func() {
 		select {
 		case wake <- struct{}{}:
@@ -258,9 +263,11 @@ func (p *panel) goTo(page string) {
 	p.mergePeer = map[string]string{}
 	prior := p.page
 	p.page = page
-	p.browseSeq++
+	p.stopBrowse()
 	p.browseLoading, p.browseFailed = false, false
 	p.transferView = nil
+	p.transferRowsCache = nil
+	p.transferKeys = nil
 	p.closeFolderMenu()
 	p.file = ""
 	p.confirm = ""

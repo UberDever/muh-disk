@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/UberDever/muh-disk/internal/gitdb"
 	"io"
 	"math/big"
 	"net"
@@ -23,6 +22,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/UberDever/muh-disk/internal/gitdb"
 )
 
 func (r *Repo) loadIdentity(registered bool) error {
@@ -119,7 +120,11 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		var e error
 		if id != "" && id != q.Header.Get("Muh-Head") {
 			r.mu.Lock()
-			id, pack, e = r.db.Pack()
+			var bases []string
+			if q.Header.Get("Muh-Incremental") == "1" {
+				bases = append([]string{q.Header.Get("Muh-Head")}, strings.Fields(q.Header.Get("Muh-Bases"))...)
+			}
+			id, pack, e = r.db.PackSince("HEAD", bases)
 			r.mu.Unlock()
 		}
 		if e != nil {
@@ -212,6 +217,12 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		}
 	})
 	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		// A peer can be unpaired while a TLS connection is idle.
+		id := clientID(q)
+		if !slices.ContainsFunc(r.configView.Load().Peers, func(p Peer) bool { return p.ID == id }) {
+			http.Error(w, "unpaired peer", http.StatusForbidden)
+			return
+		}
 		sig := r.wireSignature(q.URL.Path)
 		w.Header().Set("Muh-MIME", sig)
 		if q.Header.Get("Muh-MIME") != sig {
@@ -251,6 +262,20 @@ func (r *Repo) request(ctx context.Context, p Peer, method, endpoint, id string,
 	return b, header.Get("Muh-Head"), err
 }
 
+// Only a single sequential blob stream owns this pool. A route change
+// invalidates every connection, including a dial still in flight.
+type blockPoolKey struct{}
+type blockTransport struct {
+	live context.Context
+	tr   *http.Transport
+}
+type blockPool map[Peer]blockTransport
+
+func (pool blockPool) close() {
+	for _, c := range pool {
+		c.tr.CloseIdleConnections()
+	}
+}
 func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string, body []byte, max int64) ([]byte, http.Header, error) {
 	cfg := &tls.Config{Certificates: []tls.Certificate{r.cert}, MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, VerifyConnection: func(s tls.ConnectionState) error {
 		if len(s.PeerCertificates) != 1 || digest(s.PeerCertificates[0].Raw) != p.ID {
@@ -262,17 +287,37 @@ func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string
 	if route.handle == 0 {
 		return nil, nil, errors.New(route.problem)
 	}
+	stream := ctx
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	expire := context.AfterFunc(live, func() {
 		cancel(errors.New("Wi-Fi changed during sync. Check the peer’s current invitation and retry on the same Wi-Fi"))
 	})
 	defer expire()
-	tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true, DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
-		// This transport serves just this request. Bind even a pending DNS lookup to its lifetime.
-		return r.network.dial(ctx, route, addr)
-	}}
-	defer tr.CloseIdleConnections()
+	pool, _ := ctx.Value(blockPoolKey{}).(blockPool)
+	cached := pool[p]
+	tr := cached.tr
+	if tr == nil || live != cached.live {
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+		tr = &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: pool == nil, IdleConnTimeout: 15 * time.Second, MaxIdleConnsPerHost: 1,
+			DialContext: func(dialCtx context.Context, _, addr string) (net.Conn, error) {
+				// net/http detaches dials from request cancellation.
+				dial, stop := context.WithCancel(dialCtx)
+				defer stop()
+				cancelRoute := context.AfterFunc(live, stop)
+				defer cancelRoute()
+				cancelStream := context.AfterFunc(stream, stop)
+				defer cancelStream()
+				return r.network.dial(dial, route, addr)
+			}}
+		if pool == nil {
+			defer tr.CloseIdleConnections()
+		} else {
+			pool[p] = blockTransport{live, tr}
+		}
+	}
 	client := http.Client{Transport: tr, Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	base := url.URL{Scheme: "https", Host: p.Address}
 	q, e := http.NewRequestWithContext(ctx, method, base.String()+endpoint, bytes.NewReader(body))
@@ -280,6 +325,14 @@ func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string
 		return nil, nil, e
 	}
 	q.Header.Set("Muh-Head", id)
+	if method == "GET" && endpoint == "/v3/head" && id != "" {
+		q.Header.Set("Muh-Incremental", "1")
+		bases, err := r.db.RecentBases(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		q.Header.Set("Muh-Bases", strings.Join(bases, " "))
+	}
 	q.Header.Set("Muh-MIME", r.wireSignature(q.URL.Path))
 	metadata := strings.HasPrefix(endpoint, "/v3/")
 	if metadata {
@@ -314,19 +367,31 @@ func (r *Repo) importChecked(id string, pack []byte) error {
 	if e := r.db.Import(id, pack); e != nil {
 		return e
 	}
-	files, e := r.db.Entries(id)
-	if e != nil {
-		return e
+	// Full mode and path validation still applies. Read bodies only when
+	// their identity differs from the already accepted entry at that path.
+	trusted := map[string]gitdb.ObjectID{}
+	if err := r.db.Walk("HEAD", nil, func(p string, oid gitdb.ObjectID, _ func() ([]byte, error)) error {
+		trusted[p] = oid
+		return nil
+	}); err != nil {
+		return err
 	}
-	for p, b := range files {
+	return r.db.Walk(id, nil, func(p string, oid gitdb.ObjectID, read func() ([]byte, error)) error {
 		if !safePath(p) {
 			return errors.New("invalid peer path")
+		}
+		if old, ok := trusted[p]; ok && old == oid {
+			return nil
+		}
+		b, e := read()
+		if e != nil {
+			return e
 		}
 		if _, _, err := r.parseNode(p, b); err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 func (r *Repo) CommitSync(peers []Peer) error {
 	if !r.session.TryLock() {
@@ -500,9 +565,6 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 			publish = append(publish, p)
 		}
 	}
-	if e == nil && len(publish) > 0 && id != "" {
-		id, pack, e = r.db.Pack()
-	}
 	r.mu.Unlock()
 	if e != nil {
 		return matched, errors.Join(append(problems, e)...)
@@ -510,7 +572,17 @@ func (r *Repo) sync(ctx context.Context, peers []Peer, bestEffort bool) (matched
 	if id == "" {
 		return matched, errors.Join(problems...)
 	}
-	for _, p := range publish {
+	// Group identical histories and keep at most one outbound pack.
+	slices.SortStableFunc(publish, func(a, b Peer) int { return strings.Compare(seen[a.ID], seen[b.ID]) })
+	var previous string
+	for i, p := range publish {
+		if i == 0 || previous != seen[p.ID] {
+			previous = seen[p.ID]
+			_, pack, e = r.db.PackSince(id, []string{previous})
+			if e != nil {
+				return matched, errors.Join(append(problems, e)...)
+			}
+		}
 		r.event("info", fmt.Sprintf("Serving Git HEAD %.8s to %s · %d metadata bytes", id, p.Label(), len(pack)))
 		if e = r.publishHead(ctx, p, id, pack); e != nil {
 			e = fmt.Errorf("local HEAD %.8s, publish to %s: %w", id, p.Label(), e)
@@ -543,11 +615,11 @@ func (r *Repo) NoteVersions(p string) (string, string, error) {
 	if _, blob := r.FileType(p); blob {
 		return "", "", errors.New("select a note")
 	}
-	a, e := r.db.Entries("HEAD")
+	a, e := r.db.SelectedEntries([]string{p})
 	if e != nil {
 		return "", "", e
 	}
-	b, e := r.db.Entries(r.conflict)
+	b, e := r.db.SelectedAt(r.conflict, []string{p})
 	if e == nil && (!utf8.Valid(a[p]) || !utf8.Valid(b[p]) || bytes.IndexByte(a[p], 0) >= 0 || bytes.IndexByte(b[p], 0) >= 0) {
 		return "", "", errors.New("binary conflict: choose a replica version")
 	}

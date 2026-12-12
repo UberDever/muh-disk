@@ -94,6 +94,9 @@ func putBlock(dir string, b []byte) (string, error) {
 
 const manifestLimit = 8 << 20
 
+// Raw SHA-256 CID (59 characters), two quotes and a separator.
+const maxBlobSize = ((manifestLimit - 1) / 62) * chunkSize
+
 // The wire manifest is the same JSON array of raw CIDs used by preview 4.
 // Shared folders only hash chunks. A private legacy replica also saves them.
 func (r mimePolicy) describeBlob(p string, src io.Reader, legacyBlocks string) (Node, []byte, error) {

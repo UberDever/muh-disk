@@ -329,7 +329,7 @@ func (r *Repo) addShared(p string, src io.Reader) error {
 		return err
 	}
 	if previous != id {
-		baseline, err := r.checkoutBaseline()
+		baseline, err := r.baselineView()
 		if err != nil {
 			return err
 		}
@@ -391,7 +391,7 @@ func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, 
 	if head == checkpoint && previous == n.SHA256 && r.index.residentSince(p, n) != 0 {
 		return true, nil
 	}
-	current, err := diskID(root, p)
+	current, err := r.checkoutDigest(root, p, n)
 	if err != nil && !errors.Is(err, errFileType) {
 		return false, err
 	}
@@ -458,7 +458,7 @@ func (r *Repo) receiveShared(ctx context.Context, j *task, peers []Peer, progres
 		return err
 	}
 	defer root.Close()
-	baseline, err := r.checkoutBaseline()
+	baseline, err := r.baselineView()
 	if err != nil {
 		return err
 	}

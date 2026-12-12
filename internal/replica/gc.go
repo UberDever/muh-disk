@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
+
 	"strings"
 
 	"github.com/UberDever/muh-disk/internal/gitdb"
@@ -73,10 +73,6 @@ func (r *Repo) CollectGarbage() (err error) {
 		waiting = "Kept completed blobs until sync finishes"
 		return nil
 	}
-	entries, err := r.db.Entries("HEAD")
-	if err != nil {
-		return err
-	}
 	private, err := os.OpenRoot(r.Root)
 	if err != nil {
 		return err
@@ -94,7 +90,7 @@ func (r *Repo) CollectGarbage() (err error) {
 		return err
 	}
 	defer closeGCCaches(caches)
-	live, err := r.gcReachable(work, caches, entries, baseline)
+	live, err := r.gcReachable(work, caches, baseline)
 	if err != nil {
 		return err
 	}
@@ -152,7 +148,7 @@ func (r *Repo) collectRetired(root *os.Root, baseline map[string]string, live gc
 		changed = true
 	}
 	if changed {
-		if err := writeJSON(filepath.Join(r.Root, "checkout.json"), baseline); err != nil {
+		if err := r.saveBaseline(baseline); err != nil {
 			return err
 		}
 		r.revision.Add(1)

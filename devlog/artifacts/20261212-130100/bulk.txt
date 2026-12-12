@@ -1,0 +1,8 @@
+=== RUN   TestSharedFolderBulkSync
+    sync_feedback_test.go:150: stage 1.225111362s
+    sync_feedback_test.go:153: commit and publish 549.461153ms
+    sync_feedback_test.go:156: repeat sync 12.539804ms
+    sync_feedback_test.go:175: verified all 157 files and 209715200 bytes
+--- PASS: TestSharedFolderBulkSync (6.97s)
+PASS
+ok  	github.com/UberDever/muh-disk/internal/replica	6.983s

@@ -246,7 +246,22 @@ func (d DB) Entries(ref string) (map[string][]byte, error) {
 
 func (d DB) EntriesProgress(ref string, progress func(done, total int)) (files map[string][]byte, err error) {
 	files = map[string][]byte{}
-	err = d.with(false, func(r *C.git_repository) error {
+	err = d.Walk(ref, progress, func(p string, _ ObjectID, read func() ([]byte, error)) error {
+		data, e := read()
+		if e == nil {
+			files[p] = data
+		}
+		return e
+	})
+	return
+}
+
+type ObjectID [20]byte
+
+// Walk reads the index once. read is valid only during the callback.
+// Structural checks need only names. Full audits can discard each body in turn.
+func (d DB) Walk(ref string, progress func(int, int), visit func(string, ObjectID, func() ([]byte, error)) error) error {
+	return d.with(false, func(r *C.git_repository) error {
 		head, e := lookup(r, ref)
 		if e != nil || head == nil {
 			return e
@@ -263,18 +278,16 @@ func (d DB) EntriesProgress(ref string, progress func(done, total int)) (files m
 			if entry.mode != C.GIT_FILEMODE_BLOB {
 				return errors.New("unsupported Git entry")
 			}
-			data, err := readEntry(r, &entry.id)
-			if err != nil {
+			id := *(*ObjectID)(unsafe.Pointer(&entry.id))
+			if err := visit(C.GoString(entry.path), id, func() ([]byte, error) { return readEntry(r, &entry.id) }); err != nil {
 				return err
 			}
-			files[C.GoString(entry.path)] = data
 			if progress != nil {
 				progress(int(i)+1, int(total))
 			}
 		}
 		return nil
 	})
-	return
 }
 
 func readEntry(r *C.git_repository, id *C.git_oid) ([]byte, error) {
@@ -293,6 +306,12 @@ func readEntry(r *C.git_repository, id *C.git_oid) ([]byte, error) {
 // Directory reads one tree directly. Building a Git index would expand
 // every subtree, even when Browse only needs the names of those folders.
 func (d DB) Directory(ctx context.Context, ref, dir string) (files map[string][]byte, folders []string, err error) {
+	return d.directory(ctx, ref, dir, true)
+}
+func (d DB) DirectoryNames(ctx context.Context, ref, dir string) (map[string][]byte, []string, error) {
+	return d.directory(ctx, ref, dir, false)
+}
+func (d DB) directory(ctx context.Context, ref, dir string, bodies bool) (files map[string][]byte, folders []string, err error) {
 	files = map[string][]byte{}
 	err = d.with(false, func(r *C.git_repository) error {
 		head, e := lookup(r, ref)
@@ -340,6 +359,10 @@ func (d DB) Directory(ctx context.Context, ref, dir string) (files map[string][]
 			case C.GIT_FILEMODE_TREE:
 				folders = append(folders, name)
 			case C.GIT_FILEMODE_BLOB:
+				if !bodies {
+					files[name] = nil
+					continue
+				}
 				data, err := readEntry(r, C.git_tree_entry_id(entry))
 				if err != nil {
 					return fmt.Errorf("%s: %w", name, err)
@@ -357,9 +380,12 @@ func (d DB) Directory(ctx context.Context, ref, dir string) (files map[string][]
 // SelectedEntries reads exactly the paths needed to validate a selection.
 // Absence from the tree is normal for new files.
 func (d DB) SelectedEntries(paths []string) (map[string][]byte, error) {
+	return d.SelectedAt("HEAD", paths)
+}
+func (d DB) SelectedAt(ref string, paths []string) (map[string][]byte, error) {
 	files := make(map[string][]byte, len(paths))
 	err := d.with(false, func(r *C.git_repository) error {
-		head, e := lookup(r, "HEAD")
+		head, e := lookup(r, ref)
 		if e != nil || head == nil {
 			return e
 		}
@@ -468,34 +494,92 @@ func previousEntriesInTree(r *C.git_repository, tree *C.git_tree, pending map[st
 	}
 	return nil
 }
-func (d DB) Pack() (id string, pack []byte, err error) {
+func (d DB) Pack() (string, []byte, error) { return d.PackSince("HEAD", nil) }
+
+// RecentBases offers a bounded first-parent history when two peers have
+// diverged. Always send full object IDs, never peer-supplied revspecs.
+func (d DB) RecentBases(tip string) (ids []string, err error) {
+	if !commitID(tip) {
+		return nil, nil
+	}
 	err = d.with(false, func(r *C.git_repository) error {
-		c, e := lookup(r, "HEAD")
+		c, e := lookup(r, tip)
+		if e != nil || c == nil {
+			return e
+		}
+		defer func() { C.git_commit_free(c) }()
+		for len(ids) < 8 && C.git_commit_parentcount(c) > 0 {
+			var parent *C.git_commit
+			if e = check(C.git_commit_parent(&parent, c, 0)); e != nil {
+				return e
+			}
+			C.git_commit_free(c)
+			c = parent
+			ids = append(ids, oid(C.git_commit_id(c)))
+		}
+		return nil
+	})
+	return
+}
+
+func commitID(s string) bool { return len(s) == 40 && strings.Trim(s, "0123456789abcdef") == "" }
+
+// PackSince excludes objects reachable from a commit the receiver has.
+// A nil pack for a nonempty tip means the receiver already has that history.
+func (d DB) PackSince(ref string, have []string) (id string, pack []byte, err error) {
+	err = d.with(false, func(r *C.git_repository) error {
+		c, e := lookup(r, ref)
 		if e != nil || c == nil {
 			return e
 		}
 		defer C.git_commit_free(c)
+		id = oid(C.git_commit_id(c))
+		var base *C.git_commit
+		for _, candidate := range have[:min(len(have), 9)] {
+			if !commitID(candidate) {
+				continue
+			}
+			base, e = lookup(r, candidate)
+			if e != nil {
+				return e
+			}
+			if base != nil {
+				defer C.git_commit_free(base)
+				if candidate == id {
+					return nil
+				}
+				ahead := C.git_graph_descendant_of(r, C.git_commit_id(base), C.git_commit_id(c))
+				if e = check(ahead); e != nil {
+					return e
+				}
+				if ahead == 1 {
+					return nil
+				}
+				break
+			}
+		}
 		var buf C.git_buf
 		defer C.git_buf_dispose(&buf)
-		if e = check(C.md_pack(&buf, r, c)); e != nil {
+		if e = check(C.md_pack(&buf, r, c, base)); e != nil {
 			return e
 		}
 		if buf.size > 128<<20 {
 			return errors.New("metadata pack exceeds 128 MiB")
 		}
-		id = oid(C.git_commit_id(c))
 		pack = C.GoBytes(unsafe.Pointer(buf.ptr), C.int(buf.size))
 		return nil
 	})
 	return
 }
 func (d DB) Import(id string, pack []byte) error {
-	if len(id) != 40 || strings.Trim(id, "0123456789abcdef") != "" {
+	if !commitID(id) {
 		return errors.New("invalid peer commit ID")
 	}
 	return d.with(false, func(r *C.git_repository) error {
-		if e := check(C.md_unpack(r, unsafe.Pointer(unsafe.SliceData(pack)), C.size_t(len(pack)))); e != nil {
-			return e
+		if len(pack) > 0 {
+			if e := check(C.md_unpack(r, unsafe.Pointer(unsafe.SliceData(pack)), C.size_t(len(pack)))); e != nil {
+				return e
+			}
 		}
 		c, e := lookup(r, id)
 		if e != nil {

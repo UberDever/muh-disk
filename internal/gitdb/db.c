@@ -37,7 +37,7 @@ int md_commit(git_oid *id, git_repository *r, git_index *idx, const char *name,
   git_tree_free(tree);
   return rc;
 }
-int md_pack(git_buf *buf, git_repository *r, git_commit *c) {
+int md_pack(git_buf *buf, git_repository *r, git_commit *c, git_commit *base) {
   git_packbuilder *pb = NULL;
   git_revwalk *walk = NULL;
   int rc = git_packbuilder_new(&pb, r);
@@ -45,6 +45,8 @@ int md_pack(git_buf *buf, git_repository *r, git_commit *c) {
     rc = git_revwalk_new(&walk, r);
   if (!rc)
     rc = git_revwalk_push(walk, git_commit_id(c));
+  if (!rc && base)
+    rc = git_revwalk_hide(walk, git_commit_id(base));
   if (!rc)
     rc = git_packbuilder_insert_walk(pb, walk);
   if (!rc)

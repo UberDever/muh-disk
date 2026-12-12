@@ -4,6 +4,7 @@ package replica
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -33,11 +34,11 @@ func rmdirWorkFolder(root *os.Root, dir string) error {
 }
 
 func (s *reviewScan) openSibling(root *os.Root, p string) (*os.File, error) {
-	return openRegular(root, p)
+	return openRegularPortable(root, p)
 }
 
 func (s *reviewScan) checkSibling(root *os.Root, p string, size int64) error {
-	f, err := openRegular(root, p)
+	f, err := openRegularPortable(root, p)
 	if err != nil {
 		return err
 	}
@@ -50,4 +51,27 @@ func (s *reviewScan) checkSibling(root *os.Root, p string, size int64) error {
 		return fs.ErrInvalid
 	}
 	return nil
+}
+
+func openRegularPortable(root *os.Root, p string) (*os.File, error) {
+	if !safePath(p) {
+		return nil, fmt.Errorf("invalid file path %q", p)
+	}
+	for d := path.Dir(p); d != "."; d = path.Dir(d) {
+		info, err := root.Lstat(d)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("%s: %w", d, errFileType)
+		}
+	}
+	st, err := root.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", p, errFileType)
+	}
+	return root.Open(p)
 }

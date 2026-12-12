@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/UberDever/muh-disk/internal/gitdb"
 	"github.com/ipfs/go-cid"
 	mh "github.com/multiformats/go-multihash"
 )
@@ -66,7 +67,7 @@ type gcReachable struct {
 	paths, files, blocks map[string]bool
 }
 
-func (r *Repo) gcReachable(work *os.Root, caches []gcCache, entries map[string][]byte, baseline map[string]string) (gcReachable, error) {
+func (r *Repo) gcReachable(work *os.Root, caches []gcCache, baseline map[string]string) (gcReachable, error) {
 	live := gcReachable{map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	manifests := make(map[string]bool)
 	markChunks := false
@@ -102,11 +103,16 @@ func (r *Repo) gcReachable(work *os.Root, caches []gcCache, entries map[string][
 		}
 		return nil
 	}
-	for p, data := range entries {
-		live.paths[p] = true
-		if err := mark(p, data); err != nil {
-			return live, err
+	err := r.db.Walk("HEAD", nil, func(p string, _ gitdb.ObjectID, read func() ([]byte, error)) error {
+		data, e := read()
+		if e != nil {
+			return e
 		}
+		live.paths[p] = true
+		return mark(p, data)
+	})
+	if err != nil {
+		return live, err
 	}
 	for p, d := range r.drafts {
 		live.paths[p] = true

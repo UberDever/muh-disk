@@ -261,11 +261,10 @@ func (x *blockIndex) lookup(id string) ([]byte, []location) {
 	for _, f := range x.manifests[id] {
 		return f.Raw, nil
 	}
-	var out []location
 	for l := range x.chunks[id] {
-		out = append(out, l)
+		return nil, []location{l}
 	}
-	return nil, out
+	return nil, nil
 }
 
 // Unlike a single read, GC needs to consider both ways this CID can be
@@ -315,7 +314,9 @@ func (r *Repo) localBlock(id string, limit int64) ([]byte, error) {
 				return nil, err
 			}
 			defer root.Close()
-			for _, at := range offsets {
+			for i := 0; i < len(offsets); i++ {
+				at := offsets[i]
+
 				if at.size > limit {
 					continue
 				}
@@ -330,6 +331,15 @@ func (r *Repo) localBlock(id string, limit int64) ([]byte, error) {
 					if f, err := os.Open(filepath.Join(store, "files", at.hash)); err == nil {
 						if b := readChunk(f, at, id); b != nil {
 							return b, nil
+						}
+					}
+				}
+				// Materialize other locations only after the first failed.
+				if i == 0 {
+					_, all := r.index.sources(id)
+					for _, other := range all {
+						if other != at {
+							offsets = append(offsets, other)
 						}
 					}
 				}

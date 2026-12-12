@@ -1,0 +1,34 @@
+=== RUN   TestAudit35
+    audit36_test.go:23: dirs 10 14.674784ms alloc 5.52 MiB
+    audit36_test.go:23: dirs 100 25.923124ms alloc 5.09 MiB
+    audit36_test.go:23: dirs 1000 14.840063ms alloc 4.57 MiB
+    audit36_test.go:23: dirs 3000 59.857366ms alloc 5.93 MiB
+    audit36_test.go:23: 1000 opens depth 1 18.088704ms alloc 0.75 MiB
+    audit36_test.go:23: 1000 opens depth 5 15.888495ms alloc 1.59 MiB
+    audit36_test.go:23: 1000 opens depth 20 116.467402ms alloc 5.28 MiB
+    audit36_test.go:23: 1000 opens depth 50 148.127477ms alloc 15.18 MiB
+    audit36_test.go:23: 10 empty browse 0 13.486181ms alloc 0.01 MiB
+    audit36_test.go:23: 10 empty browse 11249 1.034801ms alloc 0.02 MiB
+    audit36_test.go:23: 10 empty browse 100000 1.298921ms alloc 0.02 MiB
+    audit36_test.go:82: first names 1 622.874µs
+    audit36_test.go:23: 5 browse MiB 1 7.612932ms alloc 1.29 MiB
+    audit36_test.go:82: first names 128 378.028µs
+    audit36_test.go:23: 5 browse MiB 128 521.945282ms alloc 1.30 MiB
+    audit36_test.go:94: CID length 59
+    audit36_test.go:101: pack bytes 1049977
+    audit36_test.go:23: pack 1 39.665121ms alloc 1.01 MiB
+    audit36_test.go:101: pack bytes 16786995
+    audit36_test.go:23: pack 16 8.060011435s alloc 16.02 MiB
+--- PASS: TestAudit35 (10.64s)
+=== RUN   TestAuditContention
+    audit36_test.go:128: root browse 430.042µs
+    audit36_test.go:128: root browse 196.561µs
+    audit36_test.go:128: root browse 342.838µs
+    audit36_test.go:128: root browse 173.375µs
+    audit36_test.go:143: repeat stage 322.722233ms 0
+    audit36_test.go:162: 1000 job snapshot avg 18.25µs alloc 0.00 MiB
+    audit36_test.go:162: 11249 job snapshot avg 848.099µs alloc 0.00 MiB
+    audit36_test.go:162: 50000 job snapshot avg 3.373494ms alloc 0.00 MiB
+--- PASS: TestAuditContention (6.66s)
+PASS
+ok  	github.com/UberDever/muh-disk/internal/replica	17.382s

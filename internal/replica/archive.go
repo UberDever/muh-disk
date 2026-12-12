@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/UberDever/muh-disk/internal/gitdb"
 )
 
 const DefaultArchiveDays = 90
@@ -134,14 +137,28 @@ func (r *Repo) archiveEntries() (map[string][]byte, error) {
 	if r.conflict != "" {
 		return nil, errors.New("resolve the Git conflict before archiving")
 	}
-	entries, err := r.db.Entries("HEAD")
-	for p := range r.drafts {
-		delete(entries, p)
-	}
+	entries := map[string][]byte{}
+	err := r.db.Walk("HEAD", nil, func(p string, _ gitdb.ObjectID, read func() ([]byte, error)) error {
+		if _, draft := r.drafts[p]; draft {
+			return nil
+		}
+		if !safePath(p) {
+			return fmt.Errorf("invalid repository path %q", p)
+		}
+		b, e := read()
+		if e != nil {
+			return e
+		}
+		_, blob, e := r.parseNode(p, b)
+		if blob {
+			entries[p] = b
+		}
+		return e
+	})
 	return entries, err
 }
 
-func (r *Repo) archiveFiles(ctx context.Context, cfg Config, now int64, next *int64) error {
+func (r *Repo) archiveFiles(ctx context.Context, cfg Config, now int64, next *int64) (result error) {
 	entries, err := r.archiveEntries()
 	if err != nil {
 		return err
@@ -156,22 +173,24 @@ func (r *Repo) archiveFiles(ctx context.Context, cfg Config, now int64, next *in
 		return err
 	}
 	defer archive.Close()
-	var paths []string
-	for p := range entries {
-		if !safePath(p) {
-			return fmt.Errorf("invalid repository path %q", p)
-		}
-		if _, blob, err := r.parseNode(p, entries[p]); err != nil {
-			return err
-		} else if blob {
-			paths = append(paths, p)
-		}
-	}
+	paths := slices.Collect(maps.Keys(entries))
 	slices.Sort(paths)
 	cutoff := now - int64(cfg.ArchiveDays)*secondsPerDay
 	verified := make(map[string]archiveCopy)
 	var firstErr error
 	total := 0
+	// Reconcile once even if cancellation leaves earlier batches committed.
+	defer func() {
+		if total == 0 || r.network == nil || r.ctx.Err() != nil {
+			return
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		head, _ := r.Heads()
+		if r.target != head {
+			result = errors.Join(result, r.planPendingLocked())
+		}
+	}()
 	lastBatch := time.Now()
 	commitBatch := func() error {
 		count, err := r.commitArchive(ctx, cfg, cutoff, verified)
@@ -261,7 +280,7 @@ func (r *Repo) commitArchive(ctx context.Context, cfg Config, cutoff int64, veri
 	if err != nil || head == "" {
 		return 0, err
 	}
-	entries, err := r.db.Entries(head)
+	entries, err := r.db.SelectedAt(head, slices.Collect(maps.Keys(verified)))
 	if err != nil {
 		return 0, err
 	}
@@ -320,7 +339,7 @@ func (r *Repo) commitArchive(ctx context.Context, cfg Config, cutoff int64, veri
 	r.event("detail", fmt.Sprintf("Archived %d blobs · %.8s", len(changes), head))
 	// Cold maintenance opens read/write local state only. The next foreground
 	// open reconciles this commit through the usual planning and checkout path.
-	if r.network != nil {
+	if r.network != nil && r.running > 0 {
 		err = r.planLocked()
 	}
 	return len(changes), errors.Join(skipped, err)

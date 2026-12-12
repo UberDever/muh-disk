@@ -129,7 +129,16 @@ func (p *panel) forgetRows(root string, cfg replica.Config) {
 	p.addButton("cancel/"+id, "Cancel", func() { p.confirm = "" })
 }
 
+func (p *panel) stopBrowse() {
+	p.browseSeq++
+	if p.cancelBrowse != nil {
+		p.cancelBrowse()
+		p.cancelBrowse = nil
+	}
+}
+
 func (p *panel) showFolder(dir string) {
+	p.stopBrowse()
 	if dir == "." {
 		dir = ""
 	}
@@ -152,25 +161,56 @@ func (p *panel) browser(r *replica.Repo) {
 		p.browseLoading, p.browseFailed = true, false
 		p.refresh = false
 		p.seenRevision = rev
-		p.browseSeq++
+		p.stopBrowse()
 		seq, dir := p.browseSeq, p.browseDir
+		ctx, cancel := context.WithCancel(context.Background())
+		p.cancelBrowse = cancel
 		go func() {
-			items, err := r.Browse(dir)
-			p.completed <- func() {
-				if seq != p.browseSeq || p.page != "Browse" || p.browseDir != dir {
-					return
+			post := func(apply func()) {
+				select {
+				case <-ctx.Done():
+				case p.completed <- func() {
+					if seq != p.browseSeq || p.page != "Browse" || p.browseDir != dir {
+						return
+					}
+					if rev != r.Revision() {
+						p.browseLoading = false
+						p.refresh = true
+						p.stopBrowse()
+						return
+					}
+					apply()
+				}:
+					p.win.Invalidate()
 				}
+			}
+			preview := func(rows []replica.WorkFile) {
+				post(func() { p.browseRows = rows; p.sortFiles() })
+			}
+			update := func(batch []replica.WorkFile) {
+				post(func() {
+					changed := make(map[string]replica.WorkFile, len(batch))
+					for _, f := range batch {
+						changed[f.Path] = f
+					}
+					for i, f := range p.browseRows {
+						if value, ok := changed[f.Path]; ok {
+							p.browseRows[i] = value
+						}
+					}
+				})
+			}
+			items, err := r.BrowseContext(ctx, dir, preview, update)
+			post(func() {
 				p.browseLoading = false
 				if err != nil {
 					p.browseFailed = true
-					p.browseRows = nil
 					p.log("error", "Browse /"+dir+" · "+err.Error())
 					return
 				}
 				p.browseRows = items
 				p.sortFiles()
-			}
-			p.win.Invalidate()
+			})
 		}()
 	}
 	p.browseToolbar()
@@ -255,7 +295,7 @@ var fileBadges = map[string]struct {
 	code  string
 	color uint32
 }{
-	replica.Present: {"P", 0x206b53}, replica.Removed: {"R", 0x9b3445},
+	replica.Checking: {"…", 0x545e62}, replica.Present: {"P", 0x206b53}, replica.Removed: {"R", 0x9b3445},
 	replica.Unstaged: {"U", 0x296693}, replica.Staged: {"S", 0x6a4997},
 	replica.Waiting: {"W", 0x7d621c}, replica.PendingGC: {"G", 0x566776},
 	"Changed": {"C", 0x915318}, "Changed staged": {"CS", 0x724277},
@@ -280,7 +320,7 @@ func (p *panel) fileBadge(g G, f replica.WorkFile) D {
 
 func (p *panel) fileHeader(g G, r *replica.Repo, f replica.WorkFile) D {
 	b := p.click("file/" + f.Path)
-	if b.Clicked(g) {
+	if b.Clicked(g) && f.State != replica.Checking {
 		switch {
 		case f.Directory:
 			history := b.History()

@@ -10,9 +10,10 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/UberDever/muh-disk/internal/gitdb"
 )
 
 type observation struct {
@@ -29,6 +30,11 @@ func observe(root *os.Root, path string) (observation, error) {
 		return observation{}, err
 	}
 	defer file.Close()
+	if st, e := file.Stat(); e != nil {
+		return observation{}, e
+	} else if st.Size() > maxBlobSize {
+		return observation{}, fmt.Errorf("%s exceeds the 8 MiB blob manifest limit", path)
+	}
 	hash, size, err := fileDigest(file)
 	return observation{hash, size}, err
 }
@@ -159,6 +165,7 @@ func (s treeSnapshot) choose(root *os.Root, p, action string) (choice, error) {
 
 func (r *Repo) setChoices(next map[string]choice) {
 	r.choices = next
+	r.choiceView.Store(&next)
 	r.selectedCount.Store(int64(len(next)))
 	r.revision.Add(1)
 }
@@ -168,6 +175,45 @@ func (r *Repo) ClearSelection() error {
 	defer r.treeMu.Unlock()
 	r.setChoices(nil)
 	return nil
+}
+
+type stageIdentity struct{ content, base string }
+
+// Stage needs digests for comparison, never a copy of every note in memory.
+func (r *Repo) stageSnapshot(ctx context.Context) (s treeSnapshot, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err = r.localSnapshotLocked(&s); err != nil {
+		return
+	}
+	s.entries = map[string][]byte{}
+	s.identities = map[string]stageIdentity{}
+	err = r.db.Walk("HEAD", nil, func(p string, oid gitdb.ObjectID, read func() ([]byte, error)) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.entries[p] = nil
+		if cached, ok := r.checked[p]; ok && cached.oid == oid && cached.node == nil {
+			s.identities[p] = stageIdentity{cached.hash, cached.hash}
+			return nil
+		}
+		b, e := read()
+		if e != nil {
+			return e
+		}
+		n, blob, e := s.parseNode(p, b)
+		if e != nil {
+			return e
+		}
+		base := digest(b)
+		content := base
+		if blob {
+			content = n.SHA256
+		}
+		s.identities[p] = stageIdentity{content, base}
+		return nil
+	})
+	return
 }
 
 func (r *Repo) SelectAll() error {
@@ -225,6 +271,13 @@ func (s *reviewScan) observe(root *os.Root, path string, buf []byte) (observatio
 		return observation{}, err
 	}
 	defer file.Close()
+	if s.phase == "Stage" {
+		if st, e := file.Stat(); e != nil {
+			return observation{}, e
+		} else if st.Size() > maxBlobSize {
+			return observation{}, fmt.Errorf("%s exceeds the 8 MiB blob manifest limit (%d bytes)", path, maxBlobSize)
+		}
+	}
 	h := sha256.New()
 	size, err := io.CopyBuffer(h, reviewReader{file, s}, buf)
 	return observation{hex.EncodeToString(h.Sum(nil)), size}, err
@@ -286,11 +339,12 @@ func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
 		return err
 	}
 	defer root.Close()
-	s, err := r.snapshot()
+	s, err := r.stageSnapshot(ctx)
 	if err != nil {
 		return err
 	}
 	s.choices = nil
+	s.groupPaths()
 	scan := reviewScan{siblings: true, phase: "Stage", ctx: ctx, repo: r, nextReport: start.Add(2 * time.Second)}
 	defer scan.closeParent()
 	buf := make([]byte, chunkSize)
@@ -340,7 +394,7 @@ func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
 					r.event("detail", fmt.Sprintf("Stage as blob · %s · %s · %d bytes", path, typ, o.Size))
 				}
 			}
-			next[path] = choice{action, entryID(s.entries, path), f.State, o, s.drafts[path]}
+			next[path] = choice{action, s.identities[path].base, f.State, o, s.drafts[path]}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -379,11 +433,26 @@ func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err
 		return err
 	}
 	defer root.Close()
-	s, err := r.snapshot()
+	paths := slices.Sorted(maps.Keys(r.choices))
+	var s treeSnapshot
+	r.mu.Lock()
+	s.head, err = r.db.Ref("HEAD")
+	if err == nil {
+		err = r.localSnapshotLocked(&s)
+	}
+	if err == nil {
+		needed := paths
+		for p, d := range r.drafts {
+			if d.Erase != "" {
+				needed = append(needed, p)
+			}
+		}
+		s.entries, err = r.db.SelectedEntries(needed)
+	}
+	r.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	paths := slices.Sorted(maps.Keys(r.choices))
 	if len(paths) == 0 {
 		r.event("result", "Submit · no selections")
 		return nil
@@ -507,6 +576,7 @@ func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var restore bool
 	r.event("result", fmt.Sprintf("Submit · applying %d selections", len(paths)))
 	for _, p := range paths {
 		c := r.choices[p]
@@ -518,10 +588,16 @@ func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err
 			if err := r.invalidateCheckoutLocked(head); err != nil {
 				return err
 			}
-			delete(s.previous, p)
-			if err := writeJSON(filepath.Join(r.Root, "checkout.json"), s.previous); err != nil {
-				return err
+			if !restore {
+				s.previous = maps.Clone(s.previous)
+				restore = true
 			}
+			delete(s.previous, p)
+		}
+	}
+	if restore {
+		if err := r.saveBaseline(s.previous); err != nil {
+			return err
 		}
 	}
 	if err := r.updateDrafts(func(m map[string]Draft) error {
@@ -547,7 +623,9 @@ func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err
 	if err := r.finishPendingRemovals(root, s.entries); err != nil {
 		return err
 	}
-	r.requestCheckout()
+	if r.checkoutPending(r.Heads()) {
+		r.requestCheckout()
+	}
 	r.event("result", fmt.Sprintf("Submitted %d file choices · %s", len(paths), time.Since(start).Round(time.Millisecond)))
 	return nil
 }

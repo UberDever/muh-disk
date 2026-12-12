@@ -2,7 +2,7 @@ package replica
 
 import (
 	"os"
-	"path/filepath"
+
 	"strings"
 )
 
@@ -26,7 +26,7 @@ func (r *Repo) rememberRetired(blobs map[string]string) error {
 	for p, hash := range blobs {
 		baseline[p] = retiredPrefix + hash
 	}
-	return writeJSON(filepath.Join(r.Root, "checkout.json"), baseline)
+	return r.saveBaseline(baseline)
 }
 
 // Preview 6 cleared the checkout digest after a local removal, but retained

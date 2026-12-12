@@ -120,39 +120,29 @@ func (r *Repo) restoreReviewFiles() error {
 
 type treeSnapshot struct {
 	mimePolicy
-	choices  map[string]choice
-	head     string
-	entries  map[string][]byte
-	folders  []string // Direct Git subtrees for a single-folder snapshot.
-	drafts   map[string]Draft
-	previous map[string]string
+	choices    map[string]choice
+	head       string
+	entries    map[string][]byte
+	folders    []string // Direct Git subtrees for a single-folder snapshot.
+	drafts     map[string]Draft
+	byDir      map[string][]string
+	identities map[string]stageIdentity
+	previous   map[string]string
 }
 
-func (r *Repo) snapshot() (treeSnapshot, error) {
-	return r.snapshotProgress(nil)
-}
-
-func (r *Repo) snapshotProgress(report func(int, int)) (treeSnapshot, error) {
-	return r.readSnapshot(nil, report)
-}
-
-// A nil directory requests the full tree. An empty directory selects the root.
-func (r *Repo) readSnapshot(dir *string, report func(int, int)) (s treeSnapshot, err error) {
+func (r *Repo) snapshot() (s treeSnapshot, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if dir != nil {
-		s.entries, s.folders, err = r.db.Directory(r.ctx, "HEAD", *dir)
-	} else {
-		s.head, err = r.db.Ref("HEAD")
-		if err != nil {
-			return
-		}
-		s.entries, err = r.db.EntriesProgress("HEAD", report)
+	s.head, err = r.db.Ref("HEAD")
+	if err != nil {
+		return
 	}
+	s.entries, err = r.db.Entries("HEAD")
 	if err != nil {
 		return
 	}
 	err = r.localSnapshotLocked(&s)
+	s.previous = maps.Clone(s.previous)
 	return
 }
 
@@ -160,19 +150,46 @@ func (r *Repo) readSnapshot(dir *string, report func(int, int)) (s treeSnapshot,
 func (r *Repo) localSnapshotLocked(s *treeSnapshot) error {
 	s.mimePolicy = r.mimePolicy
 	s.choices = r.choices
-	s.drafts = maps.Clone(r.drafts)
+	s.drafts = r.drafts
 	var err error
-	s.previous, err = r.checkoutBaseline()
+	s.previous, err = r.baselineView()
 	return err
 }
 
-func (r *Repo) checkoutBaseline() (map[string]string, error) {
+// Read-only view shared by directory readers and download workers.
+func (r *Repo) baselineView() (map[string]string, error) {
+	r.baselineMu.Lock()
+	defer r.baselineMu.Unlock()
+	if r.baseline != nil {
+		return r.baseline, nil
+	}
 	m := map[string]string{}
 	err := readJSON(filepath.Join(r.Root, "checkout.json"), &m)
-	if os.IsNotExist(err) {
-		err = nil
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
 	}
-	return m, err
+	if m == nil {
+		return nil, errors.New("invalid checkout baseline")
+	}
+	r.baseline = m
+	return m, nil
+}
+
+func (r *Repo) checkoutBaseline() (map[string]string, error) {
+	m, err := r.baselineView()
+	return maps.Clone(m), err
+}
+
+// Writers hold treeMu (or run before startup). Publish only after durable replacement.
+func (r *Repo) saveBaseline(m map[string]string) error {
+	r.baselineMu.Lock()
+	defer r.baselineMu.Unlock()
+	if err := writeJSON(filepath.Join(r.Root, "checkout.json"), m); err != nil {
+		r.baseline = nil
+		return err
+	}
+	r.baseline = maps.Clone(m)
+	return nil
 }
 
 // Recognize a completed local commit even if the app stopped before saving
@@ -211,28 +228,10 @@ func (r mimePolicy) contentID(p string, b []byte) (string, error) {
 var errFileType = errors.New("path has a different file type")
 
 func openRegular(root *os.Root, p string) (*os.File, error) {
-	if !safePath(p) {
-		return nil, fmt.Errorf("invalid file path %q", p)
-	}
-	for d := path.Dir(p); d != "."; d = path.Dir(d) {
-		info, err := root.Lstat(d)
-		if err != nil {
-			return nil, err
-		}
-		if !info.IsDir() {
-			return nil, fmt.Errorf("%s: %w", d, errFileType)
-		}
-	}
-	st, err := root.Lstat(p)
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: %w", p, errFileType)
-	}
-	return root.Open(p)
+	var scan reviewScan
+	defer scan.closeParent()
+	return scan.openSibling(root, p)
 }
-
 func fileDigest(f *os.File) (string, int64, error) {
 	h := sha256.New()
 	size, err := io.Copy(h, f)
@@ -288,9 +287,13 @@ func (s treeSnapshot) state(p, id string) (string, error) {
 		}
 		return Unstaged, nil
 	}
-	want, err := s.contentID(p, b)
-	if err != nil {
-		return "", err
+	want := s.identities[p].content
+	if want == "" {
+		var err error
+		want, err = s.contentID(p, b)
+		if err != nil {
+			return "", err
+		}
 	}
 	if id == want {
 		return Present, nil
@@ -311,34 +314,30 @@ func skipDir(name string) bool {
 	return transferTempName(name) || strings.HasPrefix(name, ".muh-disk-init-") || strings.EqualFold(name, ".git") || strings.EqualFold(name, ".muh-disk")
 }
 
-// Browse reads just this directory. Metadata retains entries whose local
-// files are missing, including files that are still in transit.
-func (r *Repo) Browse(dir string) ([]WorkFile, error) {
-	r.treeMu.Lock()
-	defer r.treeMu.Unlock()
-	if dir != "" && !safePath(dir) {
-		return nil, errors.New("invalid folder")
-	}
-	root, err := os.OpenRoot(r.Folder)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	s, err := r.readSnapshot(&dir, nil)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.browse(root, dir, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	for i, f := range rows {
-		info, err := root.Lstat(f.Path)
-		if err == nil && (info.IsDir() || info.Mode().IsRegular()) {
-			rows[i].Modified = info.ModTime()
+// Group tracked paths by immediate parent once, including missing directories.
+func (s *treeSnapshot) groupPaths() {
+	s.byDir = map[string][]string{}
+	seen := map[string]bool{}
+	add := func(p string) {
+		for !seen[p] {
+			seen[p] = true
+			parent := path.Dir(p)
+			if parent == "." {
+				parent = ""
+			}
+			s.byDir[parent] = append(s.byDir[parent], p)
+			if parent == "" {
+				break
+			}
+			p = parent
 		}
 	}
-	return rows, nil
+	for p := range s.entries {
+		add(p)
+	}
+	for p := range s.drafts {
+		add(p)
+	}
 }
 
 func (s treeSnapshot) directoryItems(root *os.Root, dir string) (map[string]WorkFile, error) {
@@ -359,14 +358,20 @@ func (s treeSnapshot) directoryItems(root *os.Root, dir string) (map[string]Work
 	for _, folder := range s.folders {
 		items[folder] = WorkFile{Path: folder, Directory: true}
 	}
-	for p := range s.entries {
-		add(p)
-	}
-	for p := range s.choices {
-		add(p)
-	}
-	for p := range s.drafts {
-		add(p)
+	if s.byDir != nil {
+		for _, p := range s.byDir[dir] {
+			items[p] = WorkFile{Path: p, Directory: len(s.byDir[p]) != 0}
+		}
+	} else {
+		for p := range s.entries {
+			add(p)
+		}
+		for p := range s.choices {
+			add(p)
+		}
+		for p := range s.drafts {
+			add(p)
+		}
 	}
 	folder := dir
 	if folder == "" {
@@ -382,6 +387,9 @@ func (s treeSnapshot) directoryItems(root *os.Root, dir string) (map[string]Work
 		return nil, err
 	}
 	for _, n := range nodes {
+		if len(prefix+n.Name()) > 2048 && !skipDir(n.Name()) {
+			return nil, fmt.Errorf("repository path exceeds 2048 bytes: %s", prefix+n.Name())
+		}
 		if skipDir(n.Name()) || !safePath(prefix+n.Name()) || n.Type()&os.ModeSymlink != 0 {
 			continue
 		}
@@ -570,6 +578,11 @@ func (r *Repo) captureReview(root *os.Root, p string, scan *reviewScan, expected
 		return nil, err
 	}
 	defer f.Close()
+	if st, e := f.Stat(); e != nil {
+		return nil, e
+	} else if st.Size() > maxBlobSize {
+		return nil, fmt.Errorf("%s exceeds the 8 MiB blob manifest limit", p)
+	}
 	var src io.Reader = f
 	if scan != nil {
 		src = reviewReader{f, scan}
@@ -769,7 +782,7 @@ func (r *Repo) FileAction(p, action string) error {
 					return err
 				}
 				delete(s.previous, p)
-				if err := writeJSON(filepath.Join(r.Root, "checkout.json"), s.previous); err != nil {
+				if err := r.saveBaseline(s.previous); err != nil {
 					return err
 				}
 				restoreFromPeer = true
@@ -782,7 +795,7 @@ func (r *Repo) FileAction(p, action string) error {
 				// Explicit deletion retires this claim on the path. A new
 				// file the owner creates here must survive a later GC.
 				delete(s.previous, p)
-				if err := writeJSON(filepath.Join(r.Root, "checkout.json"), s.previous); err != nil {
+				if err := r.saveBaseline(s.previous); err != nil {
 					return err
 				}
 			}
@@ -884,7 +897,7 @@ func (r *Repo) markCheckpointMigratedLocked() error {
 func (r *Repo) reconcile() error {
 	progress := r.progress("Updating transfer status · reading Git entries", 5*time.Second)
 	defer progress.close()
-	s, err := r.snapshotProgress(func(done, total int) {
+	s, err := r.checkoutSnapshot(func(done, total int) {
 		progress.update("Updating transfer status · reading Git entries", done, total, false)
 	})
 	if err != nil {
@@ -949,12 +962,11 @@ func (r *Repo) reconcile() error {
 		if d := s.drafts[p]; d.Staged && d.Remove {
 			continue
 		}
-		want, err := r.contentID(p, b)
-		if err != nil {
-			return err
-		}
+		verified := r.checked[p]
+		want := verified.hash
 		old := baseline[p]
-		if n, blob, _ := r.parseNode(p, b); blob {
+		if verified.node != nil {
+			n := *verified.node
 			ready, err := r.reconcileBlob(root, p, n, s.head, checkpoint, checkedOutHash(old))
 			if err != nil {
 				return err
@@ -992,7 +1004,7 @@ func (r *Repo) reconcile() error {
 	}
 	progress.update("Updating transfer status · saving checkpoint", checked, len(s.entries), false)
 	if changed {
-		if err = writeJSON(filepath.Join(r.Root, "checkout.json"), baseline); err != nil {
+		if err = r.saveBaseline(baseline); err != nil {
 			return err
 		}
 		r.revision.Add(1)

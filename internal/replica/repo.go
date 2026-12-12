@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/UberDever/muh-disk/internal/gitdb"
 	"io"
 	"net"
 	"os"
@@ -19,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/UberDever/muh-disk/internal/gitdb"
 )
 
 type Peer struct{ Address, ID, Name string }
@@ -124,6 +125,8 @@ type Repo struct {
 	mimePolicy
 	choices       map[string]choice // guarded by treeMu
 	selectedCount atomic.Int64
+	choiceView    atomic.Pointer[map[string]choice]
+	draftView     atomic.Pointer[map[string]Draft]
 	peerWake      peerWakeState
 	mu            sync.Mutex
 	archiveMu     sync.Mutex
@@ -137,10 +140,14 @@ type Repo struct {
 	// Peer requests and transfer workers hold a reader for their entire lifetime.
 	// Manual GC takes the writer while collecting completed blobs.
 	activity      sync.RWMutex
-	slots         chan struct{}
+	running       int
+	queue         []queuedTransfer
 	Root, ID      string
 	Folder, store string
 	treeMu        sync.Mutex
+	baselineMu    sync.Mutex
+	baseline      map[string]string // immutable after publication
+	checked       map[string]verifiedEntry
 	checkout      chan struct{}
 	replan        chan struct{}
 	checkoutWG    sync.WaitGroup
@@ -249,7 +256,7 @@ func openReplica(root, name, folder string, log *Journal, network *peerNetwork, 
 		}
 		cfg.Folder = folder
 	}
-	r := &Repo{network: network, slots: make(chan struct{}, 2), checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
+	r := &Repo{network: network, checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
 	if folder != "" {
 		r.mimePolicy, err = loadMIMEPolicy(store)
 		if err != nil {
@@ -292,6 +299,8 @@ func openReplica(root, name, folder string, log *Journal, network *peerNetwork, 
 	if e := readJSON(filepath.Join(root, "review.json"), &r.drafts); e != nil && !os.IsNotExist(e) {
 		return nil, e
 	}
+	initialDrafts := r.drafts
+	r.draftView.Store(&initialDrafts)
 	r.countStaged()
 	if folder != "" && network != nil {
 		if err := r.resumeFileRemovals(); err != nil {
@@ -375,6 +384,30 @@ func (r *Repo) ResumeCheckout() error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.Folder != "" {
+		head, old := r.Heads()
+		if head != "" && head == old {
+			if st, err := os.Stat(filepath.Join(r.Root, "checkout.json")); os.IsNotExist(err) {
+				r.baselineMu.Lock()
+				r.baseline = nil
+				r.baselineMu.Unlock()
+				if err := r.invalidateCheckoutLocked(head); err != nil {
+					return err
+				}
+			} else if err != nil {
+				return err
+			} else if !st.Mode().IsRegular() || st.Size() == 0 {
+				return errors.New("invalid checkout.json")
+			}
+		}
+		if err := r.planPendingLocked(); err != nil {
+			return err
+		}
+		if !r.checkoutPending(r.Heads()) {
+			r.target = head
+		}
+		return nil
+	}
 	return r.planLocked()
 }
 func readJSON(p string, v any) error {
@@ -487,6 +520,7 @@ func (r *Repo) updateDrafts(fn func(map[string]Draft) error) error {
 		return e
 	}
 	r.drafts = m
+	r.draftView.Store(&m)
 	r.countStaged()
 	r.revision.Add(1)
 	return nil
@@ -561,7 +595,7 @@ func (r *Repo) Mark(paths []string, action string) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entries, e := r.db.Entries("HEAD")
+	entries, e := r.db.SelectedEntries(paths)
 	if e != nil {
 		return e
 	}
@@ -608,8 +642,17 @@ func (r *Repo) commit() error {
 	defer r.mu.Unlock()
 	total := r.StagedCount()
 	progress.update("Commit · reading Git entries", 0, 0, false)
-	entries, err := r.db.EntriesProgress("HEAD", func(done, total int) {
+	entries := map[string][]byte{}
+	err := r.db.Walk("HEAD", func(done, total int) {
 		progress.update("Commit · reading Git entries", done, total, false)
+	}, func(p string, _ gitdb.ObjectID, read func() ([]byte, error)) error {
+		var b []byte
+		var e error
+		if r.drafts[p].Staged {
+			b, e = read()
+		}
+		entries[p] = b
+		return e
 	})
 	if err != nil {
 		return err
@@ -702,7 +745,7 @@ func (r *Repo) commit() error {
 		if err = r.recordStaged(baseline, entries, r.drafts); err != nil {
 			return err
 		}
-		if err = writeJSON(filepath.Join(r.Root, "checkout.json"), baseline); err != nil {
+		if err = r.saveBaseline(baseline); err != nil {
 			return err
 		}
 	}
@@ -725,7 +768,7 @@ func (r *Repo) commit() error {
 }
 func (r *Repo) Read(p string, w io.Writer) error {
 	r.mu.Lock()
-	entries, e := r.db.Entries("HEAD")
+	entries, e := r.db.SelectedEntries([]string{p})
 	b, ok := entries[p]
 	if d, yes := r.drafts[p]; yes && !d.Remove {
 		b = d.Data

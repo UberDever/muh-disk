@@ -6,13 +6,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/UberDever/muh-disk/internal/gitdb"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
+
+	"github.com/UberDever/muh-disk/internal/gitdb"
 )
 
 type Transfer struct {
@@ -34,7 +37,7 @@ func (r *Repo) block(ctx context.Context, id string, peers []Peer, max int64) ([
 	}
 	var last error
 	window, _ := ctx.Value(windowContextKey{}).(*peerWindow)
-	for _, peer := range peers {
+	for i, peer := range peers {
 		if window != nil && !r.peerWake.canFetch(window, peer.ID) {
 			continue
 		}
@@ -48,6 +51,9 @@ func (r *Repo) block(ctx context.Context, id string, peers []Peer, max int64) ([
 			}
 			if e == nil {
 				r.event("detail", fmt.Sprintf("Received IPFS block %s from %s", id, peer.Label()))
+			}
+			if i > 0 && ctx.Value(blockPoolKey{}) != nil {
+				peers[0], peers[i] = peers[i], peers[0]
 			}
 			return b, e
 		}
@@ -68,6 +74,10 @@ func (r *Repo) block(ctx context.Context, id string, peers []Peer, max int64) ([
 	return nil, fmt.Errorf("%w: %s", errMissingBlock, id)
 }
 func (r *Repo) streamBlob(ctx context.Context, n Node, peers []Peer, dst io.Writer, progress func(int64)) ([]byte, error) {
+	pool := make(blockPool)
+	defer pool.close()
+	ctx = context.WithValue(ctx, blockPoolKey{}, pool)
+	peers = slices.Clone(peers)
 	raw, e := r.block(ctx, n.Manifest, peers, manifestLimit)
 	if e != nil {
 		return nil, e
@@ -133,25 +143,40 @@ func boolInt(b bool) int64 {
 func (r *Repo) assembleLocal(n Node) error { return r.assemble(r.ctx, n, nil, func(int64) {}) }
 func (r *Repo) Transfers() []Transfer {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.transfersLocked()
+	out := r.transferSnapshot()
+	r.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
 }
 
-// TryTransfers lets a frame reuse its last snapshot during Git or disk work.
-func (r *Repo) TryTransfers() ([]Transfer, bool) {
-	if !r.mu.TryLock() {
-		return nil, false
-	}
-	defer r.mu.Unlock()
-	return r.transfersLocked(), true
-}
-func (r *Repo) transfersLocked() []Transfer {
-	var out []Transfer
+func (r *Repo) transferSnapshot() []Transfer {
+	out := make([]Transfer, 0, len(r.jobs))
 	for _, j := range r.jobs {
 		out = append(out, j.Transfer)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
+}
+
+// TransferChanges compares against the UI's last snapshot in any sort order.
+// On contention the caller keeps its rows and retries on a later frame.
+func (r *Repo) TransferChanges(prev []Transfer) (rows []Transfer, changed, ready bool) {
+	if !r.mu.TryLock() {
+		return prev, false, false
+	}
+	defer r.mu.Unlock()
+	if prev != nil && len(prev) == len(r.jobs) {
+		changed = false
+		for _, v := range prev {
+			if j := r.jobs[v.Path]; j == nil || j.Transfer != v {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return prev, false, true
+		}
+	}
+	return r.transferSnapshot(), true, true
 }
 
 // An equal-HEAD sync can finish while this device checks any pending blobs.
@@ -244,7 +269,7 @@ func (r *Repo) planLocked() (err error) {
 			return e
 		}
 		if r.target != target && len(r.jobs) > 0 {
-			entries, err := r.db.Entries(target)
+			entries, err := r.db.SelectedAt(target, slices.Collect(maps.Keys(r.jobs)))
 			if err != nil {
 				return err
 			}
@@ -373,20 +398,51 @@ func (r *Repo) Control(paths []string, retry bool) {
 		}
 	}
 }
+
+type queuedTransfer struct {
+	job        *task
+	generation uint64
+	parent     context.Context
+}
+
 func (r *Repo) startLocked(j *task) {
 	parent := r.peerWake.transferContext(r.ctx)
 	if parent.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(parent)
-	j.cancel = cancel
+	j.cancel = nil
 	j.run++
-	generation := j.run
 	j.State = "Queued"
 	j.Done = 0
 	j.Error = ""
-	peers := append([]Peer(nil), r.cfg.Peers...)
 	r.event("info", "Queued "+j.Path)
+	r.queue = append(r.queue, queuedTransfer{j, j.run, parent})
+	r.dispatchLocked()
+}
+
+func (r *Repo) dispatchLocked() {
+	for r.running < 2 && len(r.queue) > 0 {
+		q := r.queue[0]
+		r.queue[0] = queuedTransfer{}
+		r.queue = r.queue[1:]
+		j := q.job
+		if r.jobs[j.Path] != j || j.run != q.generation {
+			continue
+		}
+		if q.parent.Err() != nil {
+			j.State = "Cancelled"
+			r.peerWake.fail(r.target, q.parent.Err())
+			continue
+		}
+		r.running++
+		r.runTransferLocked(j, q.generation, q.parent)
+	}
+}
+
+func (r *Repo) runTransferLocked(j *task, generation uint64, parent context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+	j.cancel = cancel
+	peers := slices.Clone(r.cfg.Peers)
 	// A cancelled or superseded worker can still own an open transfer file.
 	r.activity.RLock()
 	r.workers.Add(1)
@@ -401,17 +457,13 @@ func (r *Repo) startLocked(j *task) {
 				j.State = "Cancelled"
 				r.peerWake.fail(r.target, ctx.Err())
 			}
+			r.running--
+			r.dispatchLocked()
 			r.mu.Unlock()
 			r.peerWake.endWork()
 		}()
-		select {
-		case r.slots <- struct{}{}:
-			defer func() { <-r.slots }()
-		case <-ctx.Done():
-			return
-		}
 		r.mu.Lock()
-		if j.run != generation || ctx.Err() != nil {
+		if j.run != generation || ctx.Err() != nil || r.jobs[j.Path] != j {
 			r.mu.Unlock()
 			return
 		}

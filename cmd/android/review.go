@@ -158,24 +158,29 @@ func sizeText(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 func (p *panel) transferRows(g G, r *replica.Repo) {
-	if jobs, ok := r.TryTransfers(); ok {
-		p.transferView = jobs
-	} else {
+	jobs, changed, ready := r.TransferChanges(p.transferView)
+	if !ready {
 		g.Execute(op.InvalidateCmd{At: g.Now.Add(200 * time.Millisecond)})
-		if p.transferView == nil {
+		if jobs == nil {
 			p.label("Reading transfer status…")
 			return
 		}
 	}
-	jobs := p.transferView
+	p.transferView = jobs
+	if changed {
+		p.transferRowsCache = nil
+		p.transferKeys = nil
+	}
 	if len(jobs) == 0 {
 		p.label("No blob transfers")
 		return
 	}
-	var keys []string
-	for _, j := range jobs {
-		keys = append(keys, j.Path)
+	if p.transferKeys == nil {
+		for _, j := range jobs {
+			p.transferKeys = append(p.transferKeys, j.Path)
+		}
 	}
+	keys := p.transferKeys
 	p.controls("job/", keys, []string{"path", "size", "progress"}, []string{"none", "state"})
 	var actions []tile
 	for _, a := range []string{"Retry", "Cancel"} {
@@ -189,7 +194,13 @@ func (p *panel) transferRows(g G, r *replica.Repo) {
 		}))
 	}
 	p.tiles(actions...)
-	sort.SliceStable(jobs, func(i, j int) bool {
+	if p.transferRowsCache != nil && p.sortMode == p.transferSort && p.groupMode == p.transferGroup {
+		p.rows = append(p.rows, p.transferRowsCache...)
+		return
+	}
+	p.transferSort, p.transferGroup = p.sortMode, p.groupMode
+	first := len(p.rows)
+	sort.Slice(jobs, func(i, j int) bool {
 		a, b := jobs[i], jobs[j]
 		if p.groupMode == 1 && a.State != b.State {
 			return a.State < b.State
@@ -197,7 +208,7 @@ func (p *panel) transferRows(g G, r *replica.Repo) {
 		if p.sortMode == 1 && a.Size != b.Size {
 			return a.Size > b.Size
 		}
-		if p.sortMode == 2 {
+		if p.sortMode == 2 && fraction(a) != fraction(b) {
 			return fraction(a) > fraction(b)
 		}
 		return a.Path < b.Path
@@ -214,6 +225,7 @@ func (p *panel) transferRows(g G, r *replica.Repo) {
 		}
 		p.rows = append(p.rows, func(g G) D { return p.transferEntry(g, r, j, p.selects[id]) })
 	}
+	p.transferRowsCache = append([]layout.Widget(nil), p.rows[first:]...)
 }
 
 func (p *panel) transferEntry(g G, r *replica.Repo, j replica.Transfer, selected *widget.Bool) D {
