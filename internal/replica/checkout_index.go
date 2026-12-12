@@ -17,9 +17,16 @@ type verifiedEntry struct {
 	stamp os.FileInfo
 }
 
+// These counters describe one checkout. Count decoded Git payloads and
+// bytes read for blob digest checks, independent of OS filesystem caches.
+type checkoutStats struct {
+	gitRead, gitReused, hashed, reused int
+	gitBytes, hashedBytes              int64
+}
+
 // Keep all names for removal detection. Read changed Git objects and paths
 // requiring recovery. Never infer absence from a diff against an older tip.
-func (r *Repo) checkoutSnapshot(report func(int, int)) (s treeSnapshot, err error) {
+func (r *Repo) checkoutSnapshot(stats *checkoutStats, report func(int, int)) (s treeSnapshot, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s.head, err = r.db.Ref("HEAD")
@@ -39,6 +46,7 @@ func (r *Repo) checkoutSnapshot(report func(int, int)) (s treeSnapshot, err erro
 		}
 		prev := s.previous[p]
 		if v, ok := r.checked[p]; ok && v.oid == oid && !s.drafts[p].Staged && v.hash == prev {
+			stats.gitReused++
 			next[p] = v
 			s.entries[p] = nil
 			return nil
@@ -47,6 +55,8 @@ func (r *Repo) checkoutSnapshot(report func(int, int)) (s treeSnapshot, err erro
 		if e != nil {
 			return e
 		}
+		stats.gitRead++
+		stats.gitBytes += int64(len(b))
 		n, blob, e := r.parseNode(p, b)
 		if e != nil {
 			return e
@@ -73,7 +83,7 @@ func (r *Repo) checkoutSnapshot(report func(int, int)) (s treeSnapshot, err erro
 
 // Reuse a digest only for the same opened, unchanged file. Take a new
 // fingerprint on both sides of hashing. An interrupted read cannot seed it.
-func (r *Repo) checkoutDigest(root *os.Root, p string, n Node) (string, error) {
+func (r *Repo) checkoutDigest(root *os.Root, p string, n Node, stats *checkoutStats) (string, error) {
 	f, err := openRegular(root, p)
 	if os.IsNotExist(err) {
 		return "", nil
@@ -88,12 +98,15 @@ func (r *Repo) checkoutDigest(root *os.Root, p string, n Node) (string, error) {
 	}
 	v := r.checked[p]
 	if sameRegularFile(v.stamp, st) {
+		stats.reused++
 		return n.SHA256, nil
 	}
-	h, _, err := fileDigest(f)
+	h, size, err := fileDigest(f)
 	if err != nil {
 		return "", err
 	}
+	stats.hashed++
+	stats.hashedBytes += size
 	after, err := f.Stat()
 	if err != nil {
 		return "", err

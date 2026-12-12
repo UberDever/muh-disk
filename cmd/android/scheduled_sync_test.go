@@ -122,7 +122,8 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 	// Reopen with an empty in-memory journal, as on the next Activity launch.
 	log := new(replica.Journal)
 	must(log.StartDisk(filepath.Join(dir, "logs")))
-	must(log.RestoreHistory())
+	must(log.RestoreHistory(phone.Root))
+	must(log.RestoreHistory(tablet.Root))
 	defer log.CloseDisk()
 	events := log.Events(phone.Root, 2000)
 	n := 0

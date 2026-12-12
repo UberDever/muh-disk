@@ -112,7 +112,7 @@ func (p *panel) forgetRows(root string, cfg replica.Config) {
 			if err := deviceRepos.forget(catalog, root); err != nil {
 				return err
 			}
-			p.journal.Add(root, "result", "Removed "+cfg.Name+" from the repository list")
+			p.journal.Add("", "result", "Removed "+cfg.Name+" from the repository list")
 			p.completed <- func() {
 				delete(p.detached, root)
 				p.confirm = ""

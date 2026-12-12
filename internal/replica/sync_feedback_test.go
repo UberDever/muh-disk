@@ -56,7 +56,7 @@ func TestRepeatSyncReportsPeerResult(t *testing.T) {
 	if !served {
 		t.Fatal("Recent events omitted the served HEAD")
 	}
-	for _, e := range a.log.Events("", 200) {
+	for _, e := range a.log.Events(a.Root, 200) {
 		if strings.Contains(e.Message, "up to date") && strings.Contains(e.Message, h[:8]) && strings.Contains(e.Message, pb.Name) {
 			return
 		}
@@ -64,7 +64,7 @@ func TestRepeatSyncReportsPeerResult(t *testing.T) {
 			break
 		}
 	}
-	t.Fatalf("repeat sync lacked a result for the peer and HEAD: %v", a.log.Events("", 4))
+	t.Fatalf("repeat sync lacked a result for the peer and HEAD: %v", a.log.Events(a.Root, 4))
 }
 
 func TestInterruptedHeadPublication(t *testing.T) {
@@ -185,7 +185,7 @@ func TestPublishAckBeforeBlobPlanningFinishes(t *testing.T) {
 	queued, resume := make(chan struct{}, 1), make(chan struct{})
 	defer close(resume)
 	b.log.Notify = func() {
-		for _, e := range b.log.Events("", 1) {
+		for _, e := range b.log.Events(b.Root, 1) {
 			if e.Message == "Queued day.jpg" {
 				select {
 				case queued <- struct{}{}:

@@ -149,7 +149,7 @@ func TestScheduledLateWindowCompletesBothPeers(t *testing.T) {
 			// Wait for the one failed ping before the later listener opens.
 			for deadline := time.Now().Add(2 * time.Second); ; {
 				failed := false
-				for _, e := range early.log.Events("", 2000) {
+				for _, e := range early.log.Events(early.Root, 2000) {
 					if strings.HasPrefix(e.Message, "Scheduled ping") {
 						failed = true
 						break
@@ -230,7 +230,7 @@ func TestScheduledWindowRecoversWiFi(t *testing.T) {
 			if mode != "blocked at start" {
 				for deadline := time.Now().Add(2 * time.Second); ; {
 					var failed bool
-					for _, e := range phone.log.Events("", 20) {
+					for _, e := range phone.log.Events(phone.Root, 20) {
 						failed = failed || strings.HasPrefix(e.Message, "Scheduled ping")
 					}
 					if failed {
@@ -490,7 +490,7 @@ func TestWindowRetriesHeaderTimeout(t *testing.T) {
 		t.Fatalf("%d HEAD requests", requests.Load())
 	}
 	outcomes := 0
-	for _, e := range a.log.Events("", 100) {
+	for _, e := range a.log.Events(a.Root, 100) {
 		if strings.HasPrefix(e.Message, "Scheduled sync ·") {
 			outcomes++
 		}

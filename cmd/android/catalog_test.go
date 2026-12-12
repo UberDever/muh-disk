@@ -127,8 +127,12 @@ func TestScheduledArchivesWithAndWithoutActivity(t *testing.T) {
 				if len(c.live) != 0 {
 					t.Fatal("cold job left a replica open")
 				}
-				st, err := os.Stat(filepath.Join(data, "logs", "current.log"))
-				if err != nil || st.Size() == 0 {
+				history := new(replica.Journal)
+				if err := history.StartDisk(filepath.Join(data, "logs")); err != nil {
+					t.Fatal(err)
+				}
+				defer history.CloseDisk()
+				if err := history.RestoreHistory(r.Root); err != nil || len(history.Events(r.Root, 1)) == 0 {
 					t.Fatalf("cold job did not flush its log: %v", err)
 				}
 			}

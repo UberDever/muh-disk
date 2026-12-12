@@ -76,6 +76,10 @@ func (p *panel) deviceActions() []tile {
 		navTile("create", "Create repository", createVisual, func() { p.current = nil; p.chooseFolder(true, "", "") }),
 		navTile("attach", "Attach repository", attachVisual, func() { p.current = nil; p.chooseFolder(false, "", "") }),
 		workTile("update", "Update app", updateVisual, func() {
+			if p.current != nil {
+				p.current = nil
+				p.goTo("Repositories")
+			}
 			p.action(func() error {
 				p.journal.Add("", "result", "Checking GitHub for an app update")
 				message, err := checkAppUpdate()

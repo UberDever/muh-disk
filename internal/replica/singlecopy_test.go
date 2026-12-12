@@ -223,7 +223,7 @@ func TestSharedDownloadVerifiesTemporaryFile(t *testing.T) {
 	must(t, f.Close())
 	release()
 	for until := time.Now().Add(4 * time.Second); ; {
-		for _, e := range b.log.Events("", 100) {
+		for _, e := range b.log.Events(b.Root, 100) {
 			if strings.Contains(e.Message, "temporary file verification failed") {
 				b.Control([]string{p}, false)
 				if _, err := os.Stat(filepath.Join(b.Folder, p)); !os.IsNotExist(err) {
@@ -236,7 +236,7 @@ func TestSharedDownloadVerifiesTemporaryFile(t *testing.T) {
 			}
 		}
 		if time.Now().After(until) {
-			t.Fatalf("failed to report corrupt temporary file: %v", b.log.Events("", 12))
+			t.Fatalf("failed to report corrupt temporary file: %v", b.log.Events(b.Root, 12))
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

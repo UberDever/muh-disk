@@ -897,7 +897,8 @@ func (r *Repo) markCheckpointMigratedLocked() error {
 func (r *Repo) reconcile() error {
 	progress := r.progress("Updating transfer status · reading Git entries", 5*time.Second)
 	defer progress.close()
-	s, err := r.checkoutSnapshot(func(done, total int) {
+	var stats checkoutStats
+	s, err := r.checkoutSnapshot(&stats, func(done, total int) {
 		progress.update("Updating transfer status · reading Git entries", done, total, false)
 	})
 	if err != nil {
@@ -909,6 +910,7 @@ func (r *Repo) reconcile() error {
 	if !ready {
 		return nil
 	}
+	gitDone := time.Now()
 	root, err := os.OpenRoot(r.Folder)
 	if err != nil {
 		return err
@@ -967,7 +969,7 @@ func (r *Repo) reconcile() error {
 		old := baseline[p]
 		if verified.node != nil {
 			n := *verified.node
-			ready, err := r.reconcileBlob(root, p, n, s.head, checkpoint, checkedOutHash(old))
+			ready, err := r.reconcileBlob(root, p, n, s.head, checkpoint, checkedOutHash(old), &stats)
 			if err != nil {
 				return err
 			}
@@ -1001,6 +1003,12 @@ func (r *Repo) reconcile() error {
 		}
 		baseline[p] = want
 		changed = true
+	}
+	filesDone := time.Now()
+	if checkpoint != s.head || filesDone.Sub(progress.start) >= time.Second {
+		r.event("detail", fmt.Sprintf("Checkout %.8s · Git %s · Git entries read %d (%d bytes), reused %d · local checks %s · blobs hashed %d (%d bytes), digests reused %d",
+			s.head, gitDone.Sub(progress.start).Round(time.Millisecond), stats.gitRead, stats.gitBytes, stats.gitReused,
+			filesDone.Sub(gitDone).Round(time.Millisecond), stats.hashed, stats.hashedBytes, stats.reused))
 	}
 	progress.update("Updating transfer status · saving checkpoint", checked, len(s.entries), false)
 	if changed {

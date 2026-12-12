@@ -40,7 +40,7 @@ func waitComplete(t *testing.T, r *Repo) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("checkpoint did not advance: %+v %+v", r.Transfers(), r.log.Events("", 20))
+	t.Fatalf("checkpoint did not advance: %+v %+v", r.Transfers(), r.log.Events(r.Root, 20))
 }
 func TestCommitQuorumAndConflict(t *testing.T) {
 	a, b, c := openTest(t, "phone"), openTest(t, "tablet"), openTest(t, "laptop")

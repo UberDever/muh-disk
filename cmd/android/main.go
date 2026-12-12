@@ -39,6 +39,8 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
+	logScope                         string
+	loadedLogs                       map[string]bool
 	cancelSubmit                     func()
 	applyingSubmit                   atomic.Bool
 	cancelStage                      func()
@@ -216,7 +218,7 @@ func readRepositories(journal *replica.Journal) (string, map[string]*replica.Rep
 	if err := journal.StartDisk(filepath.Join(dir, "logs")); err != nil {
 		journal.Add("", "error", "Could not open device logs: "+err.Error())
 	} else {
-		if err := journal.RestoreHistory(); err != nil {
+		if err := journal.RestoreHistory(""); err != nil {
 			journal.Add("", "error", "Read device log history: "+err.Error())
 		}
 		journal.Add("", "info", "muh disk "+versionName+" · opened device logs")
@@ -263,6 +265,23 @@ func (p *panel) goTo(page string) {
 	p.mergePeer = map[string]string{}
 	prior := p.page
 	p.page = page
+	if root := p.scope(); root != p.logScope {
+		p.logScope = root
+		p.logs.Position = layout.Position{}
+		// Restore only the selected repository, off the UI thread.
+		if root != "" && !p.loadedLogs[root] {
+			if p.loadedLogs == nil {
+				p.loadedLogs = make(map[string]bool)
+			}
+			p.loadedLogs[root] = true
+			go func() {
+				if err := p.journal.RestoreHistory(root); err != nil {
+					p.journal.Add(root, "error", "Read repository log history: "+err.Error())
+				}
+				p.win.Invalidate()
+			}()
+		}
+	}
 	p.stopBrowse()
 	p.browseLoading, p.browseFailed = false, false
 	p.transferView = nil
@@ -472,6 +491,15 @@ func (p *panel) logPane(g G) D {
 	} else {
 		events = p.journal.RecentEvents(p.scope())
 	}
+	if p.current == nil {
+		if p.full {
+			title = "App log"
+		} else {
+			title = "App events"
+		}
+	} else if p.full {
+		title = p.current.Config().Name
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(func(g G) D {
 		return p.logHeader(g, title, toggle)
 	}), layout.Flexed(1, func(g G) D {
@@ -481,17 +509,11 @@ func (p *panel) logPane(g G) D {
 			if p.full {
 				clock = "02 Jan 15:04:05.000"
 			}
-			repo := ""
-			if p.current == nil {
-				if r := p.repos[e.Repo]; r != nil {
-					repo = " · " + r.Config().Name
-				}
-			}
 			message := e.Message
 			if !p.full && e.Summary != "" {
 				message = e.Summary
 			}
-			s := material.Label(p.th, p.th.TextSize*13/16, e.At.UTC().Format(clock)+" UTC"+repo+" · "+message)
+			s := material.Label(p.th, p.th.TextSize*13/16, e.At.UTC().Format(clock)+" UTC · "+message)
 			if !p.full {
 				s.MaxLines = 2
 			}
@@ -544,12 +566,12 @@ func (p *panel) toggleLog() {
 func (p *panel) exportLogs() {
 	p.exporting = true
 	scope := p.scope()
-	catalogRoot := p.root
-	name := "muh-disk-logs-" + time.Now().Format("20060102-150405") + ".zip"
+	current := p.current
+	name := archiveName(current, time.Now())
 	go func() {
 		dst, err := p.picker.CreateFile(name)
 		if err == nil {
-			err = errors.Join(p.journal.ExportLogs(dst, deviceSnapshot(catalogRoot)), dst.Close())
+			err = errors.Join(exportJournal(dst, p.journal, current, versionName, readPlatform()), dst.Close())
 		}
 		switch {
 		case err == nil:

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -46,7 +47,7 @@ func TestRecentEventsKeepOutcomesAcrossRestart(t *testing.T) {
 	j = new(Journal)
 	must(t, j.StartDisk(dir))
 	defer j.CloseDisk()
-	must(t, j.RestoreHistory())
+	must(t, j.RestoreHistory("photos"))
 	check()
 }
 
@@ -66,7 +67,7 @@ func TestLogExportSurvivesRestartAndRotates(t *testing.T) {
 	defer j.CloseDisk()
 	j.Add("photos", "done", "manual sync complete")
 	var out bytes.Buffer
-	must(t, j.ExportLogs(&out))
+	must(t, j.ExportLogs(&out, "photos"))
 	z, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
 	must(t, err)
 	if len(z.File) != 4 {
@@ -100,11 +101,11 @@ func TestExportPairedDiagnosticsAfterRotation(t *testing.T) {
 	for _, r := range []*Repo{a, b} {
 		journal := new(Journal)
 		must(t, journal.StartDisk(t.TempDir()))
-		journal.Add("", "info", "prior event")
+		journal.Add(r.Root, "info", "prior event")
 		for range 500 {
-			journal.Add("", "detail", strings.Repeat("x", 7000))
+			journal.Add(r.Root, "detail", strings.Repeat("x", 7000))
 		}
-		journal.Add("", "result", "last event")
+		journal.Add(r.Root, "result", "last event")
 		diagnostic := Diagnostics(r.Root, r.Config(), r)
 		peer := a
 		if r == a {
@@ -117,7 +118,7 @@ func TestExportPairedDiagnosticsAfterRotation(t *testing.T) {
 		data, err := json.Marshal(diagnostic)
 		must(t, err)
 		var buf bytes.Buffer
-		must(t, journal.ExportLogs(&buf, data))
+		must(t, journal.ExportLogs(&buf, r.Root, data))
 		must(t, journal.CloseDisk())
 		archive, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
 		must(t, err)
@@ -141,5 +142,93 @@ func TestExportPairedDiagnosticsAfterRotation(t *testing.T) {
 		if !found {
 			t.Fatal("missing diagnostic snapshot")
 		}
+	}
+}
+
+func TestIndependentLogRetention(t *testing.T) {
+	dir := t.TempDir()
+	const quiet, busy = "one/photos", "two/photos"
+	j := new(Journal)
+	j.Add("", "warning", "app")
+	j.Add(quiet, "result", "retained")
+	must(t, j.StartDisk(dir))
+	for i := range fullLimit + 100 {
+		j.Add(busy, "result", fmt.Sprintf("%d-%s", i, strings.Repeat("x", 2300)))
+	}
+	check := func(j *Journal) {
+		t.Helper()
+		for repo, want := range map[string]string{"": "app", quiet: "retained"} {
+			for _, events := range [][]Event{j.RecentEvents(repo), j.Events(repo, fullLimit)} {
+				if len(events) != 1 || events[0].Repo != repo || events[0].Message != want {
+					t.Fatalf("lost or mixed events for %q", repo)
+				}
+			}
+			var buf bytes.Buffer
+			must(t, j.ExportLogs(&buf, repo))
+			z, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+			must(t, err)
+			if len(z.File) != 1 {
+				t.Fatalf("unexpected rotation for %q", repo)
+			}
+			b, err := fs.ReadFile(z, "current.log")
+			must(t, err)
+			var e Event
+			must(t, json.Unmarshal(b, &e))
+			if e.Repo != repo || e.Message != want {
+				t.Fatal("unrelated log event")
+			}
+		}
+	}
+	check(j)
+	if len(j.Events(busy, 10000)) != fullLimit || len(j.RecentEvents(busy)) != recentLimit {
+		t.Fatal("unbounded memory history")
+	}
+	must(t, j.CloseDisk())
+	j = new(Journal)
+	must(t, j.StartDisk(dir))
+	defer j.CloseDisk()
+	must(t, j.RestoreHistory(""))
+	if len(j.Events(quiet, 1)) != 0 {
+		t.Fatal("app restored an unrelated repository")
+	}
+	must(t, j.RestoreHistory(quiet))
+	check(j)
+}
+
+func TestSplitLegacyLogsOnce(t *testing.T) {
+	dir := t.TempDir()
+	const root = "../photos"
+	write := func(name string, events ...Event) {
+		var buf bytes.Buffer
+		for _, e := range events {
+			must(t, json.NewEncoder(&buf).Encode(e))
+		}
+		must(t, os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0600))
+	}
+	write("previous-1.log", Event{Repo: root, Level: "result", Message: "old"}, Event{Repo: "other", Message: "unrelated"})
+	write("current.log", Event{Message: "device"}, Event{Repo: root, Level: "result", Message: "new"})
+	j := new(Journal)
+	must(t, j.StartDisk(dir))
+	j.Add(root, "result", "background")
+	must(t, j.CloseDisk())
+	for _, name := range []string{"previous-1.log", "current.log"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("mixed log %s remains", name)
+		}
+	}
+	j = new(Journal)
+	must(t, j.StartDisk(dir))
+	defer j.CloseDisk()
+	j.Add(root, "result", "foreground")
+	for range 2 {
+		must(t, j.RestoreHistory(root))
+	}
+	got := j.RecentEvents(root)
+	if len(got) != 4 || got[0].Message != "foreground" || got[1].Message != "background" || got[2].Message != "new" || got[3].Message != "old" {
+		t.Fatal(got)
+	}
+	must(t, j.RestoreHistory(""))
+	if app := j.Events("", 10); len(app) != 1 || app[0].Message != "device" {
+		t.Fatal(app)
 	}
 }

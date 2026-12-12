@@ -70,7 +70,7 @@ def check_lan(ips):
 
 
 def events(role):
-    output = shell(role, f"cat {PRIVATE}/logs/current.log", check=False)
+    output = shell(role, f"cat {PRIVATE}/logs/scoped/*/current.log", check=False)
     return [json.loads(line) for line in output.splitlines() if line.startswith("{")]
 
 
@@ -198,7 +198,7 @@ if __name__ == "__main__":
     finally:
         for role in DEVICES:
             for filename, command in [
-                ("journal", f"cat {PRIVATE}/logs/current.log"),
+                ("journal", f"cat {PRIVATE}/logs/scoped/*/current.log"),
                 ("jobs", f"dumpsys jobscheduler {PACKAGE}"),
                 ("wifi", "cmd wifi status"),
                 ("activity", "logcat -b events -d -s wm_create_activity:I wm_resume_activity:I"),

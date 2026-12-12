@@ -164,7 +164,7 @@ func (c *mobileCatalog) openForegroundLocked(dir string, journal *replica.Journa
 				r, err = replica.Open(root, cfg.Name, journal)
 			}
 			if err != nil {
-				journal.Add(root, "error", err.Error())
+				journal.Add("", "error", "Could not open "+cfg.Name+" · "+err.Error())
 				inactive[root] = cfg
 				continue
 			}

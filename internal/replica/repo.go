@@ -61,12 +61,28 @@ type Event struct {
 	Summary              string `json:",omitempty"`
 }
 type Journal struct {
-	disk    *diskLogs
-	mu      sync.Mutex
-	events  []Event
-	recent  []Event
-	unsaved int
-	Notify  func()
+	lifecycle sync.Mutex
+	disk      *diskLogs
+	mu        sync.Mutex
+	histories map[string]*eventHistory
+	Notify    func()
+}
+
+type eventHistory struct {
+	events, recent []Event
+	unsaved        int
+}
+
+// Use the registration root even if two repositories have the same display
+// name. An empty root identifies events that belong to the app itself.
+func (j *Journal) historyLocked(repo string) *eventHistory {
+	if j.histories == nil {
+		j.histories = make(map[string]*eventHistory)
+	}
+	if j.histories[repo] == nil {
+		j.histories[repo] = new(eventHistory)
+	}
+	return j.histories[repo]
 }
 
 func (j *Journal) Add(repo, level, msg string) {
@@ -74,14 +90,15 @@ func (j *Journal) Add(repo, level, msg string) {
 }
 func (j *Journal) record(e Event) {
 	j.mu.Lock()
-	j.events = appendBounded(j.events, e, 2000)
+	h := j.historyLocked(e.Repo)
+	h.events = appendBounded(h.events, e, fullLimit)
 	if e.isRecent() {
-		j.recent = appendBounded(j.recent, e, 200)
+		h.recent = appendBounded(h.recent, e, recentLimit)
 	}
 	if j.disk != nil {
 		j.disk.add(e)
 	} else {
-		j.unsaved = min(j.unsaved+1, len(j.events))
+		h.unsaved = min(h.unsaved+1, len(h.events))
 	}
 	notify := j.Notify
 	j.mu.Unlock()
@@ -96,27 +113,25 @@ func (j *Journal) SetNotify(fn func()) {
 }
 func appendBounded(entries []Event, e Event, limit int) []Event {
 	if len(entries) == limit {
-		copy(entries, entries[1:])
-		entries = entries[:limit-1]
+		entries[0] = Event{}
+		entries = entries[1:]
 	}
 	return append(entries, e)
 }
 func (j *Journal) Events(repo string, limit int) []Event {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return scopedEvents(j.events, repo, limit)
+	return newest(j.historyLocked(repo).events, limit)
 }
 func (j *Journal) RecentEvents(repo string) []Event {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return scopedEvents(j.recent, repo, len(j.recent))
+	return newest(j.historyLocked(repo).recent, recentLimit)
 }
-func scopedEvents(events []Event, repo string, limit int) []Event {
-	var out []Event
-	for i := len(events) - 1; i >= 0 && len(out) < limit; i-- {
-		if repo == "" || events[i].Repo == repo {
-			out = append(out, events[i])
-		}
+func newest(events []Event, limit int) []Event {
+	out := make([]Event, min(len(events), max(0, limit)))
+	for i := range out {
+		out[i] = events[len(events)-1-i]
 	}
 	return out
 }

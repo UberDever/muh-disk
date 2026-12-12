@@ -387,11 +387,11 @@ func (r *Repo) indexVisible(root *os.Root, p string, n Node) error {
 	return r.recordVerified(root, p, n, raw)
 }
 
-func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, previous string) (bool, error) {
+func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, previous string, stats *checkoutStats) (bool, error) {
 	if head == checkpoint && previous == n.SHA256 && r.index.residentSince(p, n) != 0 {
 		return true, nil
 	}
-	current, err := r.checkoutDigest(root, p, n)
+	current, err := r.checkoutDigest(root, p, n, stats)
 	if err != nil && !errors.Is(err, errFileType) {
 		return false, err
 	}

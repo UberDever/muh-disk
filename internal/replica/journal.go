@@ -20,6 +20,8 @@ import (
 
 const logSegmentSize = 1 << 20
 const logSegments = 4
+const fullLimit = 2000
+const recentLimit = 200
 
 // Keep one event with its complete diagnostic for Full log and export.
 // The compact view can name a failed connection without the nested HTTP error.
@@ -76,69 +78,145 @@ type diskLogs struct {
 	queueMu sync.Mutex
 	pending []Event
 	fileMu  sync.Mutex
-	file    *os.File
-	size    int64
+	streams map[string]*logStream
 	err     error
 }
 
-func (j *Journal) StartDisk(dir string) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+type logStream struct {
+	dir  string
+	file *os.File
+	size int64
+	err  error
+}
+
+func (d *diskLogs) stream(repo string) *logStream {
+	if stream := d.streams[repo]; stream != nil {
+		return stream
 	}
+	key := "app"
+	if repo != "" {
+		key = "repo-" + digest([]byte(repo))
+	}
+	stream := &logStream{dir: filepath.Join(d.dir, key)}
+	d.streams[repo] = stream
+	return stream
+}
+
+func (j *Journal) StartDisk(dir string) error {
+	j.lifecycle.Lock()
+	defer j.lifecycle.Unlock()
 	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.disk != nil {
+	open := j.disk != nil
+	j.mu.Unlock()
+	if open {
 		return nil
 	}
-	d := &diskLogs{dir: dir, wake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
-	if err := d.open(); err != nil {
+
+	target := filepath.Join(dir, "scoped")
+	if err := splitLegacyLogs(dir, target); err != nil {
 		return err
 	}
+	d := &diskLogs{dir: target, streams: make(map[string]*logStream), wake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.disk = d
-	for _, e := range j.events[len(j.events)-j.unsaved:] {
-		d.add(e)
+	for _, h := range j.histories {
+		for _, e := range h.events[len(h.events)-h.unsaved:] {
+			d.add(e)
+		}
+		h.unsaved = 0
 	}
-	j.unsaved = 0
 	go d.run()
 	return nil
 }
 
+// Publish all histories together. If conversion stops before the rename,
+// the next launch can start again from the original segments.
+func splitLegacyLogs(dir, target string) error {
+	if st, err := os.Stat(target); err == nil {
+		if !st.IsDir() {
+			return fmt.Errorf("invalid log directory %s", target)
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(dir, ".split-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	d := &diskLogs{dir: tmp, streams: make(map[string]*logStream)}
+	clean := true
+	var originals []string
+	for i := logSegments - 1; i >= 0; i-- {
+		path := filepath.Join(dir, logName(i))
+		b, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return errors.Join(err, d.closeStreams())
+		}
+		originals = append(originals, path)
+		for line := range bytes.Lines(b) {
+			line = bytes.TrimSpace(line)
+			if len(line) == 0 {
+				continue
+			}
+			var e Event
+			if json.Unmarshal(line, &e) != nil {
+				clean = false
+				continue
+			}
+			d.stream(e.Repo).write(line)
+		}
+	}
+	if err := d.closeStreams(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		return err
+	}
+	// Keep originals for recovery if an old write was interrupted.
+	if clean {
+		for _, path := range originals {
+			_ = os.Remove(path)
+		}
+	}
+	return nil
+}
+
 // RestoreHistory runs when the log window becomes available. A cold job only
-// appends to disk. Read newest first and stop as soon as both views are full.
-func (j *Journal) RestoreHistory() error {
+// appends to disk. Decode newest first and stop when both views are full.
+func (j *Journal) RestoreHistory(repo string) error {
 	j.mu.Lock()
 	d := j.disk
 	j.mu.Unlock()
 	if d == nil {
 		return errors.New("device logs are not open")
 	}
-	d.fileMu.Lock()
-	defer d.fileMu.Unlock()
-	d.flushLocked()
-	if d.err != nil {
-		return d.err
+	segments, err := d.snapshot(repo)
+	if err != nil {
+		return err
 	}
 	var all, recent []Event
-	for i := 0; i < logSegments && (len(all) < 2000 || len(recent) < 200); i++ {
-		b, err := os.ReadFile(filepath.Join(d.dir, d.name(i)))
-		if os.IsNotExist(err) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		for lines := bytes.TrimSuffix(b, []byte{'\n'}); len(lines) > 0 && (len(all) < 2000 || len(recent) < 200); {
+	for _, b := range segments {
+		for lines := bytes.TrimSuffix(b, []byte{'\n'}); len(lines) > 0 && (len(all) < fullLimit || len(recent) < recentLimit); {
 			at := bytes.LastIndexByte(lines, '\n')
 			line := lines[at+1:]
 			lines = lines[:max(0, at)]
 			var e Event
-			if json.Unmarshal(line, &e) != nil {
+			if json.Unmarshal(line, &e) != nil || e.Repo != repo {
 				continue
 			}
-			if len(all) < 2000 {
+			if len(all) < fullLimit {
 				all = append(all, e)
 			}
-			if len(recent) < 200 && e.isRecent() {
+			if len(recent) < recentLimit && e.isRecent() {
 				recent = append(recent, e)
 			}
 		}
@@ -148,8 +226,9 @@ func (j *Journal) RestoreHistory() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.disk == d {
-		j.events = appendLiveEvents(all, j.events, 2000)
-		j.recent = appendLiveEvents(recent, j.recent, 200)
+		h := j.historyLocked(repo)
+		h.events = appendLiveEvents(all, h.events, fullLimit)
+		h.recent = appendLiveEvents(recent, h.recent, recentLimit)
 	}
 	return nil
 }
@@ -180,14 +259,19 @@ func (d *diskLogs) add(e Event) {
 	default:
 	}
 }
-func (d *diskLogs) name(i int) string {
+
+func logName(i int) string {
 	if i == 0 {
 		return "current.log"
 	}
 	return fmt.Sprintf("previous-%d.log", i)
 }
-func (d *diskLogs) open() error {
-	f, err := os.OpenFile(filepath.Join(d.dir, d.name(0)), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+
+func (d *logStream) open() error {
+	if err := os.MkdirAll(d.dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(d.dir, logName(0)), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -200,43 +284,65 @@ func (d *diskLogs) open() error {
 	d.size = st.Size()
 	return nil
 }
-func (d *diskLogs) rotate() error {
+
+func (d *logStream) rotate() error {
 	if err := d.file.Close(); err != nil {
 		return err
 	}
 	d.file = nil
 	for i := logSegments - 1; i > 0; i-- {
-		err := os.Rename(filepath.Join(d.dir, d.name(i-1)), filepath.Join(d.dir, d.name(i)))
+		err := os.Rename(filepath.Join(d.dir, logName(i-1)), filepath.Join(d.dir, logName(i)))
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	return d.open()
 }
+
 func (d *diskLogs) flushLocked() {
 	d.queueMu.Lock()
 	events := d.pending
 	d.pending = nil
 	d.queueMu.Unlock()
-	if d.err != nil {
-		return
-	}
 	for _, e := range events {
+		stream := d.stream(e.Repo)
 		line, err := json.Marshal(e)
-		if err == nil && d.size > 0 && d.size+int64(len(line))+1 > logSegmentSize {
-			err = d.rotate()
-		}
-		if err == nil {
-			var n int
-			n, err = d.file.Write(append(line, '\n'))
-			d.size += int64(n)
-		}
 		if err != nil {
-			d.err = err
-			return
+			stream.err = err
+			continue
 		}
+		stream.write(line)
 	}
 }
+
+func (s *logStream) write(line []byte) {
+	if s.err != nil {
+		return
+	}
+	if s.file == nil {
+		s.err = s.open()
+	}
+	if s.err == nil && s.size > 0 && s.size+int64(len(line))+1 > logSegmentSize {
+		s.err = s.rotate()
+	}
+	if s.err == nil {
+		n, err := s.file.Write(append(line, '\n'))
+		s.size += int64(n)
+		s.err = err
+	}
+}
+
+func (d *diskLogs) closeStreams() error {
+	var err error
+	for _, stream := range d.streams {
+		if stream.file != nil {
+			err = errors.Join(err, stream.file.Close())
+		}
+		err = errors.Join(err, stream.err)
+	}
+	return err
+}
+
 func (d *diskLogs) run() {
 	defer close(d.done)
 	for {
@@ -248,15 +354,16 @@ func (d *diskLogs) run() {
 		case <-d.stop:
 			d.fileMu.Lock()
 			d.flushLocked()
-			if d.file != nil {
-				d.err = errors.Join(d.err, d.file.Close())
-			}
+			d.err = d.closeStreams()
 			d.fileMu.Unlock()
 			return
 		}
 	}
 }
+
 func (j *Journal) CloseDisk() error {
+	j.lifecycle.Lock()
+	defer j.lifecycle.Unlock()
 	j.mu.Lock()
 	d := j.disk
 	j.disk = nil
@@ -268,16 +375,18 @@ func (j *Journal) CloseDisk() error {
 	<-d.done
 	return d.err
 }
-func (d *diskLogs) snapshot() ([][]byte, error) {
+
+func (d *diskLogs) snapshot(repo string) ([][]byte, error) {
 	d.fileMu.Lock()
 	defer d.fileMu.Unlock()
 	d.flushLocked()
-	if d.err != nil {
-		return nil, d.err
+	stream := d.stream(repo)
+	if stream.err != nil {
+		return nil, stream.err
 	}
 	segments := make([][]byte, logSegments)
 	for i := range segments {
-		b, err := os.ReadFile(filepath.Join(d.dir, d.name(i)))
+		b, err := os.ReadFile(filepath.Join(stream.dir, logName(i)))
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -288,14 +397,15 @@ func (d *diskLogs) snapshot() ([][]byte, error) {
 	}
 	return segments, nil
 }
-func (j *Journal) ExportLogs(w io.Writer, diagnostics ...[]byte) error {
+
+func (j *Journal) ExportLogs(w io.Writer, repo string, diagnostics ...[]byte) error {
 	j.mu.Lock()
 	d := j.disk
 	j.mu.Unlock()
 	if d == nil {
 		return errors.New("device logs are not open")
 	}
-	segments, err := d.snapshot()
+	segments, err := d.snapshot(repo)
 	if err != nil {
 		return err
 	}
@@ -313,7 +423,7 @@ func (j *Journal) ExportLogs(w io.Writer, diagnostics ...[]byte) error {
 		if segments[i] == nil {
 			continue
 		}
-		entry, err := z.Create(d.name(i))
+		entry, err := z.Create(logName(i))
 		if err != nil {
 			return err
 		}
