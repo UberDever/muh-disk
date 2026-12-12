@@ -51,3 +51,4 @@
 - [x] (#android #ui) Tapping a file replaces the Browse or Transfers row with equal-width actions. OK dismisses them. Keep transfer checkboxes for batch actions and folder menus for batch review.
 - [x] (#android #ui) Recommend Segoe UI below Import font. Accept other supported families and reuse the stored font on restart. Host Gio checks covered row sizing, dismissal, transfer selection, scrolling and font parsing.
 - [x] (#android #release) Published [0.3.25](https://github.com/UberDever/muh-disk/releases/tag/v0.3.25). The APK digest matches the local signed build.
+- [x] (#android #ui) Use a deep blue Windows Phone-style launcher tile with a white disk stack and two sync arrows. Verified the packaged adaptive icon at mdpi.
