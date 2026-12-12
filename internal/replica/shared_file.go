@@ -208,7 +208,7 @@ func (r *Repo) copyShared(root *os.Root, p string, n Node, out io.Writer, ctx co
 }
 
 func (r *Repo) writeEntry(root *os.Root, p string, b []byte, expected string) error {
-	entry, err := r.prepareEntry(root, p, b, nil)
+	entry, err := r.prepareEntry(r.ctx, root, p, b, nil)
 	if err != nil {
 		return err
 	}
@@ -223,7 +223,7 @@ type preparedEntry struct {
 	raw  []byte
 }
 
-func (r *Repo) prepareEntry(root *os.Root, p string, b []byte, peers []Peer) (*preparedEntry, error) {
+func (r *Repo) prepareEntry(ctx context.Context, root *os.Root, p string, b []byte, peers []Peer) (*preparedEntry, error) {
 	n, blob, err := r.parseNode(p, b)
 	if err != nil {
 		return nil, err
@@ -234,7 +234,6 @@ func (r *Repo) prepareEntry(root *os.Root, p string, b []byte, peers []Peer) (*p
 	}
 	prepared := &preparedEntry{tmp: tmp, node: n, blob: blob}
 	if blob {
-		ctx := r.ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}

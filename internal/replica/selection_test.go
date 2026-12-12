@@ -183,3 +183,37 @@ func TestStageScanFeedbackAndCancel(t *testing.T) {
 		t.Fatal("missing empty result")
 	}
 }
+
+func TestCancelSubmitBeforeApply(t *testing.T) {
+	r := sharedTest(t)
+	putFile(t, r, "note.txt", "original")
+	putFile(t, r, "photo.jpg", "keep")
+	must(t, r.SelectAll())
+	must(t, r.SubmitSelection())
+	must(t, r.CommitSync(nil))
+	waitComplete(t, r)
+	putFile(t, r, "note.txt", "edited")
+	must(t, r.SelectFiles([]string{"note.txt"}, "Discard"))
+	must(t, r.SelectFiles([]string{"photo.jpg"}, "Remove"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := r.SubmitSelectionContext(ctx, cancel); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel returned %v", err)
+	}
+	wantFile(t, r, "note.txt", "edited")
+	wantFile(t, r, "photo.jpg", "keep")
+	if r.SelectionCount() != 2 || r.StagedCount() != 0 {
+		t.Fatal("cancellation changed review")
+	}
+	if got := r.log.RecentEvents(r.Root)[0].Message; !strings.HasPrefix(got, "Submit cancelled") {
+		t.Fatal(got)
+	}
+	must(t, r.SubmitSelection())
+	wantFile(t, r, "note.txt", "original")
+	if _, err := os.Stat(filepath.Join(r.Folder, "photo.jpg")); !os.IsNotExist(err) {
+		t.Fatal("removal missing after retry", err)
+	}
+	if got := r.log.RecentEvents(r.Root)[0].Message; !strings.HasPrefix(got, "Submitted 2 file choices") {
+		t.Fatal(got)
+	}
+}

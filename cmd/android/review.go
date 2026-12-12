@@ -17,6 +17,21 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 )
 
+func (p *panel) submit(r *replica.Repo) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancelSubmit = cancel
+	p.applyingSubmit.Store(false)
+	p.action(func() error {
+		defer cancel()
+		err := r.SubmitSelectionContext(ctx, func() { p.applyingSubmit.Store(true) })
+		p.completed <- func() { p.cancelSubmit = nil }
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			return nil
+		}
+		return err
+	})
+}
+
 func (p *panel) commitRows(r *replica.Repo) {
 	stage := workTile("stage-all", "Stage", stageVisual, func() {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -41,10 +56,11 @@ func (p *panel) commitRows(r *replica.Repo) {
 	n := r.SelectionCount()
 	p.label(fmt.Sprintf("%d selected · %d submitted", n, r.StagedCount()))
 	if n > 0 {
-		p.tiles(
-			workTile("submit", "Submit", submitVisual, func() { p.action(r.SubmitSelection) }),
-			workTile("cancel-selection", "Cancel", cancelVisual, func() { p.action(r.ClearSelection) }),
-		)
+		cancel := workTile("cancel-selection", "Cancel", cancelVisual, func() { p.action(r.ClearSelection) })
+		if p.cancelSubmit != nil && !p.applyingSubmit.Load() {
+			cancel = navTile("cancel-submit", "Cancel submit", cancelVisual, p.cancelSubmit)
+		}
+		p.tiles(workTile("submit", "Submit", submitVisual, func() { p.submit(r) }), cancel)
 	}
 	cfg := r.Config()
 	p.label("Session peers")

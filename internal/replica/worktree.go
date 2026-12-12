@@ -480,13 +480,21 @@ func (f WorkFile) Actions() []string {
 
 // Notes retain their inline bytes. A staged blob retains only its identity.
 func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
+	return r.captureReview(root, p, nil)
+}
+
+func (r *Repo) captureReview(root *os.Root, p string, scan *reviewScan) ([]byte, error) {
 	f, err := openRegular(root, p)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	var src io.Reader = f
+	if scan != nil {
+		src = reviewReader{f, scan}
+	}
 	if _, blob := r.FileType(p); blob {
-		n, raw, err := r.describeBlob(p, f, "")
+		n, raw, err := r.describeBlob(p, src, "")
 		if err != nil {
 			return nil, err
 		}
@@ -495,7 +503,7 @@ func (r *Repo) capture(root *os.Root, p string) ([]byte, error) {
 		}
 		return marshalNode(n)
 	}
-	b, err := readLimit(f, noteLimit)
+	b, err := readLimit(src, noteLimit)
 	if err != nil {
 		return nil, err
 	}

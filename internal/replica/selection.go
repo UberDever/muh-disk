@@ -163,7 +163,9 @@ func (r *Repo) SelectAll() error {
 	return r.SelectAllContext(r.ctx)
 }
 
-type stageScan struct {
+type reviewScan struct {
+	phase      string
+	total      int
 	ctx        context.Context
 	repo       *Repo
 	files      int
@@ -172,18 +174,22 @@ type stageScan struct {
 }
 
 // Report during large files too. One buffer serves the entire scan.
-func (s *stageScan) check() error {
+func (s *reviewScan) check() error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
 	if now := time.Now(); !now.Before(s.nextReport) {
-		s.repo.event("result", fmt.Sprintf("Stage · %d files checked · %.1f MiB read", s.files, float64(s.bytes)/(1<<20)))
+		count := fmt.Sprint(s.files)
+		if s.total > 0 {
+			count = fmt.Sprintf("%d/%d", s.files, s.total)
+		}
+		s.repo.event("result", fmt.Sprintf("%s · %s files · %.1f MiB read", s.phase, count, float64(s.bytes)/(1<<20)))
 		s.nextReport = now.Add(5 * time.Second)
 	}
 	return nil
 }
 
-func (s *stageScan) observe(root *os.Root, path string, buf []byte) (observation, error) {
+func (s *reviewScan) observe(root *os.Root, path string, buf []byte) (observation, error) {
 	file, err := openRegular(root, path)
 	if os.IsNotExist(err) {
 		return observation{}, nil
@@ -193,20 +199,39 @@ func (s *stageScan) observe(root *os.Root, path string, buf []byte) (observation
 	}
 	defer file.Close()
 	h := sha256.New()
-	var size int64
+	size, err := io.CopyBuffer(h, reviewReader{file, s}, buf)
+	return observation{hex.EncodeToString(h.Sum(nil)), size}, err
+}
+
+type reviewReader struct {
+	file *os.File
+	scan *reviewScan
+}
+
+func (r reviewReader) Read(buf []byte) (int, error) {
+	if err := r.scan.check(); err != nil {
+		return 0, err
+	}
+	n, err := r.file.Read(buf)
+	r.scan.bytes += int64(n)
+	return n, err
+}
+
+func (r *Repo) lockReview(ctx context.Context, action string) error {
+	if r.treeMu.TryLock() {
+		return nil
+	}
+	r.event("result", action+" · waiting for repository access")
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
 	for {
-		if err := s.check(); err != nil {
-			return observation{}, err
-		}
-		n, err := file.Read(buf)
-		h.Write(buf[:n])
-		size += int64(n)
-		s.bytes += int64(n)
-		if err == io.EOF {
-			return observation{hex.EncodeToString(h.Sum(nil)), size}, nil
-		}
-		if err != nil {
-			return observation{}, err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if r.treeMu.TryLock() {
+				return nil
+			}
 		}
 	}
 }
@@ -221,18 +246,8 @@ func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
 			err = fmt.Errorf("Stage failed: %w", err)
 		}
 	}()
-	if !r.treeMu.TryLock() {
-		r.event("result", "Stage · waiting for repository access")
-		ticker := time.NewTicker(200 * time.Millisecond)
-		for !r.treeMu.TryLock() {
-			select {
-			case <-ctx.Done():
-				ticker.Stop()
-				return ctx.Err()
-			case <-ticker.C:
-			}
-		}
-		ticker.Stop()
+	if err := r.lockReview(ctx, "Stage"); err != nil {
+		return err
 	}
 	defer r.treeMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -248,7 +263,7 @@ func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
 		return err
 	}
 	s.choices = nil
-	scan := stageScan{ctx: ctx, repo: r, nextReport: start.Add(2 * time.Second)}
+	scan := reviewScan{phase: "Stage", ctx: ctx, repo: r, nextReport: start.Add(2 * time.Second)}
 	buf := make([]byte, chunkSize)
 	next := map[string]choice{}
 	dirs := []string{""}
@@ -303,7 +318,23 @@ func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
 
 // Validate every observation, including Git entries, before changing files or review.json.
 func (r *Repo) SubmitSelection() error {
-	r.treeMu.Lock()
+	return r.SubmitSelectionContext(r.ctx, nil)
+}
+
+// applying marks the point after which cancellation could leave a partial edit.
+func (r *Repo) SubmitSelectionContext(ctx context.Context, applying func()) (err error) {
+	start := time.Now()
+	r.event("result", fmt.Sprintf("Submit · checking %d selections", r.SelectionCount()))
+	defer func() {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			r.event("result", "Submit cancelled · selection kept")
+		} else if err != nil {
+			err = fmt.Errorf("Submit failed: %w", err)
+		}
+	}()
+	if err := r.lockReview(ctx, "Submit"); err != nil {
+		return err
+	}
 	defer r.treeMu.Unlock()
 	root, err := os.OpenRoot(r.Folder)
 	if err != nil {
@@ -316,25 +347,37 @@ func (r *Repo) SubmitSelection() error {
 	}
 	paths := slices.Sorted(maps.Keys(r.choices))
 	if len(paths) == 0 {
+		r.event("result", "Submit · no selections")
 		return nil
 	}
+	scan := reviewScan{ctx: ctx, repo: r, phase: "Submit · checking", total: len(paths), nextReport: start.Add(2 * time.Second)}
+	buf := make([]byte, chunkSize)
 	next := map[string]Draft{}
 	replacements := map[string]*preparedEntry{}
-	for _, p := range paths {
+	for i, p := range paths {
+		scan.files = i
+		if err := scan.check(); err != nil {
+			return err
+		}
 		c := r.choices[p]
-		if err := c.validateFile(root, p); err != nil {
+		if err := c.validateFile(root, p, &scan, buf); err != nil {
 			return err
 		}
 		if entryID(s.entries, p) != c.Base || !sameDraft(s.drafts[p], c.Draft) {
 			return fmt.Errorf("%s: Git entry changed since selection", p)
 		}
 	}
-	for _, p := range paths {
+	scan.phase = "Submit · preparing"
+	for i, p := range paths {
+		scan.files = i
+		if err := scan.check(); err != nil {
+			return err
+		}
 		c := r.choices[p]
 		o := c.Observed
 		switch c.Action {
 		case "Stage":
-			b, err := r.capture(root, p)
+			b, err := r.captureReview(root, p, &scan)
 			if err != nil {
 				return err
 			}
@@ -357,7 +400,7 @@ func (r *Repo) SubmitSelection() error {
 			if c.Action == "Discard" {
 				peers = r.Config().Peers
 			}
-			entry, err := r.prepareEntry(root, p, s.entries[p], peers)
+			entry, err := r.prepareEntry(ctx, root, p, s.entries[p], peers)
 			if err != nil {
 				if c.Action == "Restore" && errors.Is(err, errMissingBlock) {
 					continue
@@ -379,17 +422,32 @@ func (r *Repo) SubmitSelection() error {
 	if head != s.head {
 		return errors.New("HEAD changed during Submit")
 	}
-	for _, p := range paths {
+	scan.phase = "Submit · rechecking"
+	for i, p := range paths {
+		scan.files = i
+		if err := scan.check(); err != nil {
+			return err
+		}
 		c := r.choices[p]
 		if !sameDraft(r.drafts[p], c.Draft) {
 			return fmt.Errorf("%s: submitted entry changed", p)
 		}
 		if len(replacements) > 0 {
-			if err := c.validateFile(root, p); err != nil {
+			if err := c.validateFile(root, p, &scan, buf); err != nil {
 				return err
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if applying != nil {
+		applying()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.event("result", fmt.Sprintf("Submit · applying %d selections", len(paths)))
 	for _, p := range paths {
 		c := r.choices[p]
 		if entry := replacements[p]; entry != nil {
@@ -430,7 +488,7 @@ func (r *Repo) SubmitSelection() error {
 		return err
 	}
 	r.requestCheckout()
-	r.event("result", fmt.Sprintf("Submitted %d file choices", len(paths)))
+	r.event("result", fmt.Sprintf("Submitted %d file choices · %s", len(paths), time.Since(start).Round(time.Millisecond)))
 	return nil
 }
 func (o observation) String() string {
@@ -440,8 +498,8 @@ func (o observation) String() string {
 	return fmt.Sprintf("%d bytes, SHA-256 %s", o.Size, o.Hash)
 }
 
-func (c choice) validateFile(root *os.Root, p string) error {
-	o, err := observe(root, p)
+func (c choice) validateFile(root *os.Root, p string, scan *reviewScan, buf []byte) error {
+	o, err := scan.observe(root, p, buf)
 	if err != nil {
 		return fmt.Errorf("%s: %w", p, err)
 	}

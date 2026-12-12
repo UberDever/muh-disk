@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -38,6 +39,8 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
+	cancelSubmit                     func()
+	applyingSubmit                   atomic.Bool
 	cancelStage                      func()
 	columns, gridLimit               int
 	creating, landscape, sortOptions bool
