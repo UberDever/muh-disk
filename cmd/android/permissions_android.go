@@ -46,6 +46,7 @@ func (p *panel) permissionRows() {
 	}{
 		{"storage", "Shared storage", "Shared storage", storageVisual},
 		{"network", "Network permission", "Network permission", networkVisual},
+		{"alarms", "Alarms and reminders", "Exact alarms", batteryVisual},
 		{"battery", "Unrestricted battery use", "Battery optimization", batteryVisual},
 		{"updates", "Install app updates", "Install updates", updateVisual},
 	} {

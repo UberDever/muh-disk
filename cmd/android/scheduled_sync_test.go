@@ -38,6 +38,22 @@ func TestNextWindowRequiresAnUnfinishedSlotAndAPeer(t *testing.T) {
 	check(now, windowSlot{}, time.Time{})
 }
 
+func TestDelayedWakeCoalescesMissedSlots(t *testing.T) {
+	s := replica.SyncSchedule{EveryHours: 3, ListenMinutes: 10}
+	cfg := replica.Config{SyncSchedule: s, Peers: []replica.Peer{{Name: "tablet"}}}
+	now := time.Date(2026, 12, 12, 4, 21, 44, 0, time.UTC)
+	start, _ := s.Window(now)
+	due := start.Add(-s.Period()).Unix()
+	if !lateWindow(cfg, now, due, windowSlot{}) || lateWindow(cfg, now, 0, windowSlot{}) ||
+		lateWindow(cfg, now, due, windowSlot{s, start}) {
+		t.Fatal("late wake should run once, only for a scheduled delivery")
+	}
+	cfg.LastSyncSlot = start.Unix()
+	if lateWindow(cfg, now, due, windowSlot{}) {
+		t.Fatal("replayed completed slot")
+	}
+}
+
 func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 	dir, volume := t.TempDir(), t.TempDir()
 	catalog := filepath.Join(dir, "repositories")

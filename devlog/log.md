@@ -42,3 +42,7 @@
 - [x] (#android #release) Published [0.3.21](https://github.com/UberDever/muh-disk/releases/tag/v0.3.21) and verified the released APK digest against the local signed build.
 - [x] (#android #ui) Add Date modified (newest first) to Browse. Sort folders and files by local modification time within their groups. Break ties by name. Entries without local timestamps come last in their group.
 - [x] (#android #release) Published [0.3.22](https://github.com/UberDever/muh-disk/releases/tag/v0.3.22). The signed APK digest matches the local build.
+
+### 12.12.26
+- (#sync #evidence) Noon probes timed out in both directions despite overlapping jobs. Both devices later transferred 36 photos manually. Overnight jobs ran outside their configured ten minutes despite battery exemptions.
+- (#android #sync) Request a UTC wake alarm when Android permits it. Retain the persisted job as fallback. Request physical Wi-Fi during the job, log authenticated incoming probes and give an overdue delivery one bounded catch-up window for the latest unprocessed slot.

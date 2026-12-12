@@ -43,6 +43,15 @@ func nextWindow(cfg replica.Config, now time.Time, skipped windowSlot) time.Time
 	return start
 }
 
+// A delayed job can span several slots. Replay the latest eligible slot once.
+func lateWindow(cfg replica.Config, now time.Time, due int64, skipped windowSlot) bool {
+	s := cfg.SyncTiming()
+	start, end := s.Window(now)
+	return due > 0 && !s.Disabled && len(cfg.Peers) > 0 && due <= start.Unix() &&
+		!now.Before(end) && cfg.LastSyncSlot < start.Unix() &&
+		skipped != (windowSlot{s, start})
+}
+
 func earlierDue(next int64, due time.Time) int64 {
 	if !due.IsZero() && (next < 0 || due.Unix() < next) {
 		return due.Unix()
@@ -132,7 +141,7 @@ func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, d
 	for ctx.Err() == nil {
 		c.mu.Lock()
 		now := time.Now()
-		next, scanErr := c.openWindowsLocked(ctx, dir, now, journal, skipped, &workers)
+		next, scanErr := c.openWindowsLocked(ctx, dir, now, due, journal, skipped, &workers)
 		if scanErr != nil {
 			c.mu.Unlock()
 			journal.Add("", "error", "Read scheduled sync settings: "+scanErr.Error())
@@ -169,7 +178,7 @@ func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, d
 	return ctx.Err()
 }
 
-func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now time.Time, journal *replica.Journal, skipped map[string]windowSlot, workers *sync.WaitGroup) (int64, error) {
+func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now time.Time, jobDue int64, journal *replica.Journal, skipped map[string]windowSlot, workers *sync.WaitGroup) (int64, error) {
 	attached, _, err := replica.ReadRegistrations(dir)
 	if err != nil {
 		return -1, err
@@ -182,13 +191,16 @@ func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now t
 		}
 		cfg := attached[root]
 		due := nextWindow(cfg, now, skipped[root])
-		if due.IsZero() || due.After(now) {
-			next = earlierDue(next, due)
-			continue
-		}
 		timing := cfg.SyncTiming()
 		start, end := timing.Window(now)
 		slot := windowSlot{timing, start}
+		if lateWindow(cfg, now, jobDue, skipped[root]) {
+			end = now.Add(time.Duration(timing.ListenMinutes) * time.Minute)
+			journal.Add(root, "info", "Late scheduled wake · listening until "+end.UTC().Format(time.RFC3339))
+		} else if due.IsZero() || due.After(now) {
+			next = earlierDue(next, due)
+			continue
+		}
 		r := c.live[root]
 		if r == nil {
 			r, err = replica.OpenScheduled(root, journal)

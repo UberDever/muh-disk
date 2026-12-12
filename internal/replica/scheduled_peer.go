@@ -271,6 +271,9 @@ func (r *Repo) serveTip(w http.ResponseWriter, q *http.Request) {
 	id := clientID(q)
 	s.observeCheckout(id, q.Header)
 	query := q.URL.Query()
+	if query.Has("discover") {
+		r.event("detail", "Received scheduled probe from "+q.RemoteAddr+" · "+id)
+	}
 	want := q.Header.Get("Muh-Head")
 	s.mu.Lock()
 	p := s.peerLocked(id)

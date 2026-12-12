@@ -26,8 +26,8 @@ patch --batch --fuzz=0 -s -d "$tmp/cmd" -p1 < build/gogio-archive-job.patch
 export GOWORK="$tmp/go.work"
 go work edit -replace="gioui.org=$tmp/gio"
 
-version=0.3.22
-version_code=22
+version=0.3.23
+version_code=23
 "$tmp/gogio" -signkey build/cache/android-debug.p12 -signpass android \
   -target android -arch arm64 -minsdk 30 -targetsdk 35 \
   -appid dev.uberdever.muhdisk.v03 -name "muh disk" -version "$version.$version_code" -ldflags "-X main.versionName=$version" \

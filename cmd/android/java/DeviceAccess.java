@@ -25,6 +25,7 @@ public final class DeviceAccess {
                 == PackageManager.PERMISSION_GRANTED ? "Granted" : "Denied");
         out.put("Battery optimization", ctx.getSystemService(PowerManager.class)
                 .isIgnoringBatteryOptimizations(ctx.getPackageName()) ? "Exempt" : "Active");
+        out.put("Exact alarms", Build.VERSION.SDK_INT < 31 || ctx.getSystemService(android.app.AlarmManager.class).canScheduleExactAlarms());
         out.put("Background restricted", ctx.getSystemService(ActivityManager.class).isBackgroundRestricted());
         out.put("Install updates", ctx.getPackageManager().canRequestPackageInstalls());
         out.put("Standby bucket", ctx.getSystemService(UsageStatsManager.class).getAppStandbyBucket());
@@ -62,6 +63,7 @@ public final class DeviceAccess {
         String action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS;
         Uri uri = Uri.fromParts("package", ctx.getPackageName(), null);
         if ("storage".equals(access)) action = Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION;
+        if ("alarms".equals(access) && Build.VERSION.SDK_INT >= 31) action = Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM;
         if ("updates".equals(access)) action = Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES;
         if ("battery".equals(access)) {
             action = Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS;

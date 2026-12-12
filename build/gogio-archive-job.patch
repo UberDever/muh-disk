@@ -1,12 +1,14 @@
 --- a/gogio/androidbuild.go
 +++ b/gogio/androidbuild.go
-@@ -465,2 +465,4 @@
+@@ -465,2 +465,6 @@
 -	<uses-sdk android:minSdkVersion="{{.MinSDK}}" android:targetSdkVersion="{{.TargetSDK}}" />
 +	<uses-sdk android:minSdkVersion="{{.MinSDK}}" android:targetSdkVersion="{{.TargetSDK}}" />
 +	<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 +	<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
++	<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
++	<uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
  {{range .Permissions}}	<uses-permission android:name="{{.}}"/>
-@@ -488,3 +490,21 @@
+@@ -488,3 +492,23 @@
 -		</activity>
 +		</activity>
 +		<provider android:name="org.gioui.AppUpdate" android:authorities="dev.uberdever.muhdisk.v03.update"
@@ -25,6 +27,8 @@
 +			<intent-filter>
 +				<action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
 +				<action android:name="android.intent.action.TIME_SET"/>
++				<action android:name="android.intent.action.BOOT_COMPLETED"/>
++				<action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"/>
 +			</intent-filter>
 +		</receiver>
 -	</application>

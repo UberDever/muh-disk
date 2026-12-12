@@ -1,5 +1,7 @@
 package org.gioui;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
@@ -108,6 +110,20 @@ public final class SyncJob extends RepositoryJob {
                 scheduler.cancel(other);
             }
         }
+        AlarmManager alarms = context.getSystemService(AlarmManager.class);
+        Intent intent = new Intent(context, Restore.class).setAction("org.gioui.SYNC_WINDOW");
+        PendingIntent signal = PendingIntent.getBroadcast(context, 0, intent.putExtra(DUE, due),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        if (due > System.currentTimeMillis() / 1000 &&
+                (android.os.Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms())) {
+            try {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, TimeUnit.SECONDS.toMillis(due), signal);
+            } catch (SecurityException denied) {
+                Log.w("muh-disk", "Exact wake unavailable", denied);
+            }
+        } else {
+            alarms.cancel(signal);
+        }
         deferred = null;
         clockChanged = false;
     }
@@ -130,6 +146,8 @@ public final class SyncJob extends RepositoryJob {
     }
 
     @Override boolean runRepositoryJob(long token, Context context, String dataDir, int jobID) {
+        android.net.ConnectivityManager manager = context.getSystemService(android.net.ConnectivityManager.class);
+        android.net.ConnectivityManager.NetworkCallback request = null;
         boolean observing = false;
         try {
             try {
@@ -144,12 +162,22 @@ public final class SyncJob extends RepositoryJob {
                 if (work == null || work.token != token) return false;
                 due = work.params.getExtras().getLong(DUE, 0);
             }
+            if (due > 0) {
+                try {
+                    android.net.ConnectivityManager.NetworkCallback callback = new android.net.ConnectivityManager.NetworkCallback();
+                    manager.requestNetwork(PeerWifi.physicalNetwork(), callback);
+                    request = callback;
+                } catch (RuntimeException denied) {
+                    Log.w("muh-disk", "Scheduled Wi-Fi request unavailable", denied);
+                }
+            }
             String diagnostics;
             try { diagnostics = DeviceAccess.report(context); }
             catch (Exception err) { diagnostics = "Unavailable: " + err; }
             return runDue(token, context, dataDir, jobID, due, diagnostics);
         } finally {
-            if (observing) PeerWifi.release();
+            try { if (request != null) manager.unregisterNetworkCallback(request); }
+            finally { if (observing) PeerWifi.release(); }
         }
     }
 
@@ -158,6 +186,24 @@ public final class SyncJob extends RepositoryJob {
     // process. The receiver never loads Go or touches repository storage.
     public static final class Restore extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
+            if ("org.gioui.SYNC_WINDOW".equals(intent.getAction())) {
+                long due = intent.getLongExtra(DUE, -1);
+                synchronized (jobsLock) {
+                    JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+                    for (int id : new int[]{FIRST, SECOND}) {
+                        JobInfo pending = scheduler.getPendingJob(id);
+                        if (workers.get(id) != null || pending == null ||
+                                pending.getExtras().getLong(DUE, 0) != due) continue;
+                        JobInfo.Builder immediate = new JobInfo.Builder(id, new ComponentName(context, SyncJob.class))
+                                .setExtras(pending.getExtras());
+                        if (android.os.Build.VERSION.SDK_INT >= 31) immediate.setExpedited(true);
+                        else immediate.setOverrideDeadline(0);
+                        scheduler.schedule(immediate.build());
+                        break;
+                    }
+                }
+                return;
+            }
             boolean clock = Intent.ACTION_TIME_CHANGED.equals(intent.getAction());
             schedule(context, 0, 0, 0, clock);
         }
