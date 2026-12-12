@@ -143,6 +143,16 @@ func (d DB) Commit(changes map[string]*[]byte, name string) error {
 // CommitFrom publishes only if parent is still the tip. libgit2 checks the
 // first parent when it updates HEAD, including against external Git writers.
 func (d DB) CommitFrom(parent string, changes map[string]*[]byte, name, message string) error {
+	return d.commitFrom(parent, changes, name, message, nil)
+}
+
+// CommitProgress reports successful object writes. Deletions update the
+// index only. The last callback runs just before creating the tree and commit.
+func (d DB) CommitProgress(changes map[string]*[]byte, name string, progress func(done, total int)) error {
+	return d.commitFrom("HEAD", changes, name, "Commit selected files", progress)
+}
+
+func (d DB) commitFrom(parent string, changes map[string]*[]byte, name, message string, progress func(done, total int)) error {
 	return d.with(false, func(r *C.git_repository) error {
 		head, e := lookup(r, parent)
 		if e != nil {
@@ -158,8 +168,10 @@ func (d DB) CommitFrom(parent string, changes map[string]*[]byte, name, message 
 			return e
 		}
 		// Remove old paths first when a file replaces a directory or vice versa.
+		total, done := 0, 0
 		for path, data := range changes {
 			if data != nil {
+				total++
 				continue
 			}
 			p, free := str(path)
@@ -168,6 +180,9 @@ func (d DB) CommitFrom(parent string, changes map[string]*[]byte, name, message 
 			if e = check(rc); e != nil {
 				return e
 			}
+		}
+		if progress != nil {
+			progress(0, total)
 		}
 		for path, data := range changes {
 			if data == nil {
@@ -178,6 +193,10 @@ func (d DB) CommitFrom(parent string, changes map[string]*[]byte, name, message 
 			free()
 			if e = check(rc); e != nil {
 				return e
+			}
+			done++
+			if progress != nil {
+				progress(done, total)
 			}
 		}
 		return makeCommit(r, idx, name, message, head, nil)
@@ -220,7 +239,11 @@ func (d DB) ChangedFiles(old, head string) (count int, sample []string, err erro
 	return
 }
 
-func (d DB) Entries(ref string) (files map[string][]byte, err error) {
+func (d DB) Entries(ref string) (map[string][]byte, error) {
+	return d.EntriesProgress(ref, nil)
+}
+
+func (d DB) EntriesProgress(ref string, progress func(done, total int)) (files map[string][]byte, err error) {
 	files = map[string][]byte{}
 	err = d.with(false, func(r *C.git_repository) error {
 		head, e := lookup(r, ref)
@@ -233,7 +256,8 @@ func (d DB) Entries(ref string) (files map[string][]byte, err error) {
 		if e = check(C.md_index(&idx, r, head)); e != nil {
 			return e
 		}
-		for i := C.size_t(0); i < C.git_index_entrycount(idx); i++ {
+		total := C.git_index_entrycount(idx)
+		for i := C.size_t(0); i < total; i++ {
 			entry := C.git_index_get_byindex(idx, i)
 			if entry.mode != C.GIT_FILEMODE_BLOB {
 				return errors.New("unsupported Git entry")
@@ -249,6 +273,9 @@ func (d DB) Entries(ref string) (files map[string][]byte, err error) {
 			}
 			files[C.GoString(entry.path)] = C.GoBytes(C.git_blob_rawcontent(b), C.int(n))
 			C.git_blob_free(b)
+			if progress != nil {
+				progress(int(i)+1, int(total))
+			}
 		}
 		return nil
 	})

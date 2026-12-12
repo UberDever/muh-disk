@@ -243,7 +243,7 @@ func (r *Repo) planLocked() (err error) {
 		if e := r.prepareIndex(); e != nil {
 			return e
 		}
-		if r.target != target {
+		if r.target != target && len(r.jobs) > 0 {
 			entries, err := r.db.Entries(target)
 			if err != nil {
 				return err
@@ -256,8 +256,8 @@ func (r *Repo) planLocked() (err error) {
 					delete(r.jobs, p)
 				}
 			}
-			r.target = target
 		}
+		r.target = target
 		// A new manual sync can retry a transfer that failed or was cancelled.
 		for p, j := range r.jobs {
 			if j.State == "Failed" || j.State == "Cancelled" {

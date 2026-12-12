@@ -598,11 +598,19 @@ func (r *Repo) Mark(paths []string, action string) error {
 	return e
 }
 func (r *Repo) commit() error {
+	progress := r.progress("Commit · waiting for repository access", 5*time.Second)
+	defer progress.close()
+	progress.update("Commit · starting", 0, r.StagedCount(), true)
+	progress.update("Commit · waiting for repository access", 0, 0, false)
 	r.treeMu.Lock()
 	defer r.treeMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entries, err := r.db.Entries("HEAD")
+	total := r.StagedCount()
+	progress.update("Commit · reading Git entries", 0, 0, false)
+	entries, err := r.db.EntriesProgress("HEAD", func(done, total int) {
+		progress.update("Commit · reading Git entries", done, total, false)
+	})
 	if err != nil {
 		return err
 	}
@@ -617,6 +625,7 @@ func (r *Repo) commit() error {
 			return err
 		}
 	}
+	progress.update("Commit · validating changes", 0, total, true)
 	changes := map[string]*[]byte{}
 	var applied []string
 	for p, d := range r.drafts {
@@ -636,6 +645,7 @@ func (r *Repo) commit() error {
 		}
 		current, exists := entries[p]
 		applied = append(applied, p)
+		progress.update("Commit · validating changes", len(applied), total, false)
 		if d.Remove && !exists || !d.Remove && exists && bytes.Equal(current, d.Data) {
 			continue
 		}
@@ -665,7 +675,15 @@ func (r *Repo) commit() error {
 			}
 		}
 	}
-	if e := r.db.Commit(changes, r.cfg.Device); e != nil {
+	progress.update("Commit · preparing Git index", 0, 0, false)
+	if e := r.db.CommitProgress(changes, r.cfg.Device, func(done, total int) {
+		if total > 0 {
+			progress.update("Commit · writing Git objects", done, total, done == 0 || done == total)
+		}
+		if done == total {
+			progress.update("Commit · creating commit", 0, 0, true)
+		}
+	}); e != nil {
 		return e
 	}
 	h, e := r.db.Ref("HEAD")
@@ -673,6 +691,7 @@ func (r *Repo) commit() error {
 		return e
 	}
 	r.registryHead.Store(&h)
+	progress.update("Commit · saving local state", 0, 0, false)
 	if r.Folder != "" {
 		baseline, err := r.checkoutBaseline()
 		if err != nil {
@@ -695,12 +714,13 @@ func (r *Repo) commit() error {
 	}); e != nil {
 		return e
 	}
-	r.event("result", fmt.Sprintf("Committed %d paths · %.8s", len(changes), h))
+	r.event("result", fmt.Sprintf("Committed %d paths · %.8s · %s", len(changes), h, time.Since(progress.start).Round(time.Millisecond)))
 	for p, data := range changes {
 		if data == nil {
 			r.event("detail", fmt.Sprintf("Committed Git removal · %s · %.8s", p, h))
 		}
 	}
+	progress.update("Updating transfer status", 0, 0, true)
 	return r.planLocked()
 }
 func (r *Repo) Read(p string, w io.Writer) error {

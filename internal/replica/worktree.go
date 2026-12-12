@@ -125,7 +125,11 @@ type treeSnapshot struct {
 	previous map[string]string
 }
 
-func (r *Repo) snapshot() (s treeSnapshot, err error) {
+func (r *Repo) snapshot() (treeSnapshot, error) {
+	return r.snapshotProgress(nil)
+}
+
+func (r *Repo) snapshotProgress(report func(int, int)) (s treeSnapshot, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s.mimePolicy = r.mimePolicy
@@ -134,7 +138,7 @@ func (r *Repo) snapshot() (s treeSnapshot, err error) {
 	if err != nil {
 		return
 	}
-	s.entries, err = r.db.Entries("HEAD")
+	s.entries, err = r.db.EntriesProgress("HEAD", report)
 	if err != nil {
 		return
 	}
@@ -807,7 +811,11 @@ func (r *Repo) markCheckpointMigratedLocked() error {
 }
 
 func (r *Repo) reconcile() error {
-	s, err := r.snapshot()
+	progress := r.progress("Updating transfer status · reading Git entries", 5*time.Second)
+	defer progress.close()
+	s, err := r.snapshotProgress(func(done, total int) {
+		progress.update("Updating transfer status · reading Git entries", done, total, false)
+	})
 	if err != nil {
 		return err
 	}
@@ -826,6 +834,7 @@ func (r *Repo) reconcile() error {
 	if err = r.recordStaged(baseline, s.entries, s.drafts); err != nil {
 		return err
 	}
+	progress.update("Updating transfer status · checking removals", 0, 0, false)
 	changed := false
 	for p, old := range baseline {
 		if _, ok := s.entries[p]; ok {
@@ -859,7 +868,10 @@ func (r *Repo) reconcile() error {
 	}
 	_, checkpoint := r.Heads()
 	blobsReady := true
+	checked := 0
 	for p, b := range s.entries {
+		progress.update("Updating transfer status · checking files", checked, len(s.entries), false)
+		checked++
 		if !safePath(p) {
 			return fmt.Errorf("invalid path %q", p)
 		}
@@ -907,6 +919,7 @@ func (r *Repo) reconcile() error {
 		baseline[p] = want
 		changed = true
 	}
+	progress.update("Updating transfer status · saving checkpoint", checked, len(s.entries), false)
 	if changed {
 		if err = writeJSON(filepath.Join(r.Root, "checkout.json"), baseline); err != nil {
 			return err

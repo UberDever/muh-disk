@@ -340,6 +340,10 @@ func (r *Repo) CommitSync(peers []Peer) error {
 	if e := r.commit(); e != nil {
 		return e
 	}
+	// Commit already scheduled local checkout.
+	if len(peers) == 0 {
+		return nil
+	}
 	_, err := r.sync(r.ctx, peers, false)
 	return err
 }
