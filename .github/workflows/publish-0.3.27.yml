@@ -1,0 +1,24 @@
+name: Publish signed 0.3.27 release
+on:
+  push:
+    branches: [v0.3]
+    paths: [.github/workflows/publish-0.3.27.yml]
+permissions:
+  contents: write
+jobs:
+  share:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify locally built files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/c509b08c40d1030ded82c4d5543f762207e07392c71251d181ae867b3c778d4a" --jq .content | base64 --decode > muh-disk.apk
+          echo "e38aae1b767c81f79201336d6c2d23c58f88de90e809fa2935286faf34fc02a0  muh-disk.apk" >> SHA256SUMS
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/aa5a8947651fb4af2c30815312f6ec593702fae0ceb32cf8de594846bbc02246" --jq .content | base64 --decode > muh-disk-linux-amd64.tar.gz
+          echo "54912d72b48d3f30b41267d33cfa0f67c554f3e12c7efed76e5f9c097109d152  muh-disk-linux-amd64.tar.gz" >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release upload v0.3.27 --repo "$GITHUB_REPOSITORY" muh-disk.apk muh-disk-linux-amd64.tar.gz SHA256SUMS --clobber
+          gh release edit v0.3.27 --repo "$GITHUB_REPOSITORY" --draft=false --latest
