@@ -50,3 +50,4 @@
 - [x] (#android #sync #evidence) Sleeping peers verified in 0.3.24. At 05:58 UTC Android started both previously absent processes with both screens asleep. By 05:58:15 the receiver had the expected note and photo hashes, HEAD and checkout checkpoint. Neither activity opened. [Test run](https://github.com/UberDever/muh-disk/actions/runs/48938184010)
 - [x] (#android #ui) Tapping a file replaces the Browse or Transfers row with equal-width actions. OK dismisses them. Keep transfer checkboxes for batch actions and folder menus for batch review.
 - [x] (#android #ui) Recommend Segoe UI below Import font. Accept other supported families and reuse the stored font on restart. Host Gio checks covered row sizing, dismissal, transfer selection, scrolling and font parsing.
+- [x] (#android #release) Published [0.3.25](https://github.com/UberDever/muh-disk/releases/tag/v0.3.25). The APK digest matches the local signed build.
