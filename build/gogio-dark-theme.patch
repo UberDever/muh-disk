@@ -31,3 +31,16 @@
 @@ -456 +457 @@
 -	android:versionName="{{.Version}}">
 +	android:versionName="{{.Version.StringCompact}}">
+--- a/gogio/androidbuild.go
++++ b/gogio/androidbuild.go
+@@ -408,4 +408,8 @@
+ <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+-    <background android:drawable="@mipmap/ic_launcher_adaptive" />
+-    <foreground android:drawable="@mipmap/ic_launcher_adaptive" />
++    <background>
++        <shape><solid android:color="#0036a1" /></shape>
++    </background>
++    <foreground>
++        <inset android:drawable="@mipmap/ic_launcher_adaptive" android:inset="16%" />
++    </foreground>
+ </adaptive-icon>`), 0o660)
