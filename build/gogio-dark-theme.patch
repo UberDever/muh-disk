@@ -1,0 +1,46 @@
+--- a/gogio/androidbuild.go
++++ b/gogio/androidbuild.go
+@@ -56,17 +56,17 @@
+ 	themes = `<?xml version="1.0" encoding="utf-8"?>
+ <resources>
+ 	<style name="Theme.GioApp" parent="android:style/Theme.NoTitleBar">
+-		<item name="android:windowBackground">@android:color/white</item>
++		<item name="android:windowBackground">#10191d</item>
+ 	</style>
+ </resources>`
+ 	themesV21 = `<?xml version="1.0" encoding="utf-8"?>
+ <resources>
+ 	<style name="Theme.GioApp" parent="android:style/Theme.NoTitleBar">
+-		<item name="android:windowBackground">@android:color/white</item>
++		<item name="android:windowBackground">#10191d</item>
+ 
+ 		<item name="android:windowDrawsSystemBarBackgrounds">true</item>
+-		<item name="android:navigationBarColor">#40000000</item>
+-		<item name="android:statusBarColor">#40000000</item>
++		<item name="android:navigationBarColor">#10191d</item>
++		<item name="android:statusBarColor">#10191d</item>
+ 	</style>
+ </resources>`
+ )
+--- a/gogio/androidbuild.go
++++ b/gogio/androidbuild.go
+@@ -438 +438,2 @@
+-	appName := UppercaseName(bi.name)
++	permissions = append(permissions, "android.permission.MANAGE_EXTERNAL_STORAGE")
++	appName := bi.name
+@@ -456 +457 @@
+-	android:versionName="{{.Version}}">
++	android:versionName="{{.Version.StringCompact}}">
+--- a/gogio/androidbuild.go
++++ b/gogio/androidbuild.go
+@@ -408,4 +408,8 @@
+ <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+-    <background android:drawable="@mipmap/ic_launcher_adaptive" />
+-    <foreground android:drawable="@mipmap/ic_launcher_adaptive" />
++    <background>
++        <shape><solid android:color="#0036a1" /></shape>
++    </background>
++    <foreground>
++        <inset android:drawable="@mipmap/ic_launcher_adaptive" android:inset="16%" />
++    </foreground>
+ </adaptive-icon>`), 0o660)
