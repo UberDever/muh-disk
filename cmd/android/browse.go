@@ -272,8 +272,6 @@ func (p *panel) fileHeader(g G, r *replica.Repo, f replica.WorkFile) D {
 			} else {
 				p.showFolder(f.Path)
 			}
-		case p.file == f.Path:
-			p.file = ""
 		default:
 			p.file = f.Path
 		}
@@ -308,15 +306,20 @@ func (p *panel) fileHeader(g G, r *replica.Repo, f replica.WorkFile) D {
 }
 
 func (p *panel) fileTile(g G, r *replica.Repo, f replica.WorkFile) D {
+	if !f.Directory && p.file == f.Path {
+		return p.entryActions(g, f.Path, f.ReviewActions(), func(action string) {
+			p.action(func() error { return r.SelectFiles([]string{f.Path}, action) })
+		})
+	}
 	return layout.Background{}.Layout(g, func(g G) D {
 		paint.FillShape(g.Ops, rgb(0x26343b), clip.Rect{Max: g.Constraints.Min}.Op())
 		return D{Size: g.Constraints.Min}
 	}, func(g G) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(func(g G) D { return p.fileHeader(g, r, f) }), layout.Rigid(func(g G) D {
-			if p.file != f.Path {
+			if !f.Directory || p.file != f.Path {
 				return D{}
 			}
-			return layout.UniformInset(8).Layout(g, func(g G) D { return p.itemMenu(g, r, f) })
+			return layout.UniformInset(8).Layout(g, func(g G) D { return p.folderActions(g, r, f) })
 		}))
 	})
 }
@@ -345,20 +348,14 @@ func (p *panel) folderMenu(r *replica.Repo, dir string) {
 	})
 }
 
-func (p *panel) itemMenu(g G, r *replica.Repo, f replica.WorkFile) D {
-	files := []replica.WorkFile{f}
-	var children []layout.FlexChild
-	if f.Directory {
-		if p.folderContents == nil {
-			return material.Body2(p.th, "Reading folder…").Layout(g)
-		}
-		files = p.folderContents.Files
-	} else {
-		children = append(children, layout.Rigid(material.Body2(p.th, f.State).Layout))
+func (p *panel) folderActions(g G, r *replica.Repo, f replica.WorkFile) D {
+	if p.folderContents == nil {
+		return material.Body2(p.th, "Reading folder…").Layout(g)
 	}
+	var children []layout.FlexChild
 	for _, action := range []string{"Stage", "Remove", "Discard", "Restore", "Unstage"} {
 		var paths []string
-		for _, item := range files {
+		for _, item := range p.folderContents.Files {
 			if slices.Contains(item.ReviewActions(), action) {
 				paths = append(paths, item.Path)
 			}
@@ -366,10 +363,7 @@ func (p *panel) itemMenu(g G, r *replica.Repo, f replica.WorkFile) D {
 		if len(paths) == 0 {
 			continue
 		}
-		label := action
-		if f.Directory {
-			label = fmt.Sprintf("%s · %d files", action, len(paths))
-		}
+		label := fmt.Sprintf("%s · %d files", action, len(paths))
 		children = append(children, layout.Rigid(func(g G) D {
 			return layout.Inset{Top: 4}.Layout(g, func(g G) D {
 				return p.button(g, "action/"+f.Path+"/"+action, label, func() {

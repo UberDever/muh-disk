@@ -254,6 +254,7 @@ func (p *panel) goTo(page string) {
 	p.page = page
 	p.browseSeq++
 	p.transferView = nil
+	p.file = ""
 	p.confirm = ""
 	p.rows = nil
 	p.list.Position = layout.Position{}
@@ -278,14 +279,12 @@ func (p *panel) back() {
 	if p.page == "Repositories" {
 		return
 	}
+	if p.file != "" {
+		p.file = ""
+		p.win.Invalidate()
+		return
+	}
 	if p.page == "Browse" {
-		if p.file != "" {
-			p.file = ""
-			p.confirm = ""
-			p.refresh = true
-			p.win.Invalidate()
-			return
-		}
 		if p.browseDir != "" {
 			p.showFolder(filepath.Dir(p.browseDir))
 			return
@@ -357,14 +356,6 @@ func (p *panel) input(ed *widget.Editor, hint string) {
 	p.rows = append(p.rows, func(g G) D {
 		return widget.Border{Color: color.NRGBA{R: 100, G: 127, B: 124, A: 255}, Width: 1, CornerRadius: 4}.Layout(g, func(g G) D { return layout.UniformInset(8).Layout(g, material.Editor(p.th, ed, hint).Layout) })
 	})
-}
-func (p *panel) check(id, text string) {
-	item := p.selects[id]
-	if item == nil {
-		item = new(widget.Bool)
-		p.selects[id] = item
-	}
-	p.rows = append(p.rows, material.CheckBox(p.th, item, text).Layout)
 }
 func (p *panel) selected(prefix string) []string {
 	var out []string

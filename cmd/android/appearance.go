@@ -28,21 +28,26 @@ func firstFrameShaper() *text.Shaper {
 	return text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Regular()))
 }
 
-func segoeFaces(data []byte) ([]font.FontFace, error) {
+// Keep the original filename so existing imports survive upgrades.
+const importedFont = "SegoeUI.font"
+
+func parseFont(data []byte) ([]font.FontFace, error) {
 	faces, err := opentype.ParseCollection(data)
 	if err != nil {
 		return nil, err
 	}
-	var selected []font.FontFace
-	for _, face := range faces {
-		if strings.EqualFold(string(face.Font.Typeface), "Segoe UI") {
-			selected = append(selected, face)
-		}
+	if len(faces) == 0 || strings.TrimSpace(string(faces[0].Font.Typeface)) == "" {
+		return nil, errors.New("Choose a font with a family name")
 	}
-	if len(selected) == 0 {
-		return nil, errors.New("Choose a Segoe UI font file")
+	return faces, nil
+}
+
+func appFont(faces []font.FontFace) (*text.Shaper, font.Typeface) {
+	family := uiTypeface
+	if len(faces) > 0 {
+		family = faces[0].Font.Typeface + ", " + uiTypeface
 	}
-	return selected, nil
+	return text.NewShaper(text.WithCollection(append(faces, gofont.Regular()...))), family
 }
 
 func (p *panel) loadAppearance() {
@@ -55,15 +60,15 @@ func (p *panel) loadAppearance() {
 				columns = n
 			}
 		}
-		if data, err := os.ReadFile(filepath.Join(dir, "SegoeUI.font")); err == nil {
-			faces, err = segoeFaces(data)
+		if data, err := os.ReadFile(filepath.Join(dir, importedFont)); err == nil {
+			faces, err = parseFont(data)
 			if err != nil {
-				p.journal.Add("", "error", "Read Segoe UI: "+err.Error())
+				p.journal.Add("", "error", "Read imported font: "+err.Error())
 			}
 		}
 	}
-	shaper := text.NewShaper(text.WithCollection(append(faces, gofont.Regular()...)))
-	p.completed <- func() { p.columns, p.th.Shaper = columns, shaper }
+	shaper, family := appFont(faces)
+	p.completed <- func() { p.columns, p.th.Shaper, p.th.Face = columns, shaper, family }
 	p.win.Invalidate()
 }
 
@@ -114,7 +119,8 @@ func (p *panel) appearanceRows() {
 			}),
 		)
 	})
-	p.addButton("segoe-font", "Import Segoe UI font", p.importFont)
+	p.addButton("import-font", "Import font", p.importFont)
+	p.label("We advise to use Segoe UI.")
 }
 
 func (p *panel) importFont() {
@@ -137,15 +143,18 @@ func (p *panel) importFont() {
 		if len(data) > limit {
 			return errors.New("Font exceeds 32 MiB")
 		}
-		faces, err := segoeFaces(data)
+		faces, err := parseFont(data)
 		if err != nil {
 			return err
 		}
-		if err := saveAppearance("SegoeUI.font", data); err != nil {
+		if err := saveAppearance(importedFont, data); err != nil {
 			return err
 		}
-		shaper := text.NewShaper(text.WithCollection(append(faces, gofont.Regular()...)))
-		p.completed <- func() { p.th.Shaper = shaper; p.log("result", "Using Segoe UI") }
+		shaper, family := appFont(faces)
+		p.completed <- func() {
+			p.th.Shaper, p.th.Face = shaper, family
+			p.log("result", "Using "+string(faces[0].Font.Typeface))
+		}
 		return nil
 	})
 }

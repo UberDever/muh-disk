@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -173,10 +174,90 @@ func (p *panel) transferRows(g G, r *replica.Repo) {
 			last = j.State
 			p.label(last)
 		}
-		p.check("job/"+j.Path, fmt.Sprintf("%s · %s · %s / %s", j.Path, j.State, sizeText(j.Done), sizeText(j.Size)))
-		p.rows = append(p.rows, material.ProgressBar(p.th, fraction(j)).Layout)
+		id := "job/" + j.Path
+		if p.selects[id] == nil {
+			p.selects[id] = new(widget.Bool)
+		}
+		p.rows = append(p.rows, func(g G) D { return p.transferEntry(g, r, j, p.selects[id]) })
 	}
 }
+
+func (p *panel) transferEntry(g G, r *replica.Repo, j replica.Transfer, selected *widget.Bool) D {
+	g.Constraints.Min.Y = max(g.Dp(64), g.Sp(64))
+	if p.file == j.Path {
+		var actions []string
+		switch j.State {
+		case "Queued", "Receiving":
+			actions = []string{"Cancel"}
+		case "Failed", "Cancelled":
+			actions = []string{"Retry"}
+		}
+		return p.entryActions(g, j.Path, actions, func(action string) {
+			p.action(func() error {
+				r.Control([]string{j.Path}, action == "Retry")
+				return nil
+			})
+		})
+	}
+	return layout.Flex{Alignment: layout.Middle}.Layout(g,
+		layout.Rigid(func(g G) D {
+			g.Constraints.Min.Y = 0
+			return material.CheckBox(p.th, selected, "").Layout(g)
+		}),
+		layout.Flexed(1, func(g G) D {
+			button := p.click("transfer/" + j.Path)
+			if button.Clicked(g) {
+				p.file = j.Path
+				g.Execute(op.InvalidateCmd{})
+			}
+			return material.Clickable(g, button, func(g G) D {
+				return layout.W.Layout(g, func(g G) D {
+					g.Constraints.Min.X = g.Constraints.Max.X
+					status := fmt.Sprintf("%s · %s / %s", j.State, sizeText(j.Done), sizeText(j.Size))
+					return layout.Flex{Axis: layout.Vertical}.Layout(g,
+						layout.Rigid(func(g G) D { return p.scrollName(g, "job/"+j.Path, j.Path) }),
+						layout.Rigid(material.Body2(p.th, status).Layout),
+						layout.Rigid(material.ProgressBar(p.th, fraction(j)).Layout),
+					)
+				})
+			})
+		}),
+	)
+}
+
+func (p *panel) entryActions(g G, path string, actions []string, apply func(string)) D {
+	g.Constraints.Min.Y = max(g.Constraints.Min.Y, g.Dp(48), g.Sp(48))
+	children := make([]layout.FlexChild, 0, len(actions)+1)
+	for _, action := range append(actions, "OK") {
+		children = append(children, layout.Flexed(1, func(g G) D {
+			if p.busy && action != "OK" {
+				g = g.Disabled()
+			}
+			button := p.click("action/" + path + "/" + action)
+			if button.Clicked(g) && g.Enabled() {
+				p.file = ""
+				if action != "OK" {
+					apply(action)
+				}
+				g.Execute(op.InvalidateCmd{})
+			}
+			style := material.ButtonLayout(p.th, button)
+			style.CornerRadius = 0
+			style.Background = stageVisual.background
+			switch action {
+			case "Cancel", "Remove", "Discard", "Unstage":
+				style.Background = cancelVisual.background
+			case "OK":
+				style.Background = rgb(0x34434a)
+			}
+			return style.Layout(g, func(g G) D {
+				return layout.Center.Layout(g, material.Body2(p.th, action).Layout)
+			})
+		}))
+	}
+	return layout.Flex{}.Layout(g, children...)
+}
+
 func fraction(j replica.Transfer) float32 {
 	if j.State == "Complete" {
 		return 1
