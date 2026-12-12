@@ -60,3 +60,4 @@
 - [x] (#android #review #logs) Stage lacked feedback in 0.3.28. Show scan start, lock waits, file and byte progress, completion and cancellation in recent events. Hash each file once per scan. Cancel scan keeps the previous selection. Verified cancellation during a large file read and ran review and Gio checks under the race detector.
 - [x] (#release) Verified both published [0.3.29](https://github.com/UberDever/muh-disk/releases/tag/v0.3.29) artifacts against local SHA-256 digests.
 - [x] (#android #review #logs) Submit reports start, repository waits, file and byte progress and elapsed time. Cancel submit retains the selection until application begins. Verified cancellation and retry of a mixed removal and discard.
+- [x] (#release) Verified both published [0.3.30](https://github.com/UberDever/muh-disk/releases/tag/v0.3.30) artifacts against local SHA-256 digests.
