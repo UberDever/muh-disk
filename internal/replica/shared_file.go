@@ -319,24 +319,11 @@ func (r *Repo) addShared(p string, src io.Reader) error {
 		return err
 	}
 	defer tmp.close()
-	var data []byte
-	var n Node
-	var raw []byte
-	_, blob := r.FileType(p)
-	if blob {
-		n, raw, err = r.describeBlob(p, io.TeeReader(src, tmp.f), "")
-		if err == nil {
-			data, err = marshalNode(n)
-		}
-	} else {
-		data, err = readLimit(io.TeeReader(src, tmp.f), noteLimit)
-		if err == nil {
-			_, _, err = r.parseNode(p, data)
-		}
-	}
+	data, n, raw, err := r.encodeEntry(p, io.TeeReader(src, tmp.f), "")
 	if err != nil {
 		return err
 	}
+	blob := raw != nil
 	id, err := r.contentID(p, data)
 	if err != nil {
 		return err

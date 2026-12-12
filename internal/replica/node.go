@@ -52,8 +52,16 @@ func decodeNode(data []byte) (Node, error) {
 	return n, err
 }
 
+// An explicit binary tag distinguishes overflow pointers from ordinary
+// inline notes containing S-expressions. Git must not text-merge pointers.
+const overflowPrefix = "\x00muh-disk/overflow/1\n"
+
 func (r mimePolicy) parseNode(path string, data []byte) (Node, bool, error) {
 	mime, blob := r.FileType(path)
+	if !blob && bytes.HasPrefix(data, []byte(overflowPrefix)) {
+		data = data[len(overflowPrefix):]
+		blob = true
+	}
 	if !blob {
 		if len(data) > noteLimit || (!r.configured && (!utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0)) {
 			return Node{}, false, errors.New("invalid inline note")

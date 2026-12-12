@@ -115,6 +115,13 @@ func (r *Repo) collectRetired(root *os.Root, baseline map[string]string, live gc
 			continue
 		}
 		_, blob := r.FileType(p)
+		if !blob {
+			// Overflow paths cannot be identified by their extension alone.
+			r.index.mu.RLock()
+			f := r.index.paths[p]
+			blob = f != nil && f.Hash == hash
+			r.index.mu.RUnlock()
+		}
 		if !workFolderPath(p) || !blob || !gcFileName(hash) {
 			return fmt.Errorf("invalid retired blob %q", p)
 		}

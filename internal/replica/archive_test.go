@@ -360,3 +360,24 @@ func TestArchiveInterruptedBatchesMakeDurableProgress(t *testing.T) {
 		t.Fatal("retry did not finish remaining paths", left)
 	}
 }
+
+func TestOverflowArchiveAndGC(t *testing.T) {
+	r := sharedTest(t)
+	archive := t.TempDir()
+	must(t, r.ConfigureArchive(archive, DefaultArchiveDays))
+	value := strings.Repeat("x", noteLimit+1)
+	must(t, r.Add("big.txt", strings.NewReader(value)))
+	must(t, r.Mark([]string{"big.txt"}, "Stage"))
+	must(t, r.CommitSync(nil))
+	waitComplete(t, r)
+	now := time.Now()
+	setLocalSince(t, r, "big.txt", now.Unix()-DefaultArchiveDays*secondsPerDay)
+	must(t, r.runArchive(t.Context(), true, now))
+	waitComplete(t, r)
+	archivedContent(t, archive, "big.txt", value)
+	must(t, r.CollectGarbage())
+	if _, err := os.Stat(filepath.Join(r.Folder, "big.txt")); !os.IsNotExist(err) {
+		t.Fatal("retired file still present", err)
+	}
+	archivedContent(t, archive, "big.txt", value)
+}

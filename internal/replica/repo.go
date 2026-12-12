@@ -501,25 +501,11 @@ func (r *Repo) Add(p string, src io.Reader) error {
 	// Keep new legacy cache objects until their draft is durable.
 	r.treeMu.Lock()
 	defer r.treeMu.Unlock()
-	var b []byte
-	var e error
-	_, blob := r.FileType(p)
-	if blob {
-		b, e = r.encodeBlob(r.blocks, p, src)
-	} else {
-		b, e = readLimit(src, noteLimit)
-		if e == nil {
-			_, is, err := r.parseNode(p, b)
-			if err != nil || is {
-				return errors.New("notes must contain UTF-8 text")
-			}
-		}
-	}
+	b, n, raw, e := r.encodeEntry(p, src, r.blocks)
 	if e != nil {
 		return e
 	}
-	if blob {
-		n, _, _ := r.parseNode(p, b)
+	if raw != nil {
 		if e = r.assembleLocal(n); e != nil {
 			return e
 		}

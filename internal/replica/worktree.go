@@ -499,25 +499,17 @@ func (r *Repo) captureReview(root *os.Root, p string, scan *reviewScan, expected
 	if scan != nil {
 		src = reviewReader{f, scan}
 	}
-	if _, blob := r.FileType(p); blob {
-		n, raw, err := r.describeBlob(p, src, "")
-		if err != nil {
-			return nil, err
-		}
+	b, n, raw, err := r.encodeEntry(p, src, "")
+	if err != nil {
+		return nil, err
+	}
+	if raw != nil {
 		if expected != "" && n.SHA256 != expected {
 			return nil, errors.New("changed since selection")
 		}
 		if err := r.recordVerified(root, p, n, raw); err != nil {
 			return nil, err
 		}
-		return marshalNode(n)
-	}
-	b, err := readLimit(src, noteLimit)
-	if err != nil {
-		return nil, err
-	}
-	if _, is, err := r.parseNode(p, b); is || err != nil {
-		return nil, fmt.Errorf("%s must contain UTF-8 text", p)
 	}
 	return b, nil
 }

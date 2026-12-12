@@ -111,3 +111,40 @@ func TestDefaultBlobFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestOverflowSync(t *testing.T) {
+	makeRepo := func() *Repo {
+		r, err := CreateFolder(t.TempDir(), t.TempDir(), "", &Journal{})
+		must(t, err)
+		t.Cleanup(r.Close)
+		return r
+	}
+	a, b := makeRepo(), makeRepo()
+	must(t, a.Peer(peerFor(b), false))
+	must(t, b.Peer(peerFor(a), false))
+	if a.wireSignature("/v3/head") == a.signature() {
+		t.Fatal("old peer could receive overflow pointer")
+	}
+	large := strings.Repeat("X", noteLimit) + "end"
+	for _, value := range []string{"small", large, "small again", overflowPrefix + "literal"} {
+		putFile(t, a, "data.json", value)
+		must(t, a.SelectAll())
+		if a.SelectionCount() != 1 {
+			t.Fatal("skipped file")
+		}
+		must(t, a.SubmitSelection())
+		must(t, a.CommitSync(a.Config().Peers))
+		waitComplete(t, a)
+		waitComplete(t, b)
+		got, err := os.ReadFile(filepath.Join(b.Folder, "data.json"))
+		must(t, err)
+		if string(got) != value {
+			t.Fatal("wrong bytes", len(got))
+		}
+		n, blob, err := b.parseNode("data.json", registry(t, b)["data.json"])
+		must(t, err)
+		if blob != (value == large || strings.HasPrefix(value, overflowPrefix)) || blob && n.MIME != "application/json" {
+			t.Fatal("wrong storage type", n)
+		}
+	}
+}

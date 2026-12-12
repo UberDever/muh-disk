@@ -125,11 +125,6 @@ func (r *Repo) SelectFiles(paths []string, action string) error {
 		if err != nil {
 			return err
 		}
-		if action == "Stage" {
-			if err := s.checkInlineSize(p, c.Observed.Size); err != nil {
-				return err
-			}
-		}
 		next[p] = c
 	}
 	r.setChoices(next)
@@ -257,27 +252,8 @@ func (r *Repo) lockReview(ctx context.Context, action string) error {
 	}
 }
 
-func (m mimePolicy) checkInlineSize(p string, size int64) error {
-	if size > noteLimit {
-		if typ, blob := m.FileType(p); !blob {
-			return fmt.Errorf("%s · %s · %d bytes exceeds the %d MiB inline limit", p, typ, size, noteLimit>>20)
-		}
-	}
-	return nil
-}
-
-func (r *Repo) SelectAllContext(ctx context.Context) error {
-	return r.selectAll(ctx, false)
-}
-
-// SelectEligibleContext lets the user review a partial selection before Submit.
-// The noninteractive CLI requires the whole batch to fit.
-func (r *Repo) SelectEligibleContext(ctx context.Context) error {
-	return r.selectAll(ctx, true)
-}
-
-func (r *Repo) selectAll(ctx context.Context, allowSkipped bool) (err error) {
-	skipped := 0
+func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
+	overflow := 0
 	start := time.Now()
 	r.event("result", "Stage · scanning for changes")
 	defer func() {
@@ -347,13 +323,11 @@ func (r *Repo) selectAll(ctx context.Context, allowSkipped bool) (err error) {
 			default:
 				continue
 			}
-			if err := s.checkInlineSize(path, o.Size); err != nil {
-				if !allowSkipped {
-					return err
+			if o.Size > noteLimit {
+				if typ, blob := s.FileType(path); !blob {
+					overflow++
+					r.event("detail", fmt.Sprintf("Stage as blob · %s · %s · %d bytes", path, typ, o.Size))
 				}
-				skipped++
-				r.event("info", "Stage skipped · "+err.Error())
-				continue
 			}
 			next[path] = choice{action, entryID(s.entries, path), f.State, o, s.drafts[path]}
 		}
@@ -362,8 +336,8 @@ func (r *Repo) selectAll(ctx context.Context, allowSkipped bool) (err error) {
 		return err
 	}
 	r.setChoices(next)
-	if skipped > 0 {
-		r.event("warning", fmt.Sprintf("Stage · %d skipped above %d MiB inline limit · see Full log", skipped, noteLimit>>20))
+	if overflow > 0 {
+		r.event("result", fmt.Sprintf("Stage · %d files above 1 MiB selected as blobs", overflow))
 	}
 	r.event("result", fmt.Sprintf("Stage complete · %d selected · %d files checked · %s", len(next), scan.files, time.Since(start).Round(time.Millisecond)))
 	return nil

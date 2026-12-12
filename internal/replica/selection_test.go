@@ -220,38 +220,19 @@ func TestCancelSubmitBeforeApply(t *testing.T) {
 
 func TestStageOversizedInline(t *testing.T) {
 	r := sharedTest(t)
-	putFile(t, r, "large.txt", "original")
-	must(t, r.SelectAll())
-	must(t, r.SubmitSelection())
-	must(t, r.CommitSync(nil))
 	large := strings.Repeat("x", noteLimit+1)
 	putFile(t, r, "large.txt", large)
 	putFile(t, r, "limit.md", large[:noteLimit])
-	putFile(t, r, "blob.jpg", large)
-	for _, err := range []error{r.SelectAll(), r.SelectFiles([]string{"limit.md", "large.txt"}, "Stage")} {
-		if err == nil || !strings.Contains(err.Error(), "large.txt · text/plain") || r.SelectionCount() != 0 {
-			t.Fatal(err)
-		}
-	}
-	must(t, r.SelectEligibleContext(t.Context()))
-	if r.SelectionCount() != 2 || r.choices["large.txt"].Action != "" {
-		t.Fatal("wrong selection")
-	}
-	found := false
-	for _, e := range r.log.RecentEvents(r.Root) {
-		if strings.Contains(e.Message, "1 skipped") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("missing skip warning")
-	}
+	must(t, r.SelectFiles([]string{"large.txt"}, "Stage"))
+	must(t, r.SubmitSelection())
+	must(t, r.SelectAll())
 	must(t, r.SubmitSelection())
 	must(t, r.CommitSync(nil))
-	wantFile(t, r, "large.txt", large)
 	s, err := r.snapshot()
 	must(t, err)
-	if string(s.entries["large.txt"]) != "original" || len(s.entries["limit.md"]) != noteLimit || len(s.entries["blob.jpg"]) > 4096 {
+	n, blob, err := r.parseNode("large.txt", s.entries["large.txt"])
+	must(t, err)
+	if !blob || n.Size != noteLimit+1 || n.SHA256 != digest([]byte(large)) || len(s.entries["limit.md"]) != noteLimit {
 		t.Fatal("wrong committed contents")
 	}
 }
@@ -263,7 +244,7 @@ func TestSubmitStageBatchRechecksEachFile(t *testing.T) {
 				r := sharedTest(t)
 				putFile(t, r, "a.txt", "first")
 				putFile(t, r, name, "first")
-				must(t, r.SelectEligibleContext(t.Context()))
+				must(t, r.SelectAllContext(t.Context()))
 				p := filepath.Join(r.Folder, name)
 				switch change {
 				case "deleted":

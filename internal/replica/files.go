@@ -1,6 +1,7 @@
 package replica
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -136,15 +137,42 @@ func (r mimePolicy) describeBlob(p string, src io.Reader, legacyBlocks string) (
 	return n, raw, nil
 }
 
-func (r mimePolicy) encodeBlob(dir, p string, src io.Reader) ([]byte, error) {
+// Probe at most one byte past the inline limit. Replay that prefix to the
+// chunker without reopening the file or duplicating writes to a tee.
+func (r mimePolicy) encodeEntry(p string, src io.Reader, dir string) ([]byte, Node, []byte, error) {
+	_, byType := r.FileType(p)
+	if !byType {
+		b, err := io.ReadAll(io.LimitReader(src, noteLimit+1))
+		if err != nil {
+			return nil, Node{}, nil, err
+		}
+		if len(b) <= noteLimit && !bytes.HasPrefix(b, []byte(overflowPrefix)) {
+			if _, _, err := r.parseNode(p, b); err != nil {
+				return nil, Node{}, nil, fmt.Errorf("%s must contain UTF-8 text", p)
+			}
+			return b, Node{}, nil, nil
+		}
+		src = io.MultiReader(bytes.NewReader(b), src)
+	}
 	n, raw, err := r.describeBlob(p, src, dir)
 	if err != nil {
-		return nil, err
+		return nil, Node{}, nil, err
 	}
-	if _, err = putBlock(dir, raw); err != nil {
-		return nil, err
+	if dir != "" {
+		if _, err = putBlock(dir, raw); err != nil {
+			return nil, Node{}, nil, err
+		}
 	}
-	return marshalNode(n)
+	data, err := marshalNode(n)
+	if !byType {
+		data = append([]byte(overflowPrefix), data...)
+	}
+	return data, n, raw, err
+}
+
+func (r mimePolicy) encodeBlob(dir, p string, src io.Reader) ([]byte, error) {
+	b, _, _, err := r.encodeEntry(p, src, dir)
+	return b, err
 }
 func readLimit(r io.Reader, max int64) ([]byte, error) {
 	b, e := io.ReadAll(io.LimitReader(r, max+1))

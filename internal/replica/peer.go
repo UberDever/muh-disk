@@ -92,6 +92,17 @@ func (r *Repo) incomingPeer(q *http.Request) string {
 	}
 	return q.RemoteAddr
 }
+
+// Only Git exchange needs the new pointer decoder. Keep saved MIME
+// fingerprints, invitations and block requests stable across upgrades.
+func (m mimePolicy) wireSignature(endpoint string) string {
+	sig := m.signature()
+	if endpoint == "/v3/head" {
+		return "overflow1-" + sig
+	}
+	return sig
+}
+
 func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 	defer ln.Close()
 	mux := http.NewServeMux()
@@ -201,10 +212,10 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		}
 	})
 	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		sig := r.signature()
+		sig := r.wireSignature(q.URL.Path)
 		w.Header().Set("Muh-MIME", sig)
 		if q.Header.Get("Muh-MIME") != sig {
-			http.Error(w, "repository MIME rules differ", http.StatusConflict)
+			http.Error(w, "repository MIME rules differ or peer needs an update", http.StatusConflict)
 			return
 		}
 		mux.ServeHTTP(w, q)
@@ -269,7 +280,7 @@ func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string
 		return nil, nil, e
 	}
 	q.Header.Set("Muh-Head", id)
-	q.Header.Set("Muh-MIME", r.signature())
+	q.Header.Set("Muh-MIME", r.wireSignature(q.URL.Path))
 	metadata := strings.HasPrefix(endpoint, "/v3/")
 	if metadata {
 		r.writeCheckoutHeader(q.Header)
@@ -282,11 +293,14 @@ func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string
 		return nil, nil, e
 	}
 	defer resp.Body.Close()
+	if q.URL.Path == "/v3/head" && resp.StatusCode == http.StatusConflict && resp.Header.Get("Muh-MIME") == r.signature() {
+		return nil, nil, errors.New("update the peer to muh disk 0.3.32 or later")
+	}
 	if resp.StatusCode/100 != 2 {
 		b, _ := readLimit(resp.Body, 1024)
 		return nil, nil, &peerResponseError{resp.StatusCode, fmt.Sprintf("%s: %s %s", p.Label(), resp.Status, strings.TrimSpace(string(b)))}
 	}
-	if resp.Header.Get("Muh-MIME") != r.signature() {
+	if resp.Header.Get("Muh-MIME") != r.wireSignature(q.URL.Path) {
 		return nil, nil, errors.New("repository MIME rules differ")
 	}
 	b, e := readLimit(resp.Body, max)
@@ -308,13 +322,8 @@ func (r *Repo) importChecked(id string, pack []byte) error {
 		if !safePath(p) {
 			return errors.New("invalid peer path")
 		}
-		n, blob, err := r.parseNode(p, b)
-		if err != nil {
-			return err
-		}
-		typ, wantBlob := r.FileType(p)
-		if blob != wantBlob || blob && typ != n.MIME {
-			return fmt.Errorf("%s does not match the repository MIME rules", p)
+		if _, _, err := r.parseNode(p, b); err != nil {
+			return fmt.Errorf("%s: %w", p, err)
 		}
 	}
 	return nil

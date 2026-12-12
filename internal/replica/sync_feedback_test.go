@@ -88,6 +88,7 @@ func TestInterruptedHeadPublication(t *testing.T) {
 						return
 					}
 					if !drop {
+						w.Header().Set("Muh-MIME", b.wireSignature(q.URL.Path))
 						w.Header().Set("Muh-Head", id)
 						w.Write(data)
 						return
@@ -228,6 +229,7 @@ func TestFetchRetriesLostHeadReply(t *testing.T) {
 			http.Error(w, err.Error(), 500)
 			return
 		}
+		w.Header().Set("Muh-MIME", b.wireSignature(q.URL.Path))
 		w.Header().Set("Muh-Head", id)
 		w.Write(data)
 	}))

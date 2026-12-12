@@ -468,6 +468,7 @@ func TestWindowRetriesHeaderTimeout(t *testing.T) {
 			<-q.Context().Done()
 			return
 		}
+		w.Header().Set("Muh-MIME", b.wireSignature(q.URL.Path))
 		w.Header().Set("Muh-Head", head)
 		w.Header().Set("Muh-Checkout", "ready")
 		w.Header().Set("Muh-Checkpoint", head)

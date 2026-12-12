@@ -161,7 +161,9 @@ func (r *Repo) archiveFiles(ctx context.Context, cfg Config, now int64, next *in
 		if !safePath(p) {
 			return fmt.Errorf("invalid repository path %q", p)
 		}
-		if _, blob := r.FileType(p); blob {
+		if _, blob, err := r.parseNode(p, entries[p]); err != nil {
+			return err
+		} else if blob {
 			paths = append(paths, p)
 		}
 	}

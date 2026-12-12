@@ -45,5 +45,12 @@ Compare entries by path, byte size, and content hash. Two photos can have the sa
 - `HEAD − local` lists the entries whose required bytes the replica still needs.
 - `local − HEAD` lists local entries eligible for manual GC after the checks in UC3.
 
+MIME rules select blobs at any size. Other files stay inline up to and including 1 MiB.
+Larger files use a blob pointer with the binary prefix `\x00muh-disk/overflow/1\n`.
+The same rule applies to input that starts with this reserved prefix.
+The pointer retains the MIME type. Blob transfer and TTL rules apply.
+If a later version fits inline, Git stores its bytes again.
+Update both peers to 0.3.32 or later before sync. Saved pairings stay valid.
+
 A change to MIME type alone updates the node in Git. The replica can reuse the verified bytes.
 After all required blobs reach disk, atomically set `OLD_HEAD` to the target captured at the start. Manual GC reclaims unused bytes later. See the [use cases](use-cases.md), [replica interactions](sequences.md), and [file review states](file-states.md).
