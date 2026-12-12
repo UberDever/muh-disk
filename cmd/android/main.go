@@ -39,6 +39,10 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
+	host     *replica.Device
+	incoming *incomingShare
+	offers   []replica.Offer
+
 	logScope                         string
 	loadedLogs                       map[string]bool
 	cancelSubmit                     func()
@@ -196,7 +200,11 @@ func (p *panel) loadRepositories() {
 	if err == nil {
 		dir, repos, detached, err = readRepositories(p.journal)
 	}
+	deviceRepos.mu.Lock()
+	host := deviceRepos.device
+	deviceRepos.mu.Unlock()
 	p.completed <- func() {
+		p.host = host
 		p.loading = false
 		if err != nil {
 			p.log("error", "Could not open repositories: "+err.Error())
@@ -327,7 +335,16 @@ func (p *panel) back() {
 		p.goTo("Commit")
 		return
 	}
-	if p.page == "Choose folder" || p.page == "Grant permissions" {
+	if p.page == "Choose folder" && p.incoming != nil {
+		p.incoming = nil
+		p.goTo("Device details")
+		return
+	}
+	if p.page == "Device details" {
+		p.goTo("Devices")
+		return
+	}
+	if p.page == "Choose folder" || p.page == "Grant permissions" || p.page == "Devices" {
 		p.goTo("Repositories")
 		return
 	}
@@ -588,6 +605,10 @@ func (p *panel) pageRows(g G) {
 	p.gridLimit = max(1, (g.Constraints.Max.X+g.Dp(6))/max(1, g.Dp(54)))
 	r := p.current
 	switch p.page {
+	case "Devices":
+		p.deviceRows()
+	case "Device details":
+		p.deviceDetails()
 	case "Grant permissions":
 		p.permissionRows()
 	case "Repositories":
@@ -596,10 +617,15 @@ func (p *panel) pageRows(g G) {
 	case "Choose folder":
 		p.label("Repository folder")
 		p.input(&p.folder, filepath.Join(p.volume, "photos"))
-		if p.creating {
+		if p.incoming != nil {
+			p.label("From " + p.incoming.from.Label() + " · " + p.incoming.offer.Name)
+			p.label("Use a folder without a registry. This device will use the shared MIME rules.")
+			p.tiles(workTile("accept", "Accept and sync", attachVisual, p.attachFolder))
+		} else if p.creating {
 			p.label("Blob MIME types")
 			p.input(&p.mimeRules, "Comma-separated MIME types")
-			p.label("Matching files use blob storage. Other files are notes. Use the same rules on both peers. To pair with an older repository, enter legacy.")
+			p.label("Matching files use blob storage. Devices that accept this repository receive the same rules.")
+			p.creationPeers()
 			p.tiles(workTile("create-folder", "Create repository", createVisual, p.attachFolder))
 		} else {
 			p.tiles(workTile("attach-folder", "Attach repository", attachVisual, p.attachFolder))
@@ -624,7 +650,6 @@ func (p *panel) pageRows(g G) {
 			navTile("commit", "Commit", commitVisual, func() { p.goTo("Commit") }),
 			navTile("transfers", "Transfers", transfersVisual, func() { p.goTo("Transfers") }),
 			navTile("settings", "Settings", settingsVisual, func() {
-				p.device.SetText(r.Config().Device)
 				p.goTo("Repository settings")
 			}),
 		)
@@ -640,14 +665,8 @@ func (p *panel) pageRows(g G) {
 		h, o := r.Heads()
 		p.label("HEAD  " + h)
 		p.label("OLD_HEAD  " + o)
-		p.input(&p.device, "Device name")
-		p.addButton("rename", "Save device name", func() {
-			if e := r.Rename(p.device.Text()); e != nil {
-				p.log("error", e.Error())
-			} else {
-				p.log("result", "Saved device name")
-			}
-		})
+		p.label("Repository ID · " + c.RepositoryID)
+		p.label("Device · " + c.Device)
 		rules := r.BlobRules()
 		if rules == "" {
 			rules = "None (all files inline)"

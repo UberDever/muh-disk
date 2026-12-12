@@ -19,7 +19,9 @@ The phone and tablet share the `photos` repository. A note lives in Git. A photo
 
 **Actors and trigger.** The owner taps **Commit** or **Sync only** on one device.
 
-Android can also start UC2 during this repository’s UTC sync window. Each replica opens its listener and checks its saved peers on Wi-Fi. A reachable peer can start the exchange from either end. Local drafts stay in review. The log records the result.
+**Preconditions.** The owner pairs the devices once. Each device grants the other access to this repository. The receiver accepts the share in a local folder.
+
+Android can also start UC2 during this repository’s UTC sync window. The device opens one listener and checks the authorized peers for each active repository on Wi-Fi. A reachable peer can start the exchange from either end. Local drafts stay in review. The log records the result.
 
 **Main flow**
 

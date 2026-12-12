@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ func (p Peer) Label() string {
 }
 
 type Config struct {
+	RepositoryID               string       `json:",omitempty"`
 	MIMESignature              string       `json:",omitempty"`
 	CheckoutCheckpointMigrated bool         `json:",omitempty"`
 	SyncSchedule               SyncSchedule `json:",omitzero"`
@@ -137,6 +140,10 @@ func newest(events []Event, limit int) []Event {
 }
 
 type Repo struct {
+	device   *Device // shared device for a registered repository
+	hub      *Device // non-nil on the device listener only
+	handler  http.Handler
+	requests sync.WaitGroup
 	mimePolicy
 	choices       map[string]choice // guarded by treeMu
 	selectedCount atomic.Int64
@@ -224,6 +231,9 @@ func OpenScheduled(root string, log *Journal) (*Repo, error) {
 }
 
 func openReplica(root, name, folder string, log *Journal, network *peerNetwork, scheduled bool, create ...mimePolicy) (*Repo, error) {
+	return openOnDevice(nil, "", root, name, folder, log, network, scheduled, create...)
+}
+func openOnDevice(device *Device, offerID, root, name, folder string, log *Journal, network *peerNetwork, scheduled bool, create ...mimePolicy) (*Repo, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
@@ -233,6 +243,12 @@ func openReplica(root, name, folder string, log *Journal, network *peerNetwork, 
 		return nil, fmt.Errorf("read saved registration %s: %w", root, err)
 	}
 	cfg := state.Config
+	if cfg.RepositoryID != "" && network != nil && device == nil {
+		return nil, errors.New("open this repository through its device")
+	}
+	if offerID != "" && registered {
+		return nil, errors.New("cannot replace an existing registration")
+	}
 	if !registered {
 		cfg = Config{Name: name, Device: "Android"}
 	}
@@ -266,12 +282,26 @@ func openReplica(root, name, folder string, log *Journal, network *peerNetwork, 
 			return nil, errors.New("select a real folder")
 		}
 		store = filepath.Join(folder, ".muh-disk")
-		if err := prepareStore(root, store, create); err != nil {
+		if err := prepareStore(root, store, offerID, create); err != nil {
 			return nil, err
 		}
 		cfg.Folder = folder
 	}
-	r := &Repo{network: network, checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
+	if device != nil || cfg.RepositoryID != "" {
+		if cfg.RepositoryID == "" {
+			cfg.Session = nil
+			cfg.LastSyncSlot = 0
+			cfg.RepositoryID = offerID
+		}
+		cfg.RepositoryID, err = repositoryID(store, cfg.RepositoryID)
+		if err != nil {
+			return nil, err
+		}
+		if device != nil {
+			device.state.Load().apply(root, &cfg)
+		}
+	}
+	r := &Repo{device: device, network: network, checkout: make(chan struct{}, 1), Root: root, Folder: folder, store: store, cfg: cfg, blocks: filepath.Join(store, "blocks"), db: gitdb.DB(filepath.Join(store, "registry.git")), log: log, jobs: map[string]*task{}, drafts: map[string]Draft{}}
 	if folder != "" {
 		r.mimePolicy, err = loadMIMEPolicy(store)
 		if err != nil {
@@ -285,7 +315,11 @@ func openReplica(root, name, folder string, log *Journal, network *peerNetwork, 
 		r.cfg = cfg
 	}
 	r.identityPEM, r.ID = state.IdentityPEM, state.Fingerprint
-	if network != nil {
+	if device != nil {
+		r.ID = device.host.ID
+		r.identityPEM = nil
+		r.cert = device.host.cert
+	} else if network != nil {
 		if err := r.loadIdentity(registered); err != nil {
 			return nil, fmt.Errorf("load peer identity for %s: %w", cfg.Name, err)
 		}
@@ -334,15 +368,15 @@ func openReplica(root, name, folder string, log *Journal, network *peerNetwork, 
 		r.cfg.LocalRemovalsMigrated = true
 	}
 	var e error
-	if network == nil || (scheduled && cfg.LocalRemovalsMigrated && len(state.IdentityPEM) != 0) {
+	if network == nil || (scheduled && cfg.LocalRemovalsMigrated && (device != nil && state.RepositoryID != "" || device == nil && len(state.IdentityPEM) != 0)) {
 		view := r.cfg
 		r.configView.Store(&view)
 	} else {
 		if e = r.saveCfg(r.cfg); e != nil {
 			return nil, e
 		}
-		event := "Loaded peer ID "
-		if !registered {
+		event := "Loaded device ID "
+		if !registered && device == nil {
 			event = "Created peer ID "
 		}
 		r.event("info", event+r.ID+" · "+r.cfg.Folder)
@@ -367,10 +401,17 @@ func openReplica(root, name, folder string, log *Journal, network *peerNetwork, 
 	r.replan = make(chan struct{}, 1)
 	r.checkoutWG.Add(1)
 	go r.planLoop()
-	ready := make(chan struct{})
-	r.checkoutWG.Add(1)
-	go r.listenPeers(ready)
-	<-ready
+	if device != nil {
+		if err := device.register(r); err != nil {
+			r.Close()
+			return nil, err
+		}
+	} else {
+		ready := make(chan struct{})
+		r.checkoutWG.Add(1)
+		go r.listenPeers(ready)
+		<-ready
+	}
 	if folder != "" {
 		r.checkoutWG.Add(1)
 		go r.checkoutLoop()
@@ -439,9 +480,18 @@ func writeJSON(p string, v any) error {
 	}
 	return atomicWrite(p, b)
 }
-func (r *Repo) event(level, msg string) { r.log.Add(r.Root, level, msg) }
+func (r *Repo) event(level, msg string) {
+	if r.hub != nil {
+		r.log.Add("", level, msg)
+		return
+	}
+	r.log.Add(r.Root, level, msg)
+}
 func (r *Repo) Close() {
 	r.stop()
+	if r.device != nil {
+		r.device.unregister(r)
+	}
 	r.checkoutWG.Wait()
 	// startLocked checks cancellation under this mutex before adding a worker.
 	r.mu.Lock()
@@ -450,19 +500,33 @@ func (r *Repo) Close() {
 	r.event("info", "Repository closed")
 }
 func (r *Repo) Config() Config {
+	if r.hub != nil {
+		s := r.hub.state.Load()
+		return Config{Device: s.Name, Port: s.Port, Peers: slices.Clone(s.Peers)}
+	}
 	c := *r.configView.Load()
+	if r.device != nil {
+		r.device.state.Load().apply(r.Root, &c)
+		return c
+	}
 	c.Peers = append([]Peer(nil), c.Peers...)
 	c.Session = append([]string(nil), c.Session...)
 	return c
 }
 func (r *Repo) saveCfg(c Config) error {
 	state := registration{Config: c, Fingerprint: r.ID}
+	if c.RepositoryID != "" {
+		state.Peers = nil
+		state.Device = ""
+		state.Port = 0
+		state.IdentityPEM = nil
+	}
 	if err := writeJSON(filepath.Join(r.Root, "repo.json"), state); err != nil {
 		return err
 	}
 	// Commit the certificate, saved port and trusted peers together before
 	// exposing the new settings or advertising the first invitation.
-	if len(r.identityPEM) != 0 {
+	if c.RepositoryID == "" && len(r.identityPEM) != 0 {
 		state.IdentityPEM = r.identityPEM
 		if err := writeJSON(filepath.Join(r.Root, "pairing.json"), state); err != nil {
 			return err
@@ -473,6 +537,9 @@ func (r *Repo) saveCfg(c Config) error {
 	return nil
 }
 func (r *Repo) Rename(s string) error {
+	if r.device != nil {
+		return r.device.Rename(s)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s = strings.TrimSpace(s)
@@ -484,6 +551,9 @@ func (r *Repo) Rename(s string) error {
 	return r.saveCfg(c)
 }
 func (r *Repo) Peer(p Peer, remove bool) error {
+	if r.device != nil {
+		return r.Share(p.ID, !remove)
+	}
 	if _, _, e := net.SplitHostPort(p.Address); e != nil {
 		return e
 	}
@@ -734,7 +804,7 @@ func (r *Repo) commit() error {
 		}
 	}
 	progress.update("Commit · preparing Git index", 0, 0, false)
-	if e := r.db.CommitProgress(changes, r.cfg.Device, func(done, total int) {
+	if e := r.db.CommitProgress(changes, r.Config().Device, func(done, total int) {
 		if total > 0 {
 			progress.update("Commit · writing Git objects", done, total, done == 0 || done == total)
 		}

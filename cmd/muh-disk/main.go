@@ -28,12 +28,17 @@ const usage = `muh-disk [options] COMMAND [args]
   remove|restore|unstage|discard PATH ...
                              Submit the specified review action
   commit                     Commit submitted changes locally
-  invite | peers             Print the local invitation or saved peers
-  pair NAME INVITATION       Save a peer with matching MIME rules
-  unpair ID                  Remove a saved peer by fingerprint
+  invite | devices           Show this device invitation or address book
+  name NAME                  Set this device's name
+  pair NAME INVITATION       Pair a device without granting access
+  unpair ID                  Revoke a device across all repositories
+  peers                      Show devices authorized for this repository
+  share ID | unshare ID      Grant or revoke access to this repository
+  offers ID                  List repositories offered by a paired device
+  accept ID REPOSITORY_ID    Create a replica in -repo and sync
   sync [peer ID ...]         Sync selected peers (all saved peers if omitted)
   resolve ID local|peer      Sync one peer and resolve conflicts using that side
-  serve                      Listen until interrupted
+  serve                      Serve all registered repositories until interrupted
   gc                         Collect unused local data
   archive-set FOLDER DAYS    Set the local residence limit
   archive                    Run the saved archive rule`
@@ -94,6 +99,87 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if err = os.MkdirAll(private, 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(private, "cli.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("device in use: %w", err)
+	}
+	var journal replica.Journal
+	if err = journal.StartDisk(filepath.Join(private, "logs")); err != nil {
+		return err
+	}
+	defer journal.CloseDisk()
+	d, err := replica.OpenLinuxDevice(private, ip, &journal)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	switch cmd {
+	case "devices", "invite", "serve":
+		if len(args) != 0 {
+			return fmt.Errorf("%s takes no arguments", cmd)
+		}
+		if cmd == "devices" {
+			for _, p := range d.Peers() {
+				fmt.Printf("%s\t%s\n", p.ID, p.Label())
+			}
+			return nil
+		}
+		invite, why := d.Invitation()
+		if invite == "" {
+			return errors.New(why)
+		}
+		if cmd == "serve" {
+			regs, _, err := replica.ReadRegistrations(private)
+			if err != nil {
+				return err
+			}
+			for root, cfg := range regs {
+				r, err := d.OpenFolder(root, cfg.Folder, false, nil)
+				if err != nil {
+					return fmt.Errorf("open %s: %w", cfg.Folder, err)
+				}
+				defer r.Close()
+			}
+		}
+		fmt.Println(invite)
+		if cmd == "serve" {
+			<-ctx.Done()
+		}
+		return nil
+	case "pair":
+		if len(args) != 2 {
+			return errors.New("pair NAME INVITATION")
+		}
+		return d.Pair(args[0], args[1])
+	case "name", "unpair", "offers":
+		if len(args) != 1 {
+			return fmt.Errorf("%s requires one argument", cmd)
+		}
+		if cmd == "name" {
+			return d.Rename(args[0])
+		}
+		if cmd == "unpair" {
+			return d.Unpair(args[0])
+		}
+		offers, err := d.Offers(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		for _, o := range offers {
+			fmt.Printf("%s\t%s\n", o.ID, o.Name)
+		}
+		return nil
+	}
 	for _, pair := range [][2]string{{private, shared}, {shared, private}} {
 		rel, err := filepath.Rel(pair[0], pair[1])
 		if err != nil || filepath.IsLocal(rel) {
@@ -101,16 +187,25 @@ func run() error {
 		}
 	}
 	root := filepath.Join(private, fmt.Sprintf("%x", sha256.Sum256([]byte(shared))))
-	if err = os.MkdirAll(root, 0700); err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(filepath.Join(root, "cli.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("repository is in use: %w", err)
+	if cmd == "accept" {
+		if len(args) != 2 {
+			return errors.New("accept DEVICE_ID REPOSITORY_ID")
+		}
+		offers, err := d.Offers(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		for _, o := range offers {
+			if o.ID == args[1] {
+				r, err := d.Accept(root, shared, args[0], o)
+				if err != nil {
+					return err
+				}
+				defer r.Close()
+				return command(ctx, r, "sync", nil)
+			}
+		}
+		return errors.New("repository is not offered")
 	}
 	var rules *string
 	if cmd == "init" {
@@ -118,19 +213,14 @@ func run() error {
 			return errors.New("init takes no arguments")
 		}
 		rules = mime
+	} else if _, err := os.Stat(filepath.Join(shared, ".muh-disk", "registry.git", "HEAD")); err != nil {
+		return fmt.Errorf("open registry: %w", err)
 	}
-	var journal replica.Journal
-	if err = journal.StartDisk(filepath.Join(root, "logs")); err != nil {
-		return err
-	}
-	defer journal.CloseDisk()
-	r, err := replica.OpenLinuxFolder(root, path, ip, rules, &journal)
+	r, err := d.OpenFolder(root, shared, false, rules)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	return command(ctx, r, cmd, args)
 }
 
@@ -158,48 +248,24 @@ func canonical(p string) (string, error) {
 
 func command(ctx context.Context, r *replica.Repo, cmd string, args []string) error {
 	switch cmd {
-	case "init", "commit", "serve", "invite", "peers", "archive", "gc":
+	case "init", "commit", "peers", "archive", "gc":
 		if len(args) != 0 {
 			return fmt.Errorf("%s takes no arguments", cmd)
 		}
 	}
 	switch cmd {
 	case "init":
-		host, err := os.Hostname()
-		if err != nil {
-			return err
-		}
-		return r.Rename(host)
-	case "serve", "invite":
-		invite, why := r.Invitation()
-		if invite == "" {
-			return errors.New(why)
-		}
-		fmt.Println(invite)
-		if cmd == "serve" {
-			<-ctx.Done()
-		}
 		return nil
-	case "pair":
-		if len(args) != 2 {
-			return errors.New("pair NAME INVITATION")
+	case "share", "unshare":
+		if len(args) != 1 {
+			return fmt.Errorf("%s DEVICE_ID", cmd)
 		}
-		return r.PairInvitation(args[0], args[1])
+		return r.Share(args[0], cmd == "share")
 	case "peers":
 		for _, p := range r.Config().Peers {
 			fmt.Printf("%s\t%s\n", p.ID, p.Label())
 		}
 		return nil
-	case "unpair":
-		if len(args) != 1 {
-			return errors.New("unpair ID")
-		}
-		for _, p := range r.Config().Peers {
-			if p.ID == args[0] {
-				return r.Peer(p, true)
-			}
-		}
-		return errors.New("unknown peer ID")
 	case "status":
 		dir := ""
 		if len(args) > 1 {
@@ -262,7 +328,7 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 			peers = selected
 		}
 		if len(peers) == 0 {
-			return errors.New("pair a peer first")
+			return errors.New("share this repository with a paired device first")
 		}
 		if err := r.SyncContext(ctx, peers); err != nil {
 			if side == 0 || !r.Conflict() {

@@ -1,5 +1,24 @@
 # muh-disk replica design · Replica interactions
 
+### Pair two devices and share repositories
+
+```mermaid
+sequenceDiagram
+    actor Owner
+    participant P as Phone
+    participant T as Tablet
+    Owner->>P: Save the tablet invitation
+    Owner->>T: Save the phone invitation
+    loop Each repository
+        Owner->>P: Share with tablet
+        T->>P: Find shares over mutual TLS
+        P-->>T: Send authorized names, IDs and MIME rules
+        Owner->>T: Accept and select a folder
+        T->>T: Save ID and rules and allow the phone
+        T->>P: Sync this repository by ID
+    end
+```
+
 ### Commit on the phone and sync with the tablet
 
 ```mermaid

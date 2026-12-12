@@ -86,7 +86,7 @@ func createIdentity(path string) ([]byte, error) {
 }
 func (r *Repo) incomingPeer(q *http.Request) string {
 	id := clientID(q)
-	for _, p := range r.configView.Load().Peers {
+	for _, p := range r.Config().Peers {
 		if p.ID == id {
 			return p.Label()
 		}
@@ -104,8 +104,7 @@ func (m mimePolicy) wireSignature(endpoint string) string {
 	return sig
 }
 
-func (r *Repo) serve(ctx context.Context, ln net.Listener) {
-	defer ln.Close()
+func (r *Repo) repoHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v3/tip", r.serveTip)
 	mux.HandleFunc("GET /v3/head", func(w http.ResponseWriter, q *http.Request) {
@@ -165,7 +164,7 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if e = r.importChecked(id, pack); e == nil {
-			e = r.db.Merge(id, r.cfg.Device, 0, true)
+			e = r.db.Merge(id, r.Config().Device, 0, true)
 		}
 		if e != nil {
 			r.event("error", e.Error())
@@ -216,10 +215,10 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 			r.event("detail", fmt.Sprintf("Sent IPFS block %s · %d bytes", id, sent))
 		}
 	})
-	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		// A peer can be unpaired while a TLS connection is idle.
 		id := clientID(q)
-		if !slices.ContainsFunc(r.configView.Load().Peers, func(p Peer) bool { return p.ID == id }) {
+		if !slices.ContainsFunc(r.Config().Peers, func(p Peer) bool { return p.ID == id }) {
 			http.Error(w, "unpaired peer", http.StatusForbidden)
 			return
 		}
@@ -230,7 +229,17 @@ func (r *Repo) serve(ctx context.Context, ln net.Listener) {
 			return
 		}
 		mux.ServeHTTP(w, q)
-	})}
+	})
+}
+func (r *Repo) serve(ctx context.Context, ln net.Listener) {
+	defer ln.Close()
+	var handler http.Handler
+	if r.hub != nil {
+		handler = r.hub
+	} else {
+		handler = r.repoHandler()
+	}
+	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, Handler: handler}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{r.cert}, ClientAuth: tls.RequireAnyClientCert, VerifyConnection: func(s tls.ConnectionState) error {
 		if len(s.PeerCertificates) != 1 {
 			return errors.New("peer certificate required")
@@ -277,6 +286,14 @@ func (pool blockPool) close() {
 	}
 }
 func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string, body []byte, max int64) ([]byte, http.Header, error) {
+	var repository string
+	if r.device != nil {
+		c := r.Config()
+		if !slices.Contains(c.Peers, p) {
+			return nil, nil, errors.New("device access changed")
+		}
+		repository = c.RepositoryID
+	}
 	cfg := &tls.Config{Certificates: []tls.Certificate{r.cert}, MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, VerifyConnection: func(s tls.ConnectionState) error {
 		if len(s.PeerCertificates) != 1 || digest(s.PeerCertificates[0].Raw) != p.ID {
 			return errors.New("peer fingerprint mismatch")
@@ -324,6 +341,9 @@ func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string
 	if e != nil {
 		return nil, nil, e
 	}
+	if repository != "" {
+		q.Header.Set(repoHeader, repository)
+	}
 	q.Header.Set("Muh-Head", id)
 	if method == "GET" && endpoint == "/v3/head" && id != "" {
 		q.Header.Set("Muh-Incremental", "1")
@@ -352,6 +372,9 @@ func (r *Repo) exchange(ctx context.Context, p Peer, method, endpoint, id string
 	if resp.StatusCode/100 != 2 {
 		b, _ := readLimit(resp.Body, 1024)
 		return nil, nil, &peerResponseError{resp.StatusCode, fmt.Sprintf("%s: %s %s", p.Label(), resp.Status, strings.TrimSpace(string(b)))}
+	}
+	if repository != "" && resp.Header.Get(repoHeader) != repository {
+		return nil, nil, errors.New("repository ID mismatch; both devices need muh disk 0.4")
 	}
 	if resp.Header.Get("Muh-MIME") != r.wireSignature(q.URL.Path) {
 		return nil, nil, errors.New("repository MIME rules differ")
@@ -482,7 +505,7 @@ func (r *Repo) pullHead(ctx context.Context, p Peer) (string, error) {
 		return "", err
 	}
 	if err = r.importChecked(id, pack); err == nil {
-		err = r.db.Merge(id, r.cfg.Device, 0, false)
+		err = r.db.Merge(id, r.Config().Device, 0, false)
 	}
 	var conflicts *gitdb.ConflictPaths
 	if errors.As(err, &conflicts) {
@@ -641,7 +664,7 @@ func (r *Repo) ResolveEdited(side int, edits map[string][]byte) error {
 			return errors.New("invalid merged note")
 		}
 	}
-	if e := r.db.MergeEdited(r.conflict, r.cfg.Device, side, false, edits); e != nil {
+	if e := r.db.MergeEdited(r.conflict, r.Config().Device, side, false, edits); e != nil {
 		return e
 	}
 	r.conflict = ""
@@ -668,7 +691,7 @@ func (r *Repo) remember(group []Peer) error {
 	c.Session = nil
 	for _, p := range group {
 		paired := false
-		for _, known := range c.Peers {
+		for _, known := range r.Config().Peers {
 			if p == known {
 				paired = true
 				break

@@ -19,6 +19,7 @@ import (
 // The Activity and jobs share one listener and one log writer per device.
 // A window owns its repo until it finishes, even if the Activity closes.
 type mobileCatalog struct {
+	device      *replica.Device
 	mu          sync.Mutex
 	live        map[string]*replica.Repo
 	journal     *replica.Journal
@@ -42,7 +43,33 @@ func (c *mobileCatalog) stopArchive(root string) {
 	}
 }
 
+func (c *mobileCatalog) ensureDeviceLocked(dir string, j *replica.Journal, scheduled bool) error {
+	if c.device != nil {
+		if !scheduled {
+			replica.ObserveForegroundWiFi()
+		}
+		return nil
+	}
+	var err error
+	c.device, err = replica.OpenDevice(dir, j, scheduled)
+	return err
+}
+func (c *mobileCatalog) stopDeviceLocked() {
+	if c.device != nil {
+		c.device.Close()
+		c.device = nil
+	}
+}
+
+type incomingShare struct {
+	from  replica.Peer
+	offer replica.Offer
+}
+
 func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Journal, createRules ...string) (*replica.Repo, error) {
+	return c.attachShare(dir, selected, folder, journal, nil, createRules...)
+}
+func (c *mobileCatalog) attachShare(dir, selected, folder string, journal *replica.Journal, share *incomingShare, createRules ...string) (*replica.Repo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	attached, inactive, err := replica.ReadRegistrations(dir)
@@ -54,11 +81,14 @@ func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Jo
 	if err != nil {
 		return nil, err
 	}
-	if len(createRules) > 0 && root != "" {
+	if err := c.ensureDeviceLocked(dir, journal, false); err != nil {
+		return nil, err
+	}
+	if (share != nil || len(createRules) > 0) && root != "" {
 		return nil, errors.New("repository already exists; use Attach repository")
 	}
 	if root == "" {
-		if len(createRules) == 0 {
+		if share == nil && len(createRules) == 0 {
 			if _, err := os.Stat(filepath.Join(folder, ".muh-disk", "registry.git", "HEAD")); err != nil {
 				return nil, fmt.Errorf("attach repository: %w", err)
 			}
@@ -76,10 +106,12 @@ func (c *mobileCatalog) attach(dir, selected, folder string, journal *replica.Jo
 		r = w.repo
 		replica.ObserveForegroundWiFi()
 		err = r.ResumeCheckout()
+	} else if share != nil {
+		r, err = c.device.Accept(root, folder, share.from.ID, share.offer)
 	} else if len(createRules) > 0 {
-		r, err = replica.CreateFolder(root, folder, createRules[0], journal)
+		r, err = c.device.OpenFolder(root, folder, false, &createRules[0])
 	} else {
-		r, err = replica.OpenFolder(root, folder, journal)
+		r, err = c.device.OpenFolder(root, folder, false, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -105,9 +137,6 @@ func (c *mobileCatalog) detach(r *replica.Repo) error {
 		return err
 	}
 	delete(c.live, r.Root)
-	if len(c.live) == 0 {
-		replica.ReleaseForegroundWiFi()
-	}
 	if w := c.windows[r.Root]; w != nil {
 		w.cancel()
 	} else {
@@ -139,6 +168,7 @@ func (c *mobileCatalog) close(journal *replica.Journal) error {
 	c.live, c.journal = nil, nil
 	replica.ReleaseForegroundWiFi()
 	if c.wakeChanged == nil {
+		c.stopDeviceLocked()
 		return journal.CloseDisk()
 	}
 	return nil
@@ -151,6 +181,9 @@ func (c *mobileCatalog) openForegroundLocked(dir string, journal *replica.Journa
 	if err != nil {
 		return nil, nil, err
 	}
+	if err = c.ensureDeviceLocked(dir, journal, false); err != nil {
+		return nil, nil, err
+	}
 	active := make(map[string]*replica.Repo)
 	for _, root := range slices.Sorted(maps.Keys(attached)) {
 		cfg := attached[root]
@@ -161,7 +194,7 @@ func (c *mobileCatalog) openForegroundLocked(dir string, journal *replica.Journa
 				replica.ObserveForegroundWiFi()
 				err = r.ResumeCheckout()
 			} else {
-				r, err = replica.Open(root, cfg.Name, journal)
+				r, err = c.device.OpenFolder(root, cfg.Folder, false, nil)
 			}
 			if err != nil {
 				journal.Add("", "error", "Could not open "+cfg.Name+" · "+err.Error())
@@ -172,9 +205,6 @@ func (c *mobileCatalog) openForegroundLocked(dir string, journal *replica.Journa
 		active[root] = r
 	}
 	c.live = maps.Clone(active)
-	if len(active) == 0 {
-		replica.ReleaseForegroundWiFi()
-	}
 	return active, inactive, nil
 }
 

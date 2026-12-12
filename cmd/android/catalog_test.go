@@ -33,7 +33,7 @@ func TestAttachFindsTheSavedPairing(t *testing.T) {
 	if got, _ := r.Invitation(); want == "" || got != want || r.Root != first.Root {
 		t.Fatal("opening the same saved folder created another pairing")
 	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+	if entries, _, err := replica.ReadRegistrations(dir); err != nil || len(entries) != 1 {
 		t.Fatal("the folder has a second private registration")
 	}
 }

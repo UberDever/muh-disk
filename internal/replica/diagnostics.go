@@ -9,7 +9,7 @@ import (
 // Select public registration fields explicitly. pairing.json also contains the private key.
 func Diagnostics(root string, c Config, r *Repo) map[string]any {
 	const unknown = "Unavailable"
-	out := map[string]any{"repository": c.Name, "replica": c.Device, "folder": c.Folder, "port": c.Port, "peers": c.Peers, "schedule": c.SyncTiming(), "lastProcessedSlotUnix": c.LastSyncSlot, "archiveFolder": c.ArchiveFolder, "archiveDays": c.ArchiveDays, "archiveNextRunUnix": c.ArchiveNextRun, "archiveLastRunUnix": c.ArchiveLastRun, "fingerprint": unknown, "head": unknown, "oldHead": unknown, "pendingTransfers": unknown, "listenerAddress": unknown, "listenerStatus": "Offline"}
+	out := map[string]any{"repository": c.Name, "repositoryID": c.RepositoryID, "replica": c.Device, "folder": c.Folder, "port": c.Port, "peers": c.Peers, "schedule": c.SyncTiming(), "lastProcessedSlotUnix": c.LastSyncSlot, "archiveFolder": c.ArchiveFolder, "archiveDays": c.ArchiveDays, "archiveNextRunUnix": c.ArchiveNextRun, "archiveLastRunUnix": c.ArchiveLastRun, "fingerprint": unknown, "head": unknown, "oldHead": unknown, "pendingTransfers": unknown, "listenerAddress": unknown, "listenerStatus": "Offline"}
 	out["blobMIMERules"] = unknown
 	if r == nil {
 		store := root

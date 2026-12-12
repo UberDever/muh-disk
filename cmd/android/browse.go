@@ -24,6 +24,7 @@ import (
 )
 
 func (p *panel) chooseFolder(create bool, root, name string) {
+	p.incoming = nil
 	p.creating = create
 	if create {
 		p.mimeRules.SetText(replica.DefaultMIMERules)
@@ -76,22 +77,36 @@ func (p *panel) attachFolder() {
 		}
 	}
 	dir, selected := p.root, p.attachRoot
+	share := p.incoming
+	ids := p.selected("share/")
 	var rules []string
 	if p.creating {
 		rules = []string{p.mimeRules.Text()}
 	}
 	p.action(func() error {
-		repo, err := deviceRepos.attach(dir, selected, folder, p.journal, rules...)
+		repo, err := deviceRepos.attachShare(dir, selected, folder, p.journal, share, rules...)
 		if err != nil {
 			return err
 		}
+		for _, id := range ids {
+			if err := repo.Share(id, true); err != nil {
+				p.journal.AddError(repo.Root, err)
+			}
+		}
 		p.completed <- func() {
+			p.incoming = nil
 			delete(p.detached, repo.Root)
 			p.repos[repo.Root] = repo
 			p.current = repo
 			p.goTo("Repository")
 		}
-		return errors.Join(updateArchiveJob(), updateSyncJob())
+		err = errors.Join(updateArchiveJob(), updateSyncJob())
+		if share != nil {
+			if syncErr := repo.Sync(repo.Config().Peers); syncErr != nil {
+				p.journal.AddError(repo.Root, syncErr)
+			}
+		}
+		return err
 	})
 }
 

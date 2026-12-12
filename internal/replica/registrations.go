@@ -18,6 +18,17 @@ type registration struct {
 
 func readRegistration(root string) (registration, error) {
 	var s registration
+	// 0.4 stores the identity only in the device catalog. Prefer the
+	// migrated registration even if an old pairing backup still exists.
+	if err := readJSON(filepath.Join(root, "repo.json"), &s); err == nil && s.RepositoryID != "" {
+		var d deviceState
+		if err := readJSON(filepath.Join(filepath.Dir(root), "device.json"), &d); err != nil {
+			return registration{}, fmt.Errorf("read device settings: %w", err)
+		}
+		d.apply(root, &s.Config)
+		return s, nil
+	}
+	s = registration{}
 	err := readJSON(filepath.Join(root, "pairing.json"), &s)
 	if os.IsNotExist(err) {
 		err = readJSON(filepath.Join(root, "repo.json"), &s)

@@ -1,10 +1,12 @@
 # muh-disk replica design · Components
 
-This proposal uses Git for file nodes and IPFS for blob transfer. Each device runs one replica per repository. The owner can select any available replica to integrate Git changes for a sync.
+The app uses Git for file nodes and IPFS for blob transfer. Each device runs one replica per repository. The owner can select any available replica to integrate Git changes for a sync.
 
 ```mermaid
 flowchart LR
-    peer["Peer replicas"]
+    peer["Paired devices"]
+    host["Device listener"]
+    access["Device keys and repository permissions"] --> host
     archive["Plain archive directory"]
     subgraph replica["One replica"]
         git["Bare Git registry"]
@@ -22,18 +24,21 @@ flowchart LR
         ttl --> store
         ttl --> git
     end
-    git <-->|Commits| peer
-    transfer <-->|Blob bytes| peer
+    git <-->|Commits| host
+    transfer <-->|Blob bytes| host
+    host <-->|Mutual TLS| peer
     ttl -->|Verified copies| archive
 ```
+
+Each installation stores one key in `identity.pem`. Its private `device.json` holds the name, certificate fingerprint, Wi-Fi port, address book and access list for each local registration. The listener checks the paired device and the requested repository ID on each request. A paired device can list only the active repositories that allow it access.
 
 | State per replica | Contents |
 |---|---|
 | Git repository on disk | Inline files, file nodes, history, and the local branch tip (`HEAD`). The Git tree supplies the path. Its `muh-sexpr` blob pointer holds the SHA-256, byte size, MIME type, and chunk manifest CID. |
 | Local checkpoint on disk | `OLD_HEAD` is a private Git ref. It identifies the last commit for which this replica has every required blob. |
 | Local files on disk | The replica keeps each completed blob at its local path. Downloads use a sibling temporary file until verification. Local additions stay available until commit. |
-| Repository MIME rules | A new repository records its blob MIME rules in `.muh-disk/mime-rules` at creation. Peers verify that their rules match during pairing and sync. |
-| Local settings on disk | Repository path, peer configuration, UTC sync schedule, last completed window, TTL limit, archive folder, and next archive run on this device. |
+| Repository identity and policy | All replicas share the ID in `.muh-disk/repository-id` and the rules in `.muh-disk/mime-rules`. The receiver copies both on acceptance. Peers verify the rules during sync. |
+| Local settings on disk | Repository path, selected peers, UTC sync schedule, last completed window, TTL limit, archive folder, and next archive run on this device. |
 | Local blob records on disk | A verified blob's identity, when it arrived on this device, and the paths the app can use to serve it. The replica records locally removed blobs for manual GC. |
 | Memory during sync | Target commit ID, remaining work, and active transfer paths. The next sync rebuilds this state. |
 
@@ -50,7 +55,6 @@ Larger files use a blob pointer with the binary prefix `\x00muh-disk/overflow/1\
 The same rule applies to input that starts with this reserved prefix.
 The pointer retains the MIME type. Blob transfer and TTL rules apply.
 If a later version fits inline, Git stores its bytes again.
-Update both peers to 0.3.32 or later before sync. Saved pairings stay valid.
 
 A change to MIME type alone updates the node in Git. The replica can reuse the verified bytes.
 After all required blobs reach disk, atomically set `OLD_HEAD` to the target captured at the start. Manual GC reclaims unused bytes later. See the [use cases](use-cases.md), [replica interactions](sequences.md), and [file review states](file-states.md).

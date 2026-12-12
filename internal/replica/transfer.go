@@ -442,7 +442,7 @@ func (r *Repo) dispatchLocked() {
 func (r *Repo) runTransferLocked(j *task, generation uint64, parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	j.cancel = cancel
-	peers := slices.Clone(r.cfg.Peers)
+	peers := r.Config().Peers
 	// A cancelled or superseded worker can still own an open transfer file.
 	r.activity.RLock()
 	r.workers.Add(1)

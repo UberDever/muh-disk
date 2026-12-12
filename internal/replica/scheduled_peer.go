@@ -517,6 +517,9 @@ func (r *Repo) discoverWindow(w *peerWindow, until time.Time) error {
 		}
 		changed := s.listenLocked()
 		listener := r.service.Load()
+		if r.device != nil {
+			listener = r.device.host.service.Load()
+		}
 		s.mu.Unlock()
 		if len(group) > 0 {
 			if err := r.syncWindowGroup(w, group); err != nil {

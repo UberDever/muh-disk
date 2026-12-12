@@ -9,29 +9,21 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"path/filepath"
 )
 
-// OpenLinuxFolder listens on the selected interface address. A nil rules
-// argument attaches an existing registry. A non-nil argument creates one.
-func OpenLinuxFolder(root, folder string, ip netip.Addr, rules *string, journal *Journal) (*Repo, error) {
+// OpenLinuxDevice binds every active repository to the selected interface.
+func OpenLinuxDevice(dir string, ip netip.Addr, journal *Journal) (*Device, error) {
 	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() {
 		return nil, errors.New("select a local unicast IP address")
 	}
 	n := newPeerNetwork(func(peerRoute, uintptr) error { return nil })
 	n.source = &net.TCPAddr{IP: net.IP(ip.AsSlice()), Zone: ip.Zone()}
 	n.set(peerRoute{handle: 1, iface: ip.Zone(), ips: []netip.Addr{ip}})
-	if rules != nil {
-		m, err := newMIMEPolicy(*rules)
-		if err != nil {
-			return nil, err
-		}
-		return openReplica(root, filepath.Base(folder), folder, journal, n, false, m)
+	name, err := os.Hostname()
+	if err != nil {
+		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(folder, ".muh-disk", "registry.git", "HEAD")); err != nil {
-		return nil, fmt.Errorf("open registry: %w", err)
-	}
-	return openRepo(root, filepath.Base(folder), folder, journal, n)
+	return newDevice(dir, journal, n, name)
 }
 
 // WaitForCopies keeps the listener available until the target is materialized

@@ -22,7 +22,7 @@ import (
 
 // Build the registry before exposing it under its permanent name. A legacy
 // replica keeps its original private copy if the import fails.
-func prepareStore(private, store string, create []mimePolicy) error {
+func prepareStore(private, store, offerID string, create []mimePolicy) error {
 	_, legacyErr := os.Stat(filepath.Join(private, "registry.git", "HEAD"))
 	migrationID := digest([]byte(private))
 
@@ -86,6 +86,11 @@ func prepareStore(private, store string, create []mimePolicy) error {
 			return errors.New("cannot change MIME rules during migration")
 		}
 		if err = os.WriteFile(filepath.Join(tmp, "mime-rules"), []byte(create[0].rules), 0600); err != nil {
+			return err
+		}
+	}
+	if offerID != "" {
+		if err := os.WriteFile(filepath.Join(tmp, "repository-id"), []byte(offerID), 0600); err != nil {
 			return err
 		}
 	}

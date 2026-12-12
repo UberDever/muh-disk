@@ -106,7 +106,7 @@ def install_fixture(role, temp, apk):
         shell(role, "mkdir -p " + " ".join(empty))
     shell(role, f"cd {volume}/{role}/.muh-disk/registry.git && test -r HEAD && test -d objects/pack && test -d refs/heads")
     shell(role, f"mkdir -p {PRIVATE}/repositories")
-    adb(role, "push", str(path / "repositories" / role), f"{PRIVATE}/repositories/")
+    adb(role, "push", str(path / "repositories"), f"{PRIVATE}/")
     shell(role, f"chown -R $(stat -c %u /data/user/0/{PACKAGE}):$(stat -c %g /data/user/0/{PACKAGE}) {PRIVATE}; restorecon -RF {PRIVATE}")
     if role == "receiver":
         shell(role, f"cd {volume}/{role} && test ! -e note.txt && test ! -e photo.jpg")

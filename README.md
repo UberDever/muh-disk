@@ -1,13 +1,24 @@
-# muh-disk 0.3
+# muh-disk 0.4
 
 [Download the latest Android ARM64 APK](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/latest/download/SHA256SUMS)
+
+### Pair once, then share repositories
+
+1. On both devices, open **Devices** and tap **This device** to copy the invitation. Exchange invitations over a trusted channel. On each device, enter the other device’s name and invitation and tap **Pair device**. A new device has no repository access.
+2. On the source device, select devices under **Share with** during creation or open an existing repository and tap **Peers**. Select each device that may read and publish changes.
+3. Keep the source online. On the receiver, open **Devices**, select the source and tap **Find shares**. Tap **Accept** for a repository. Choose a folder without a registry, then tap **Accept and sync**. The app copies the repository ID and MIME rules.
+4. To connect two receivers directly, pair them and share the same repository with each other in **Peers**. Each device needs only one copy. To revoke access to one repository, use **Peers**. To revoke all access on this device, use **Unpair device**. Both devices keep their existing files.
+
+**Upgrade from 0.3.** Update all devices. The app keeps local files and Git history. Each independent 0.3 folder gets its own ID, even if the names match. Pair devices again. For each repository, choose a source with the changes you want. Accept its share into a new folder on each other device. Keep the old copy until you have checked for local changes and verified the new copy.
+
+### Work with files
 
 Choose **Create repository** or **Attach repository**. Enter a folder under `/storage/emulated/0`, such as `photos`. On GrapheneOS, give Storage Scopes access to that folder. On Android, use **Storage access** to allow all files access. For a repository from build 0.3.0.2, select its detached entry and choose its shared folder.
 
 1. Open a repository. The default grid has two columns. Use **Settings** to change the column count or import a licensed Segoe UI font. The navigation drawer lists repositories and device actions. In landscape it stays on the left.
 2. Put files in the folder with your usual apps. Open **Commit**. Tap **Stage all** to scan this repository and select all changes. To select specific files, tap **Browse** and then **Stage** on each file. Tap a file for its actions or a folder’s **…** for batch actions. Use Android Back to return to Commit.
 3. **Submit** checks the selected files and applies the selection. **Cancel** clears it. These controls appear while the selection has pending changes. Submitting **Remove** erases the matching local file and stages its Git removal. **Commit** publishes submitted changes. A peer keeps any conflicting local edit.
-4. In **Peers**, tap **This replica** to copy its invitation. Exchange invitations on both devices. Tap a saved peer for its details. On the Commit screen, select peers for **Commit** or tap **Sync only** to exchange existing commits. An empty peer selection allows a local commit.
+4. On the Commit screen, select peers for **Commit** or tap **Sync only** to exchange existing commits. An empty peer selection allows a local commit.
 5. Open **Transfers** for progress, retry, and cancel. **Recent events** shows results and problems. Tap **Full log** for details or **Export logs** to save the rotated logs and diagnostics.
 
 ### Scheduled sync
@@ -30,11 +41,11 @@ Each blob has its own clock. For a 90-day limit, a photo becomes eligible after 
 
 The shared folder holds the photo bytes at their usual paths. Stage all records a photo’s identity. During a download the app writes a temporary file beside the destination, verifies it, and renames it.
 
-Each repository keeps its peer certificate, Wi-Fi port, and trusted peers together in private app storage. Install an update over the current app to keep its pairing. A new Wi-Fi address can change the address in the invitation. Android removes private app data on uninstall. The shared folder survives. Open it again and pair the device.
+One app installation keeps a private device key, a Wi-Fi port, a name and a list of paired devices. The invitation includes the address, port and certificate fingerprint. If the IP changes, pair the new invitation with the same fingerprint once on each other device. This updates all repositories. An uninstall removes private state. Attach the folder again and pair the device.
 
-At creation, enter the MIME types to store as blobs. New repositories store images, video, audio, PDFs, common archives (including ZIP, GZip, TAR, 7z, RAR, XZ and Zstandard) and unknown file types as blobs by default. When adding a replica to an existing repository, copy its saved rules at creation. An empty list puts all supported files inline in Git. Inline files have a 1 MiB limit. Include a file’s MIME type in the blob list to transfer larger files of that type. Android and Linux use the same extension table. An unknown extension maps to `application/octet-stream`.
+At creation, enter the MIME types to store as blobs. New repositories store images, video, audio, PDFs, common archives (including ZIP, GZip, TAR, 7z, RAR, XZ and Zstandard) and unknown file types as blobs by default. Other files stay inline in Git up to 1 MiB. Larger files use blob storage. Android and Linux use the same extension table. An unknown extension maps to `application/octet-stream`.
 
-The immutable list lives in `.muh-disk/mime-rules`. Invitations include its fingerprint. Each peer also checks the rules on the connection. Repositories created before 0.3.19 retain their original extension rules and pair with other legacy repositories. To create another replica for one of them, enter `legacy` in the MIME field or pass `-mime legacy` to the CLI at creation.
+The folder stores its ID in `.muh-disk/repository-id` and its immutable rules in `.muh-disk/mime-rules`. Peers check the rules during sync. A device can use different rules for different repositories.
 
 For example, the photo bytes are at `/storage/emulated/0/photos/trip/a.jpg`. The Git registry is at `/storage/emulated/0/photos/.muh-disk/registry.git`. Read the photo's committed metadata with this command.
 
@@ -46,22 +57,28 @@ Git stores this record under `registry.git/objects/`. Its `muh-sexpr` fields are
 
 The app can read earlier JSON pointers, unversioned muh-sexpr pointers and locators, and legacy blob caches. GC checks the old `.muh-disk/blocks` and `.muh-disk/files` caches for data that live blobs still need. A peer can serve a committed photo while it has bytes that match its file node. If the last copy changes before a transfer, the transfer reports the photo missing.
 
-The app listens on Wi-Fi when a repository is open in the app or its scheduled window is active. Android must permit access to the local network when a VPN is active. Tap **Sync only** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. Inside a repository, the ZIP contains its logs and diagnostics, including file paths and peer addresses. On **Repositories**, it contains app events and device diagnostics only. Each log keeps its own four 1 MiB segments. The first launch after an upgrade separates old events by repository. Detach stops the replica and leaves its folder in place. Open the detached or missing entry on **Repositories**, then tap **Forget** on its Attach form. You can then use the same path for a new repository.
+The app listens on Wi-Fi while the app is open or a scheduled window is active. Android must permit access to the local network when a VPN is active. Tap **Sync only** on either device to exchange commits. The app remembers the selection for the next tap. After a restart, it rebuilds pending transfers from Git. Completed photos can serve chunks to other peers. Tap **Export logs** in the log window and choose where to save the ZIP. Inside a repository, the ZIP contains its logs and diagnostics, including file paths and peer addresses. On **Repositories**, it contains app events and device diagnostics only. Each log keeps its own four 1 MiB segments. The first launch after an upgrade separates old events by repository. Detach stops the replica and leaves its folder in place. Open the detached or missing entry on **Repositories**, then tap **Forget** on its Attach form. You can then use the same path for a new repository.
 
 ### Linux CLI
 
 Run `make linux` on Linux amd64. The binary is `build/out/muh-disk`. Use `muh-disk help` for the command list. It defaults to the current folder and a loopback listener. Supply the computer’s Wi-Fi IP for a LAN session.
 
 ```sh
+muh-disk -listen 192.168.1.20 invite
+muh-disk pair tablet "$TABLET_INVITATION"
+muh-disk devices
 muh-disk -repo ~/photos init
-muh-disk -repo ~/photos -listen 192.168.1.20 invite
-muh-disk -repo ~/photos pair tablet "$TABLET_INVITATION"
+muh-disk -repo ~/photos share "$TABLET_ID"
 muh-disk -repo ~/photos stage
 muh-disk -repo ~/photos commit
-muh-disk -repo ~/photos -listen 192.168.1.20 sync
+muh-disk -listen 192.168.1.20 serve
 ```
 
-Pair the Linux invitation on the tablet too. Keep one peer listening while the other syncs. On Linux, `serve` listens until interrupted. A successful `sync` waits for local and remote checkouts. A repository accepts one CLI process at a time. Stop `serve` before issuing another command for that repository. Private state and rotated logs live under `$XDG_STATE_HOME/muh-disk`, or `~/.local/state/muh-disk` by default.
+Pair the Linux invitation on the tablet too. Use the ID from `devices` for `TABLET_ID`. The `serve` command opens all attached repositories. Each device sees only the repositories you share with it.
+
+To receive a repository from the tablet, share it with Linux first. Run `muh-disk -listen 192.168.1.20 offers "$TABLET_ID"`. Use the returned ID in `muh-disk -listen 192.168.1.20 -repo ~/notes accept "$TABLET_ID" "$REPOSITORY_ID"`. For later syncs, run `muh-disk -listen 192.168.1.20 -repo ~/notes sync`.
+
+Linux allows one CLI process per device. Stop `serve` before another command. Private state and rotated logs live under `$XDG_STATE_HOME/muh-disk`, or `~/.local/state/muh-disk` by default.
 
 ### Build
 

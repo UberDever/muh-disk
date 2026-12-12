@@ -23,7 +23,9 @@ func (p *panel) header(g G) D {
 	}
 	if p.page == "Choose folder" {
 		title = "Attach repository"
-		if p.creating {
+		if p.incoming != nil {
+			title = "Accept repository"
+		} else if p.creating {
 			title = "Create repository"
 		}
 	}
@@ -56,7 +58,7 @@ func (p *panel) repositories() []tile {
 		repo := p.repos[root]
 		label := repo.Config().Name
 		if names[label] > 1 {
-			label = fmt.Sprintf("%s · %.12s", repo.Folder, repo.ID)
+			label = fmt.Sprintf("%s · %.12s", repo.Folder, repo.Config().RepositoryID)
 		}
 		style := indexedVisual(repoVisual, i)
 		items = append(items, navTile(root, label, style, func() { p.current = repo; p.goTo("Repository") }))
@@ -75,6 +77,7 @@ func (p *panel) deviceActions() []tile {
 	return []tile{
 		navTile("create", "Create repository", createVisual, func() { p.current = nil; p.chooseFolder(true, "", "") }),
 		navTile("attach", "Attach repository", attachVisual, func() { p.current = nil; p.chooseFolder(false, "", "") }),
+		navTile("devices", "Devices", deviceVisual, p.openDevices),
 		workTile("update", "Update app", updateVisual, func() {
 			if p.current != nil {
 				p.current = nil
@@ -119,7 +122,7 @@ func (p *panel) repositoryList() {
 		return
 	}
 	p.tiles(items...)
-	p.tiles(p.deviceActions()[:2]...)
+	p.tiles(p.deviceActions()[:3]...)
 }
 
 func (p *panel) sidePanel(g G) D {
@@ -145,7 +148,7 @@ func (p *panel) sidePanel(g G) D {
 						item = repositories[i]
 					} else {
 						item = actions[i-len(repositories)-1]
-						if (item.id == "create" || item.id == "attach") && p.root == "" {
+						if (item.id == "create" || item.id == "attach" || item.id == "devices") && p.root == "" {
 							g = g.Disabled()
 						}
 					}

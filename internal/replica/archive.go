@@ -324,7 +324,7 @@ func (r *Repo) commitArchive(ctx context.Context, cfg Config, cutoff int64, veri
 	if err := r.rememberRetired(retired); err != nil {
 		return 0, err
 	}
-	if err := r.db.CommitFrom(head, changes, r.cfg.Device, "Archive verified blobs"); err != nil {
+	if err := r.db.CommitFrom(head, changes, r.Config().Device, "Archive verified blobs"); err != nil {
 		return 0, err
 	}
 	head, err = r.db.Ref("HEAD")

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -71,7 +72,25 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 		must(r.ConfigureSyncSchedule(replica.SyncSchedule{EveryHours: 1, ListenMinutes: 60}))
 		return r
 	}
-	phone, tablet := open("phone"), open("tablet")
+	phone := open("phone")
+	other := t.TempDir()
+	var second mobileCatalog
+	secondJournal := &second.deviceLog
+	otherCatalog := filepath.Join(other, "repositories")
+	must(second.ensureDeviceLocked(otherCatalog, secondJournal, false))
+	pi, _ := c.device.Invitation()
+	ti, _ := second.device.Invitation()
+	must(c.device.Pair("tablet", ti))
+	must(second.device.Pair("phone", pi))
+	must(phone.Share(c.device.Peers()[0].ID, true))
+	offers, err := second.device.Offers(t.Context(), phone.ID)
+	must(err)
+	if len(offers) != 1 {
+		t.Fatal(offers)
+	}
+	tablet, err := second.attachShare(otherCatalog, "", filepath.Join(volume, "tablet"), secondJournal, &incomingShare{from: second.device.Peers()[0], offer: offers[0]})
+	must(err)
+	must(tablet.ConfigureSyncSchedule(replica.SyncSchedule{EveryHours: 1, ListenMinutes: 60}))
 	peer := func(r *replica.Repo) replica.Peer {
 		s, _ := r.Invitation()
 		addr, _, ok := strings.Cut(s, "#")
@@ -81,8 +100,7 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 		return replica.Peer{Address: addr, ID: r.ID, Name: r.Config().Name}
 	}
 	p, q := peer(phone), peer(tablet)
-	must(phone.Peer(q, false))
-	must(tablet.Peer(p, false))
+
 	photo := bytes.Repeat([]byte("scheduled photo"), 45000)
 	must(os.WriteFile(filepath.Join(phone.Folder, "photo.jpg"), photo, 0600))
 	must(os.WriteFile(filepath.Join(phone.Folder, "note.txt"), []byte("published"), 0600))
@@ -92,16 +110,25 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 	must(phone.StageAll())
 	head, _ := phone.Heads()
 	must(c.close(j))
+	must(second.close(secondJournal))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	run := func() {
-		must(c.scheduledSyncs(ctx, dir, 0, func(next int64) error {
-			if next <= time.Now().Unix() {
-				t.Fatalf("successor is due already: %d", next)
-			}
-			return nil
-		}))
+		results := make(chan error, 2)
+		for catalog, folder := range map[*mobileCatalog]string{&c: dir, &second: other} {
+			go func() {
+				results <- catalog.scheduledSyncs(ctx, folder, 0, func(next int64) error {
+					if next <= time.Now().Unix() {
+						return errors.New("successor is due already")
+					}
+					return nil
+				})
+			}()
+		}
+		for range 2 {
+			must(<-results)
+		}
 	}
 	run()
 	b, err := os.ReadFile(filepath.Join(tablet.Folder, "photo.jpg"))
@@ -123,7 +150,10 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 	log := new(replica.Journal)
 	must(log.StartDisk(filepath.Join(dir, "logs")))
 	must(log.RestoreHistory(phone.Root))
-	must(log.RestoreHistory(tablet.Root))
+	otherLog := new(replica.Journal)
+	must(otherLog.StartDisk(filepath.Join(other, "logs")))
+	defer otherLog.CloseDisk()
+	must(otherLog.RestoreHistory(tablet.Root))
 	defer log.CloseDisk()
 	events := log.Events(phone.Root, 2000)
 	n := 0
@@ -136,21 +166,23 @@ func TestColdSyncWindowsTransferBeforeClosing(t *testing.T) {
 		t.Fatalf("want one visible window start after restart; got %d", n)
 	}
 	var received, applied bool
-	for _, e := range log.RecentEvents(tablet.Root) {
+	for _, e := range otherLog.RecentEvents(tablet.Root) {
 		received = received || strings.HasPrefix(e.Message, "Received HEAD "+head[:8]+" from ")
 		applied = applied || e.Message == "Checkout complete · 2 changed paths · note.txt, photo.jpg · "+head[:8]
 	}
 	if !received || !applied {
 		t.Fatal("missing received HEAD or file summary in recent events", received, applied)
 	}
-	repos, _, err := replica.OpenRegistered(catalog, log)
+	repos, _, err := c.openForegroundLocked(catalog, log)
 	must(err)
-	for _, r := range repos {
-		defer r.Close()
-	}
-	if len(repos) != 2 {
+	defer c.close(log)
+	others, _, err := second.openForegroundLocked(otherCatalog, otherLog)
+	must(err)
+	defer second.close(otherLog)
+	if len(repos) != 1 || len(others) != 1 {
 		t.Fatal("missing registration")
 	}
+	repos[tablet.Root] = others[tablet.Root]
 	for _, r := range repos {
 		h, o := r.Heads()
 		if h != head || o != head || len(r.Config().Session) != 0 || r.Config().LastSyncSlot == 0 {
@@ -175,7 +207,10 @@ func TestOpenAppDuringListeningWindow(t *testing.T) {
 	if err := r.ConfigureSyncSchedule(timing); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Peer(replica.Peer{Address: "127.0.0.1:1", ID: strings.Repeat("3", 64), Name: "offline"}, false); err != nil {
+	if err := c.device.Pair("offline", "127.0.0.1:1#"+strings.Repeat("3", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Share(strings.Repeat("3", 64), true); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.close(j); err != nil {

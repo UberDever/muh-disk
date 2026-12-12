@@ -133,6 +133,7 @@ func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, d
 		defer c.mu.Unlock()
 		c.wakeChanged, c.windows = nil, nil
 		if c.journal == nil {
+			c.stopDeviceLocked()
 			err = errors.Join(err, journal.CloseDisk())
 		}
 	}()
@@ -203,7 +204,10 @@ func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now t
 		}
 		r := c.live[root]
 		if r == nil {
-			r, err = replica.OpenScheduled(root, journal)
+			if err = c.ensureDeviceLocked(dir, journal, true); err != nil {
+				return -1, err
+			}
+			r, err = c.device.OpenFolder(root, cfg.Folder, true, nil)
 			if err != nil {
 				journal.Add(root, "error", "Scheduled sync could not open "+cfg.Name+": "+err.Error())
 				skipped[root] = slot

@@ -176,6 +176,9 @@ func (r *Repo) Invitation() (invite, status string) {
 	if r.ctx.Err() != nil {
 		return "", "Repository closed"
 	}
+	if r.device != nil {
+		return r.device.Invitation()
+	}
 	s := r.service.Load()
 	if s == nil || s.live.Err() != nil {
 		return "", "Updating Wi-Fi connection…"
@@ -203,7 +206,11 @@ func (r *Repo) listenPeers(ready chan struct{}) {
 		}
 		old := r.service.Swap(s)
 		if s.invite != "" && (old == nil || old.invite != s.invite || old.live != s.live) {
-			r.peerWake.notify()
+			if r.hub != nil {
+				r.hub.notify()
+			} else {
+				r.peerWake.notify()
+			}
 		}
 		if old == nil || old.invite != s.invite || old.status != s.status {
 			switch {
@@ -255,11 +262,15 @@ func (r *Repo) listen(ctx context.Context, route peerRoute) ([]net.Listener, str
 		}
 		if port == 0 {
 			port = ln.Addr().(*net.TCPAddr).Port
-			r.mu.Lock()
-			cfg := r.cfg
-			cfg.Port = port
-			err = r.saveCfg(cfg)
-			r.mu.Unlock()
+			if r.hub != nil {
+				err = r.hub.update(func(s *deviceState) error { s.Port = port; return nil })
+			} else {
+				r.mu.Lock()
+				cfg := r.cfg
+				cfg.Port = port
+				err = r.saveCfg(cfg)
+				r.mu.Unlock()
+			}
 			if err != nil {
 				ln.Close()
 				return nil, "Could not save the Wi-Fi port · " + err.Error()
