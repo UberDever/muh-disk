@@ -138,6 +138,7 @@ func (p *panel) showFolder(dir string) {
 	p.file = ""
 	p.confirm = ""
 	p.browseRows = nil
+	p.browseLoading, p.browseFailed = false, false
 	p.refresh = true
 	p.list.Position = layout.Position{}
 	p.win.Invalidate()
@@ -145,7 +146,8 @@ func (p *panel) showFolder(dir string) {
 
 func (p *panel) browser(r *replica.Repo) {
 	rev := r.Revision()
-	if p.refresh || p.seenRevision != rev {
+	if !p.browseLoading && (p.refresh || p.seenRevision != rev) {
+		p.browseLoading, p.browseFailed = true, false
 		p.refresh = false
 		p.seenRevision = rev
 		p.browseSeq++
@@ -156,8 +158,11 @@ func (p *panel) browser(r *replica.Repo) {
 				if seq != p.browseSeq || p.page != "Browse" || p.browseDir != dir {
 					return
 				}
+				p.browseLoading = false
 				if err != nil {
-					p.log("error", err.Error())
+					p.browseFailed = true
+					p.browseRows = nil
+					p.log("error", "Browse /"+dir+" · "+err.Error())
 					return
 				}
 				p.browseRows = items
@@ -167,6 +172,16 @@ func (p *panel) browser(r *replica.Repo) {
 		}()
 	}
 	p.browseToolbar()
+	if len(p.browseRows) == 0 {
+		switch {
+		case p.browseLoading:
+			p.label("Loading folder…")
+		case p.browseFailed:
+			p.label("Could not load folder. See Events and tap Refresh to retry.")
+		default:
+			p.label("This folder is empty.")
+		}
+	}
 	for _, file := range p.browseRows {
 		p.rows = append(p.rows, func(g G) D { return p.fileTile(g, r, file) })
 	}

@@ -199,3 +199,62 @@ func TestLocalRemoveDeletesFileBeforeCommit(t *testing.T) {
 		t.Fatal("committed removal remained in Browse")
 	}
 }
+
+// An oversized inline object must only affect the folder containing it.
+// A recursive Git index scan would fail even when opening the root.
+func TestBrowseReadsOnlyDirectChildren(t *testing.T) {
+	r := sharedTest(t)
+	oversized := make([]byte, (8<<20)+1)
+	note := []byte("hello")
+	must(t, r.db.Commit(map[string]*[]byte{
+		"archive/deep/bad.txt": &oversized,
+		"archive/day.md":       &note,
+		"hello.md":             &note,
+	}, "test"))
+	putFile(t, r, "hello.md", "hello")
+	putFile(t, r, "local/new.md", "new")
+	rows, err := r.Browse("")
+	must(t, err)
+	if len(rows) != 3 || rows[0].Path != "archive" || !rows[0].Directory || rows[1].Path != "local" || rows[2].State != Present {
+		t.Fatal(rows)
+	}
+	rows, err = r.Browse("archive")
+	must(t, err)
+	if len(rows) != 2 || rows[0].Path != "archive/deep" || !rows[0].Directory || rows[1].State != Waiting {
+		t.Fatal(rows)
+	}
+	if _, err = r.Browse("archive/deep"); err == nil || !strings.Contains(err.Error(), "bad.txt") {
+		t.Fatal(err)
+	}
+	if got := fileState(t, r, "local/new.md"); got != Unstaged {
+		t.Fatal(got)
+	}
+}
+
+func TestBrowseMissingFolderAndPendingSelections(t *testing.T) {
+	r := sharedTest(t)
+	const name = "documents/sub/note.md"
+	putFile(t, r, name, "first")
+	must(t, r.SelectAll())
+	if got := fileState(t, r, name); got != Staged {
+		t.Fatal(got)
+	}
+	must(t, r.SubmitSelection())
+	must(t, r.CommitSync(nil))
+	waitComplete(t, r)
+	must(t, os.RemoveAll(filepath.Join(r.Folder, "documents")))
+	for _, dir := range []string{"", "documents"} {
+		rows, err := r.Browse(dir)
+		must(t, err)
+		if len(rows) != 1 || !rows[0].Directory {
+			t.Fatal(rows)
+		}
+	}
+	if got := fileState(t, r, name); got != Removed {
+		t.Fatal(got)
+	}
+	putFile(t, r, name, "edited")
+	if got := fileState(t, r, name); got != "Changed" {
+		t.Fatal(got)
+	}
+}

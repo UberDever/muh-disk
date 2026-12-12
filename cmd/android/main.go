@@ -68,6 +68,7 @@ type panel struct {
 	browseRows                           []replica.WorkFile
 	folderContents                       *replica.FolderContents
 	browseSeq                            uint64
+	browseLoading, browseFailed          bool
 	sessionPeers                         map[string]*widget.Bool
 	journal                              *replica.Journal
 	root, page                           string
@@ -257,6 +258,7 @@ func (p *panel) goTo(page string) {
 	prior := p.page
 	p.page = page
 	p.browseSeq++
+	p.browseLoading, p.browseFailed = false, false
 	p.transferView = nil
 	p.file = ""
 	p.confirm = ""

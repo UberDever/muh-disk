@@ -121,6 +121,7 @@ type treeSnapshot struct {
 	choices  map[string]choice
 	head     string
 	entries  map[string][]byte
+	folders  []string // Direct Git subtrees for a single-folder snapshot.
 	drafts   map[string]Draft
 	previous map[string]string
 }
@@ -129,16 +130,25 @@ func (r *Repo) snapshot() (treeSnapshot, error) {
 	return r.snapshotProgress(nil)
 }
 
-func (r *Repo) snapshotProgress(report func(int, int)) (s treeSnapshot, err error) {
+func (r *Repo) snapshotProgress(report func(int, int)) (treeSnapshot, error) {
+	return r.readSnapshot(nil, report)
+}
+
+// A nil directory requests the full tree. An empty directory selects the root.
+func (r *Repo) readSnapshot(dir *string, report func(int, int)) (s treeSnapshot, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s.mimePolicy = r.mimePolicy
 	s.choices = r.choices
-	s.head, err = r.db.Ref("HEAD")
-	if err != nil {
-		return
+	if dir != nil {
+		s.entries, s.folders, err = r.db.Directory(*dir)
+	} else {
+		s.head, err = r.db.Ref("HEAD")
+		if err != nil {
+			return
+		}
+		s.entries, err = r.db.EntriesProgress("HEAD", report)
 	}
-	s.entries, err = r.db.EntriesProgress("HEAD", report)
 	if err != nil {
 		return
 	}
@@ -308,7 +318,7 @@ func (r *Repo) Browse(dir string) ([]WorkFile, error) {
 		return nil, err
 	}
 	defer root.Close()
-	s, err := r.snapshot()
+	s, err := r.readSnapshot(&dir, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -339,6 +349,9 @@ func (s treeSnapshot) directoryItems(root *os.Root, dir string) (map[string]Work
 		name, _, nested := strings.Cut(rel, "/")
 		full := prefix + name
 		items[full] = WorkFile{Path: full, Directory: nested || items[full].Directory}
+	}
+	for _, folder := range s.folders {
+		items[folder] = WorkFile{Path: folder, Directory: true}
 	}
 	for p := range s.entries {
 		add(p)

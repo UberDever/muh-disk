@@ -262,19 +262,87 @@ func (d DB) EntriesProgress(ref string, progress func(done, total int)) (files m
 			if entry.mode != C.GIT_FILEMODE_BLOB {
 				return errors.New("unsupported Git entry")
 			}
-			var b *C.git_blob
-			if e = check(C.git_blob_lookup(&b, r, &entry.id)); e != nil {
-				return e
+			data, err := readEntry(r, &entry.id)
+			if err != nil {
+				return err
 			}
-			n := C.git_blob_rawsize(b)
-			if n > 8<<20 {
-				C.git_blob_free(b)
-				return errors.New("inline entry exceeds 8 MiB")
-			}
-			files[C.GoString(entry.path)] = C.GoBytes(C.git_blob_rawcontent(b), C.int(n))
-			C.git_blob_free(b)
+			files[C.GoString(entry.path)] = data
 			if progress != nil {
 				progress(int(i)+1, int(total))
+			}
+		}
+		return nil
+	})
+	return
+}
+
+func readEntry(r *C.git_repository, id *C.git_oid) ([]byte, error) {
+	var b *C.git_blob
+	if err := check(C.git_blob_lookup(&b, r, id)); err != nil {
+		return nil, err
+	}
+	defer C.git_blob_free(b)
+	size := C.git_blob_rawsize(b)
+	if size > 8<<20 {
+		return nil, errors.New("inline entry exceeds 8 MiB")
+	}
+	return C.GoBytes(C.git_blob_rawcontent(b), C.int(size)), nil
+}
+
+// Directory reads one tree directly. Building a Git index would expand
+// every subtree, even when Browse only needs the names of those folders.
+func (d DB) Directory(dir string) (files map[string][]byte, folders []string, err error) {
+	files = map[string][]byte{}
+	err = d.with(false, func(r *C.git_repository) error {
+		head, e := lookup(r, "HEAD")
+		if e != nil || head == nil {
+			return e
+		}
+		defer C.git_commit_free(head)
+		var tree *C.git_tree
+		if e = check(C.git_commit_tree(&tree, head)); e != nil {
+			return e
+		}
+		defer C.git_tree_free(tree)
+		prefix := ""
+		if dir != "" {
+			p, free := str(dir)
+			defer free()
+			var entry *C.git_tree_entry
+			rc := C.git_tree_entry_bypath(&entry, tree, p)
+			if rc == C.GIT_ENOTFOUND {
+				return nil
+			} // Local folder absent from HEAD.
+			if e = check(rc); e != nil {
+				return e
+			}
+			defer C.git_tree_entry_free(entry)
+			if C.git_tree_entry_filemode(entry) != C.GIT_FILEMODE_TREE {
+				return nil
+			}
+			var sub *C.git_tree
+			if e = check(C.git_tree_lookup(&sub, r, C.git_tree_entry_id(entry))); e != nil {
+				return e
+			}
+			defer C.git_tree_free(sub)
+			tree = sub
+			prefix = dir + "/"
+		}
+		total := C.git_tree_entrycount(tree)
+		for i := C.size_t(0); i < total; i++ {
+			entry := C.git_tree_entry_byindex(tree, i)
+			name := prefix + C.GoString(C.git_tree_entry_name(entry))
+			switch C.git_tree_entry_filemode(entry) {
+			case C.GIT_FILEMODE_TREE:
+				folders = append(folders, name)
+			case C.GIT_FILEMODE_BLOB:
+				data, err := readEntry(r, C.git_tree_entry_id(entry))
+				if err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				files[name] = data
+			default:
+				return errors.New("unsupported Git entry")
 			}
 		}
 		return nil
