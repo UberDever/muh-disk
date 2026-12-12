@@ -382,12 +382,12 @@ func (r *Repo) indexVisible(root *os.Root, p string, n Node) error {
 		return err
 	}
 	if current != n {
-		return fmt.Errorf("%s: %w", p, errCheckoutChanged)
+		return fmt.Errorf("%s: %w · rebuilding local blob index · SHA-256 matches: %t, size matches: %t, MIME matches: %t, manifest matches: %t", p, errCheckoutChanged, current.SHA256 == n.SHA256, current.Size == n.Size, current.MIME == n.MIME, current.Manifest == n.Manifest)
 	}
 	return r.recordVerified(root, p, n, raw)
 }
 
-func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, previous string, stats *checkoutStats) (bool, error) {
+func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, previous string, stats *checkoutPass) (bool, error) {
 	if head == checkpoint && previous == n.SHA256 && r.index.residentSince(p, n) != 0 {
 		return true, nil
 	}
@@ -396,13 +396,6 @@ func (r *Repo) reconcileBlob(root *os.Root, p string, n Node, head, checkpoint, 
 		return false, err
 	}
 	if err == nil && current == n.SHA256 {
-		st, err := root.Stat(p)
-		if err != nil {
-			return false, err
-		}
-		if st.Size() != n.Size {
-			return false, errors.New("blob size differs from Git entry: " + p)
-		}
 		if err := r.indexVisible(root, p, n); err != nil {
 			return false, err
 		}

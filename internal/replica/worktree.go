@@ -628,7 +628,7 @@ func (r *Repo) StageAll() error {
 		return err
 	}
 	defer root.Close()
-	if err := r.reconcile(); err != nil {
+	if err := r.reconcile(fileDigest); err != nil {
 		return err
 	}
 	s, err := r.snapshot()
@@ -870,7 +870,7 @@ func (r *Repo) checkoutFiles() error {
 	defer r.peerWake.endWork()
 	r.treeMu.Lock()
 	defer r.treeMu.Unlock()
-	return r.reconcile()
+	return r.reconcile(fileDigest)
 }
 
 // An explicit restore may need network bytes without changing Git HEAD.
@@ -899,10 +899,10 @@ func (r *Repo) markCheckpointMigratedLocked() error {
 	return err
 }
 
-func (r *Repo) reconcile() error {
+func (r *Repo) reconcile(read digestFile) error {
 	progress := r.progress("Updating transfer status · reading Git entries", 5*time.Second)
 	defer progress.close()
-	var stats checkoutStats
+	stats := checkoutPass{digest: read}
 	s, err := r.checkoutSnapshot(&stats, func(done, total int) {
 		progress.update("Updating transfer status · reading Git entries", done, total, false)
 	})
