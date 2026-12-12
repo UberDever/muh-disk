@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -16,8 +18,24 @@ import (
 )
 
 func (p *panel) commitRows(r *replica.Repo) {
+	stage := workTile("stage-all", "Stage", stageVisual, func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		p.cancelStage = cancel
+		p.action(func() error {
+			defer cancel()
+			err := r.SelectAllContext(ctx)
+			p.completed <- func() { p.cancelStage = nil }
+			if errors.Is(err, context.Canceled) {
+				return nil
+			}
+			return err
+		})
+	})
+	if p.cancelStage != nil {
+		stage = navTile("cancel-stage", "Cancel scan", cancelVisual, p.cancelStage)
+	}
 	p.tiles(
-		workTile("stage-all", "Stage", stageVisual, func() { p.action(r.SelectAll) }),
+		stage,
 		navTile("browse", "Browse", browseVisual, func() { p.goTo("Browse"); p.showFolder("") }),
 	)
 	n := r.SelectionCount()

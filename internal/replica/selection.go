@@ -2,12 +2,17 @@ package replica
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 )
 
 type observation struct {
@@ -155,8 +160,84 @@ func (r *Repo) ClearSelection() error {
 }
 
 func (r *Repo) SelectAll() error {
-	r.treeMu.Lock()
+	return r.SelectAllContext(r.ctx)
+}
+
+type stageScan struct {
+	ctx        context.Context
+	repo       *Repo
+	files      int
+	bytes      int64
+	nextReport time.Time
+}
+
+// Report during large files too. One buffer serves the entire scan.
+func (s *stageScan) check() error {
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	if now := time.Now(); !now.Before(s.nextReport) {
+		s.repo.event("result", fmt.Sprintf("Stage · %d files checked · %.1f MiB read", s.files, float64(s.bytes)/(1<<20)))
+		s.nextReport = now.Add(5 * time.Second)
+	}
+	return nil
+}
+
+func (s *stageScan) observe(root *os.Root, path string, buf []byte) (observation, error) {
+	file, err := openRegular(root, path)
+	if os.IsNotExist(err) {
+		return observation{}, nil
+	}
+	if err != nil {
+		return observation{}, err
+	}
+	defer file.Close()
+	h := sha256.New()
+	var size int64
+	for {
+		if err := s.check(); err != nil {
+			return observation{}, err
+		}
+		n, err := file.Read(buf)
+		h.Write(buf[:n])
+		size += int64(n)
+		s.bytes += int64(n)
+		if err == io.EOF {
+			return observation{hex.EncodeToString(h.Sum(nil)), size}, nil
+		}
+		if err != nil {
+			return observation{}, err
+		}
+	}
+}
+
+func (r *Repo) SelectAllContext(ctx context.Context) (err error) {
+	start := time.Now()
+	r.event("result", "Stage · scanning for changes")
+	defer func() {
+		if errors.Is(err, context.Canceled) {
+			r.event("result", "Stage cancelled · previous selection kept")
+		} else if err != nil {
+			err = fmt.Errorf("Stage failed: %w", err)
+		}
+	}()
+	if !r.treeMu.TryLock() {
+		r.event("result", "Stage · waiting for repository access")
+		ticker := time.NewTicker(200 * time.Millisecond)
+		for !r.treeMu.TryLock() {
+			select {
+			case <-ctx.Done():
+				ticker.Stop()
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		}
+		ticker.Stop()
+	}
 	defer r.treeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	root, err := os.OpenRoot(r.Folder)
 	if err != nil {
 		return err
@@ -167,39 +248,56 @@ func (r *Repo) SelectAll() error {
 		return err
 	}
 	s.choices = nil
+	scan := stageScan{ctx: ctx, repo: r, nextReport: start.Add(2 * time.Second)}
+	buf := make([]byte, chunkSize)
 	next := map[string]choice{}
 	dirs := []string{""}
 	for len(dirs) > 0 {
 		dir := dirs[len(dirs)-1]
 		dirs = dirs[:len(dirs)-1]
-		rows, err := s.browse(root, dir)
+		if err := scan.check(); err != nil {
+			return err
+		}
+		rows, err := s.directoryItems(root, dir)
 		if err != nil {
 			return err
 		}
-		for _, f := range rows {
-			if f.Directory {
-				dirs = append(dirs, f.Path)
+		for path, item := range rows {
+			if item.Directory {
+				dirs = append(dirs, path)
 				continue
 			}
-			if f.HasStage {
+			if s.drafts[path].Staged {
 				continue
+			}
+			o, err := scan.observe(root, path, buf)
+			if err != nil {
+				return err
+			}
+			scan.files++
+			f, err := s.reviewFile(path, o.Hash)
+			if err != nil {
+				return err
 			}
 			action := "Stage"
 			switch f.State {
 			case Removed:
 				action = "Remove"
 			case Unstaged, "Changed":
+				if o.Hash == "" {
+					return fmt.Errorf("%s disappeared during scan", path)
+				}
 			default:
 				continue
 			}
-			c, err := s.choose(root, f.Path, action)
-			if err != nil {
-				return err
-			}
-			next[f.Path] = c
+			next[path] = choice{action, entryID(s.entries, path), f.State, o, s.drafts[path]}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.setChoices(next)
+	r.event("result", fmt.Sprintf("Stage complete · %d selected · %d files checked · %s", len(next), scan.files, time.Since(start).Round(time.Millisecond)))
 	return nil
 }
 

@@ -38,6 +38,7 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
+	cancelStage                      func()
 	columns, gridLimit               int
 	creating, landscape, sortOptions bool
 	mimeRules                        widget.Editor

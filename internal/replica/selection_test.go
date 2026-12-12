@@ -1,6 +1,8 @@
 package replica
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,4 +151,35 @@ func TestSelectionDoesNotRemoveWaitingBlob(t *testing.T) {
 		t.Fatal("appearing transfer must invalidate selection", err)
 	}
 	wantFile(t, b, "image.jpg", bytes)
+}
+
+func TestStageScanFeedbackAndCancel(t *testing.T) {
+	r := sharedTest(t)
+	putFile(t, r, "first.txt", "a")
+	must(t, r.SelectAll())
+	events := r.log.RecentEvents(r.Root)
+	if len(events) < 2 || !strings.Contains(events[0].Message, "Stage complete · 1 selected") || !strings.Contains(events[1].Message, "scanning") {
+		t.Fatalf("missing scan feedback: %+v", events)
+	}
+	putFile(t, r, "second.txt", "b")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.treeMu.Lock()
+	cancel()
+	err := r.SelectAllContext(ctx)
+	r.treeMu.Unlock()
+	if !errors.Is(err, context.Canceled) || r.SelectionCount() != 1 || r.StagedCount() != 0 {
+		t.Fatalf("cancel changed review: %v", err)
+	}
+	must(t, r.SubmitSelection())
+	must(t, r.CommitSync(nil))
+	if _, ok := registry(t, r)["second.txt"]; ok {
+		t.Fatal("cancelled scan submitted a file")
+	}
+	must(t, r.SelectAll())
+	must(t, r.SubmitSelection())
+	must(t, r.SelectAll())
+	if !strings.Contains(r.log.RecentEvents(r.Root)[0].Message, "Stage complete · 0 selected") {
+		t.Fatal("missing empty result")
+	}
 }

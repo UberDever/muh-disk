@@ -321,7 +321,7 @@ func (r *Repo) Browse(dir string) ([]WorkFile, error) {
 	return rows, nil
 }
 
-func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
+func (s treeSnapshot) directoryItems(root *os.Root, dir string) (map[string]WorkFile, error) {
 	items := map[string]WorkFile{}
 	prefix := ""
 	if dir != "" {
@@ -366,6 +366,14 @@ func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
 			continue
 		}
 		items[prefix+n.Name()] = WorkFile{Path: prefix + n.Name(), Directory: n.IsDir()}
+	}
+	return items, nil
+}
+
+func (s treeSnapshot) browse(root *os.Root, dir string) ([]WorkFile, error) {
+	items, err := s.directoryItems(root, dir)
+	if err != nil {
+		return nil, err
 	}
 	var out []WorkFile
 	for _, f := range items {
