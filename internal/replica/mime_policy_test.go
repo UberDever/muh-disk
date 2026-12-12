@@ -96,3 +96,18 @@ func TestMIMECompatibilityPresets(t *testing.T) {
 		t.Fatal("lost legacy blob rule")
 	}
 }
+
+func TestDefaultBlobFormats(t *testing.T) {
+	policy, err := newMIMEPolicy(DefaultMIMERules)
+	must(t, err)
+	for _, ext := range strings.Fields("PDF zip gz tar tar.gz tgz 7z rar xz zst bz2 bz3 cpio lha lzh cab jar apk cbz cbr jpg mp4 mp3") {
+		if typ, blob := policy.FileType("folder/file." + ext); !blob {
+			t.Errorf("%s (%s) classified as inline", ext, typ)
+		}
+	}
+	for _, ext := range strings.Fields("txt md json yaml xml") {
+		if _, blob := policy.FileType("note." + ext); blob {
+			t.Errorf("%s classified as a blob", ext)
+		}
+	}
+}

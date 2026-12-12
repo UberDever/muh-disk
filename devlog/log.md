@@ -55,3 +55,4 @@
 - [x] (#android #release) Published [0.3.26](https://github.com/UberDever/muh-disk/releases/tag/v0.3.26). The APK digest matches the signed build.
 - [x] (#android #ui) Inset the launcher artwork 16% on each side over deep blue. Checked all five packaged densities against the 33 dp adaptive icon safe radius.
 - [x] (#android #release) Published [0.3.27](https://github.com/UberDever/muh-disk/releases/tag/v0.3.27). The APK digest matches the signed build.
+- [x] (#mime #android #linux) Extend new repository blob defaults to PDF and common archives. Keep saved MIME fingerprints stable. Tested six files above the inline limit and verified their Git metadata sizes.

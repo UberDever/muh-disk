@@ -32,7 +32,7 @@ The shared folder holds the photo bytes at their usual paths. Stage all records 
 
 Each repository keeps its peer certificate, Wi-Fi port, and trusted peers together in private app storage. Install an update over the current app to keep its pairing. A new Wi-Fi address can change the address in the invitation. Android removes private app data on uninstall. The shared folder survives. Open it again and pair the device.
 
-At creation, enter the MIME types to store as blobs. The defaults are `image/*,video/*,audio/*,application/octet-stream`. An empty list puts all supported files inline in Git. Inline files have a 1 MiB limit. Include a file’s MIME type in the blob list to transfer larger files of that type. Android and Linux use the same extension table. An unknown extension maps to `application/octet-stream`.
+At creation, enter the MIME types to store as blobs. New repositories store images, video, audio, PDFs, common archives (including ZIP, GZip, TAR, 7z, RAR, XZ and Zstandard) and unknown file types as blobs by default. When adding a replica to an existing repository, copy its saved rules at creation. An empty list puts all supported files inline in Git. Inline files have a 1 MiB limit. Include a file’s MIME type in the blob list to transfer larger files of that type. Android and Linux use the same extension table. An unknown extension maps to `application/octet-stream`.
 
 The immutable list lives in `.muh-disk/mime-rules`. Invitations include its fingerprint. Each peer also checks the rules on the connection. Repositories created before 0.3.19 retain their original extension rules and pair with other legacy repositories. To create another replica for one of them, enter `legacy` in the MIME field or pass `-mime legacy` to the CLI at creation.
 

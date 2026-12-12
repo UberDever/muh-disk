@@ -27,7 +27,11 @@ func FileType(p string) (string, bool) {
 
 // A missing rules file identifies repositories created before MIME settings.
 // A present, empty list means all extensions are inline.
-const DefaultMIMERules = "image/*,video/*,audio/*,application/octet-stream"
+const DefaultMIMERules = "image/*,video/*,audio/*,application/octet-stream," +
+	"application/pdf,application/zip,application/gzip,application/x-tar,application/x-gtar-compressed," +
+	"application/x-7z-compressed,application/vnd.rar,application/x-xz,application/zstd,application/vnd.bzip3," +
+	"application/x-cpio,application/x-lha,application/x-lzh,application/vnd.ms-cab-compressed," +
+	"application/java-archive,application/vnd.android.package-archive,application/vnd.comicbook+zip,application/vnd.comicbook-rar"
 
 type mimePolicy struct {
 	rules      string
