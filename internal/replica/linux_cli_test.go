@@ -27,3 +27,23 @@ func TestLinuxOutboundSource(t *testing.T) {
 		}
 	}
 }
+
+func TestControlTransfersSelection(t *testing.T) {
+	r := &Repo{log: new(Journal), jobs: map[string]*task{
+		"a": {Transfer: Transfer{Path: "a", State: "Queued"}},
+		"b": {Transfer: Transfer{Path: "b", State: "Receiving"}},
+		"c": {Transfer: Transfer{Path: "c", State: "Complete"}},
+	}}
+	if _, err := r.ControlTransfers([]string{"a", "c"}, false, false); err == nil || r.jobs["a"].State != "Queued" {
+		t.Fatal("partially applied invalid request")
+	}
+	if _, err := r.ControlTransfers([]string{"a"}, false, true); err == nil {
+		t.Fatal("restarted queued task")
+	}
+	if n, err := r.ControlTransfers([]string{"a", "a"}, false, false); err != nil || n != 1 || r.jobs["a"].State != "Cancelled" {
+		t.Fatal(n, err)
+	}
+	if n, err := r.ControlTransfers(nil, true, false); err != nil || n != 1 || r.jobs["b"].State != "Cancelled" || r.jobs["c"].State != "Complete" {
+		t.Fatal(n, err)
+	}
+}

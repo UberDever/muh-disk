@@ -44,6 +44,20 @@ func (j *Journal) AddError(repo string, err error) {
 	j.record(e)
 }
 
+// Display returns the same short message and visibility as Recent events.
+func (e Event) Display(full bool) (string, bool) {
+	if full {
+		return e.Message, true
+	}
+	if !e.isRecent() {
+		return "", false
+	}
+	if e.Summary != "" {
+		return e.Summary, true
+	}
+	return e.Message, true
+}
+
 func (e Event) isRecent() bool {
 	if e.Level == "result" || e.Level == "warning" || e.Level == "error" {
 		return true

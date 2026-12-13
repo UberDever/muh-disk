@@ -28,11 +28,11 @@ func pairedDevice(peers []replica.Peer, ref string) (replica.Peer, error) {
 	}
 	switch names {
 	case 0:
-		return replica.Peer{}, fmt.Errorf("unknown device %q. Run muh-disk devices and use a name or fingerprint", ref)
+		return replica.Peer{}, fmt.Errorf("unknown device %q. Run muh-disk peer list and use a name or fingerprint", ref)
 	case 1:
 		return match, nil
 	default:
-		return replica.Peer{}, fmt.Errorf("multiple devices named %q. Use a fingerprint from muh-disk devices", ref)
+		return replica.Peer{}, fmt.Errorf("multiple devices named %q. Use a fingerprint from muh-disk peer list", ref)
 	}
 }
 
@@ -40,7 +40,7 @@ type offerLookup func(context.Context, string) ([]replica.Offer, error)
 
 func listOffers(ctx context.Context, peers []replica.Peer, args []string, lookup offerLookup, out, warnings io.Writer) error {
 	if len(args) > 1 {
-		return errors.New("usage: muh-disk offers [NAME|ID]")
+		return errors.New("usage: muh-disk peer offers [NAME|ID]")
 	}
 	if len(args) == 1 {
 		p, err := pairedDevice(peers, args[0])
@@ -50,7 +50,7 @@ func listOffers(ctx context.Context, peers []replica.Peer, args []string, lookup
 		peers = []replica.Peer{p}
 	}
 	if len(peers) == 0 {
-		return errors.New("no paired devices. Run muh-disk pair NAME INVITATION first")
+		return errors.New("no paired devices. Run muh-disk peer pair NAME INVITATION first")
 	}
 
 	// Bound simultaneous requests. Report each response as it arrives so an
@@ -90,11 +90,19 @@ func listOffers(ctx context.Context, peers []replica.Peer, args []string, lookup
 		if len(r.offers) == 0 {
 			fmt.Fprintf(warnings, "%s: no repositories shared with this device\n", r.peer.Label())
 		}
+		counts := make(map[string]int)
+		for _, o := range r.offers {
+			counts[o.Name]++
+		}
 		for _, o := range r.offers {
 			if len(args) == 0 {
-				fmt.Fprintf(out, "%s\t%s\t", r.peer.ID, r.peer.Label())
+				fmt.Fprintf(out, "%s\t", r.peer.Label())
 			}
-			fmt.Fprintf(out, "%s\t%s\n", o.ID, o.Name)
+			fmt.Fprint(out, o.Name)
+			if counts[o.Name] > 1 || o.Name == "" {
+				fmt.Fprintf(out, "\tID %s", o.ID)
+			}
+			fmt.Fprintln(out)
 		}
 	}
 	if ctx.Err() != nil {
@@ -107,4 +115,25 @@ func listOffers(ctx context.Context, peers []replica.Peer, args []string, lookup
 		fmt.Fprintln(warnings, err)
 	}
 	return nil
+}
+
+func offeredRepo(offers []replica.Offer, ref string) (replica.Offer, error) {
+	var match replica.Offer
+	count := 0
+	for _, o := range offers {
+		if o.ID == ref {
+			return o, nil
+		}
+		if ref != "" && o.Name == ref {
+			match = o
+			count++
+		}
+	}
+	if count == 1 {
+		return match, nil
+	}
+	if count > 1 {
+		return replica.Offer{}, fmt.Errorf("multiple repositories named %q. Use the repository ID from muh-disk peer offers", ref)
+	}
+	return replica.Offer{}, fmt.Errorf("repository %q is not offered. Run muh-disk peer offers", ref)
 }

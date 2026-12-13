@@ -23,7 +23,7 @@ func TestOffersNameAndFingerprint(t *testing.T) {
 			}
 			return []replica.Offer{{ID: "repo1", Name: "personal"}}, nil
 		}, &out, &warnings)
-		if err != nil || out.String() != "repo1\tpersonal\n" || warnings.Len() != 0 {
+		if err != nil || out.String() != "personal\n" || warnings.Len() != 0 {
 			t.Fatal(err, out.String(), warnings.String())
 		}
 	}
@@ -59,7 +59,7 @@ func TestOffersAllKeepsAvailableResults(t *testing.T) {
 	}
 	var out, warnings bytes.Buffer
 	err := listOffers(t.Context(), peers, nil, lookup, &out, &warnings)
-	if err != nil || out.String() != "two\ttablet · 192.0.2.2:1234\trepo1\tpersonal\n" || !strings.Contains(warnings.String(), "phone · 192.0.2.1:1234: unreachable") || !strings.Contains(warnings.String(), "desktop · 192.0.2.3:1234: no repositories") {
+	if err != nil || out.String() != "tablet · 192.0.2.2:1234\tpersonal\n" || !strings.Contains(warnings.String(), "phone · 192.0.2.1:1234: unreachable") || !strings.Contains(warnings.String(), "desktop · 192.0.2.3:1234: no repositories") {
 		t.Fatal(err, out.String(), warnings.String())
 	}
 	if err := listOffers(t.Context(), peers[:1], nil, lookup, io.Discard, io.Discard); !errors.Is(err, offline) {

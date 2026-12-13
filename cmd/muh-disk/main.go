@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"flag"
 	"fmt"
 	"net/netip"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,75 +23,31 @@ import (
 
 var versionName = "development"
 
-const usage = `muh-disk [options] COMMAND [args]
-  version                    Print the installed CLI version (also --version)
-  update                     Download and verify the latest Linux archive in the current directory
-  init                       Create a repository in the working folder
-  status [directory]         Show HEAD, checkpoint and file states
-  stage [path ...]           Submit named files (all changes if omitted)
-  remove|restore|unstage|discard PATH ...
-                             Submit the specified review action
-  commit                     Commit submitted changes locally
-  invite | devices           Show this device invitation or address book
-  name NAME                  Set this device's name
-  pair NAME INVITATION       Pair a device without granting access
-  unpair ID                  Revoke a device across all repositories
-  peers                      Show devices authorized for this repository
-  share ID | unshare ID      Grant or revoke access to this repository
-  offers [NAME|ID]           List shares from one device or all paired devices
-  accept NAME|ID REPO_ID     Create a replica in -repo and sync
-  sync [peer ID ...]         Sync selected peers (all saved peers if omitted)
-  resolve ID local|peer      Sync one peer and resolve conflicts using that side
-  serve                      Serve all registered repositories until interrupted
-  gc                         Collect unused local data
-  archive-set FOLDER DAYS    Set the local residence limit
-  archive                    Run the saved archive rule`
-
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if _, logged := err.(loggedError); !logged {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 }
-func run() error {
-	version := flag.Bool("version", false, "print the installed CLI version and exit")
-	folder := flag.String("repo", ".", "working folder")
-	addr := flag.String("listen", "", "local IP for listening and dialing (default: listen on loopback, use Linux routing for outgoing connections)")
-	mime := flag.String("mime", replica.DefaultMIMERules, "blob MIME rules for init")
-	flag.Usage = func() { fmt.Fprintln(flag.CommandLine.Output(), usage); flag.PrintDefaults() }
-	flag.Parse()
-	args := flag.Args()
-	if *version || (len(args) == 1 && args[0] == "version") {
+func run() (result error) {
+	opt, err := parseCLI(os.Args[1:])
+	if err != nil {
+		return err
+	}
+	if opt.output != "" {
+		fmt.Print(opt.output)
+		return nil
+	}
+	cmd, args := opt.cmd, opt.args
+	if cmd == "version" {
 		fmt.Println("muh-disk", versionName)
 		return nil
-	}
-	if len(args) > 0 && args[0] == "version" {
-		return errors.New("version takes no arguments")
-	}
-	if len(args) == 0 {
-		flag.Usage()
-		return errors.New("choose a command")
-	}
-	cmd, args := args[0], args[1:]
-	if cmd == "help" {
-		flag.Usage()
-		return nil
-	}
-	var optionErr error
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "mime" && cmd != "init" {
-			optionErr = errors.New("-mime applies only to init")
-		}
-	})
-	if optionErr != nil {
-		return optionErr
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if cmd == "update" {
-		if len(args) != 0 {
-			return errors.New("update takes no arguments")
-		}
 		path, err := downloadUpdate(ctx, nil)
 		if err != nil {
 			return err
@@ -99,13 +55,13 @@ func run() error {
 		fmt.Println("Verified SHA-256 and saved", path)
 		return nil
 	}
-	path, err := filepath.Abs(*folder)
+	path, err := filepath.Abs(opt.folder)
 	if err != nil {
 		return err
 	}
 	var ip netip.Addr
-	if *addr != "" {
-		ip, err = netip.ParseAddr(*addr)
+	if opt.addr != "" {
+		ip, err = netip.ParseAddr(opt.addr)
 		if err != nil {
 			return err
 		}
@@ -130,19 +86,82 @@ func run() error {
 	if err = os.MkdirAll(private, 0700); err != nil {
 		return err
 	}
+	root := filepath.Join(private, fmt.Sprintf("%x", sha256.Sum256([]byte(shared))))
+	if cmd == "log-show" || cmd == "log-export" {
+		if opt.device {
+			root = ""
+		}
+		return savedLogs(private, root, opt)
+	}
+	if cmd == "repos" {
+		regs, _, err := replica.ReadRegistrations(private)
+		if err != nil {
+			return err
+		}
+		var lines []string
+		for _, cfg := range regs {
+			lines = append(lines, fmt.Sprintf("%s\t%s\t%s", cfg.Name, cfg.Folder, cfg.RepositoryID))
+		}
+		if len(lines) == 0 {
+			fmt.Println("No attached repositories.")
+		}
+		slices.Sort(lines)
+		for _, line := range lines {
+			fmt.Println(line)
+		}
+		return nil
+	}
 	lock, err := os.OpenFile(filepath.Join(private, "cli.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) && strings.HasPrefix(cmd, "transfer-") {
+			return liveTransfer(ctx, private, shared, opt)
+		}
 		return fmt.Errorf("device in use: %w", err)
 	}
+	if strings.HasPrefix(cmd, "transfer-") && !(cmd == "transfer-retry" && opt.all) {
+		if cmd == "transfer-list" || cmd == "transfer-watch" {
+			fmt.Println("No active transfers. Use muh-disk transfer retry --all to resume pending checkout.")
+			return nil
+		}
+		return errors.New("no active transfer session. Use muh-disk transfer retry --all to resume pending checkout")
+	}
 	var journal replica.Journal
+	var serving sync.Map
+	journal.Output = func(e replica.Event) {
+		if folder, ok := serving.Load(e.Repo); ok {
+			if msg, visible := e.Display(opt.verbose); visible {
+				e.Message = fmt.Sprintf("%s · %s", folder, msg)
+				e.Summary = ""
+				printEvent(os.Stderr, e, true)
+			}
+			return
+		}
+		printEvent(os.Stderr, e, opt.verbose)
+	}
+	scope := ""
+	if opt.group == "repo" || opt.group == "transfer" || cmd == "archive-set" {
+		scope = root
+	}
+
 	if err = journal.StartDisk(filepath.Join(private, "logs")); err != nil {
 		return err
 	}
-	defer journal.CloseDisk()
+	defer func() {
+		if result != nil {
+			if strings.Contains(result.Error(), "remote error: tls: bad certificate") {
+				journal.Add(scope, "warning", "Peer rejected the certificate. Pair both ways and check this computer’s invitation on the other device.")
+			}
+			journal.AddError(scope, result)
+			result = loggedError{result}
+		}
+		if closeErr := journal.CloseDisk(); closeErr != nil {
+			fmt.Fprintln(os.Stderr, "Could not save logs:", closeErr)
+		}
+	}()
 	d, err := replica.OpenLinuxDevice(private, ip, &journal)
 	if err != nil {
 		return err
@@ -150,13 +169,17 @@ func run() error {
 	defer d.Close()
 
 	switch cmd {
+	case "settings-show":
+		fmt.Printf("Device\t%s\nState\t%s\n", d.Name(), private)
+		return nil
 	case "devices", "invite", "serve":
-		if len(args) != 0 {
-			return fmt.Errorf("%s takes no arguments", cmd)
-		}
 		if cmd == "devices" {
-			for _, p := range d.Peers() {
-				fmt.Printf("%s\t%s\n", p.ID, p.Label())
+			peers := d.Peers()
+			if len(peers) == 0 {
+				fmt.Println("No paired devices. Use muh-disk peer pair NAME INVITATION.")
+			}
+			for _, p := range peers {
+				fmt.Printf("%s\t%s\n", p.Label(), p.ID)
 			}
 			return nil
 		}
@@ -169,34 +192,53 @@ func run() error {
 			if err != nil {
 				return err
 			}
+			active := make(map[string]*replica.Repo)
 			for root, cfg := range regs {
+				serving.Store(root, cfg.Folder)
 				r, err := d.OpenFolder(root, cfg.Folder, false, nil)
 				if err != nil {
 					return fmt.Errorf("open %s: %w", cfg.Folder, err)
 				}
 				defer r.Close()
+				active[cfg.Folder] = r
 			}
+			stop, err := serveTransfers(private, active)
+			if err != nil {
+				return err
+			}
+			defer stop()
 		}
 		fmt.Println(invite)
 		if cmd == "serve" {
+			journal.Add("", "result", "Listening on "+strings.SplitN(invite, "#", 2)[0]+" · Ctrl+C to stop")
 			<-ctx.Done()
 		}
 		return nil
 	case "pair":
-		if len(args) != 2 {
-			return errors.New("pair NAME INVITATION")
+		if err := d.Pair(args[0], args[1]); err != nil {
+			return err
 		}
-		return d.Pair(args[0], args[1])
+		journal.Add("", "result", "Saved "+args[0]+". Pair this computer on the other device too.")
+		return nil
 	case "offers":
-		return listOffers(ctx, d.Peers(), args, d.Offers, os.Stdout, os.Stderr)
+		return listOffers(ctx, d.Peers(), args, d.Offers, os.Stdout, warningLog{&journal})
 	case "name", "unpair":
-		if len(args) != 1 {
-			return fmt.Errorf("%s requires one argument", cmd)
-		}
 		if cmd == "name" {
-			return d.Rename(args[0])
+			if err := d.Rename(args[0]); err != nil {
+				return err
+			}
+			journal.Add("", "result", "Saved device name "+d.Name())
+			return nil
 		}
-		return d.Unpair(args[0])
+		peer, err := pairedDevice(d.Peers(), args[0])
+		if err != nil {
+			return err
+		}
+		if err := d.Unpair(peer.ID); err != nil {
+			return err
+		}
+		journal.Add("", "result", "Unpaired "+peer.Label())
+		return nil
 	}
 	for _, pair := range [][2]string{{private, shared}, {shared, private}} {
 		rel, err := filepath.Rel(pair[0], pair[1])
@@ -204,11 +246,15 @@ func run() error {
 			return errors.New("private state and the shared folder must be in separate directories")
 		}
 	}
-	root := filepath.Join(private, fmt.Sprintf("%x", sha256.Sum256([]byte(shared))))
-	if cmd == "accept" {
-		if len(args) != 2 {
-			return errors.New("usage: muh-disk accept NAME|ID REPO_ID")
+	if cmd == "share" || cmd == "unshare" {
+		peer, err := pairedDevice(d.Peers(), args[0])
+		if err != nil {
+			return err
 		}
+		args = []string{peer.ID}
+	}
+	var r *replica.Repo
+	if cmd == "accept" {
 		peer, err := pairedDevice(d.Peers(), args[0])
 		if err != nil {
 			return err
@@ -217,33 +263,56 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		for _, o := range offers {
-			if o.ID == args[1] {
-				r, err := d.Accept(root, shared, peer.ID, o)
-				if err != nil {
-					return err
-				}
-				defer r.Close()
-				return command(ctx, r, "sync", nil)
-			}
+		o, err := offeredRepo(offers, args[1])
+		if err != nil {
+			return err
 		}
-		return errors.New("repository is not offered")
-	}
-	var rules *string
-	if cmd == "init" {
-		if len(args) != 0 {
-			return errors.New("init takes no arguments")
+		r, err = d.Accept(root, shared, peer.ID, o)
+		if err != nil {
+			return err
 		}
-		rules = mime
-	} else if _, err := os.Stat(filepath.Join(shared, ".muh-disk", "registry.git", "HEAD")); err != nil {
-		return fmt.Errorf("open registry: %w", err)
-	}
-	r, err := d.OpenFolder(root, shared, false, rules)
-	if err != nil {
-		return err
+		journal.Add(root, "result", "Accepted "+o.Name+" from "+peer.Label())
+		cmd, args = "sync", nil
+	} else {
+		var rules *string
+		if cmd == "init" {
+			rules = &opt.mime
+		} else if _, err := os.Stat(filepath.Join(shared, ".muh-disk", "registry.git", "HEAD")); err != nil {
+			return fmt.Errorf("open registry: %w", err)
+		}
+		r, err = d.OpenFolder(root, shared, cmd == "info", rules)
+		if err != nil {
+			return err
+		}
 	}
 	defer r.Close()
-	return command(ctx, r, cmd, args)
+	if cmd == "sync" || cmd == "resolve" || cmd == "transfer-retry" {
+		stop, err := serveTransfers(private, map[string]*replica.Repo{shared: r})
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
+	switch cmd {
+	case "init":
+		journal.Add(root, "result", "Created repository "+shared)
+	case "sync", "resolve":
+		journal.Add(root, "result", "Syncing "+shared)
+	case "transfer-retry":
+		journal.Add(root, "result", "Resuming pending checkout in "+shared)
+	}
+	err = command(ctx, r, cmd, args)
+	if err == nil {
+		switch cmd {
+		case "archive-set":
+			journal.Add(root, "result", "Saved archive settings")
+		case "sync", "resolve":
+			journal.Add(root, "result", "Sync complete · "+shared)
+		case "transfer-retry":
+			journal.Add(root, "result", "Checkout complete · "+shared)
+		}
+	}
+	return err
 }
 
 // Resolve an existing prefix before creating either directory. A dangling
@@ -270,29 +339,27 @@ func canonical(p string) (string, error) {
 
 func command(ctx context.Context, r *replica.Repo, cmd string, args []string) error {
 	switch cmd {
-	case "init", "commit", "peers", "archive", "gc":
-		if len(args) != 0 {
-			return fmt.Errorf("%s takes no arguments", cmd)
-		}
-	}
-	switch cmd {
 	case "init":
 		return nil
+	case "info":
+		cfg := r.Config()
+		fmt.Printf("Repository\t%s\nID\t%s\nFolder\t%s\nDevice\t%s\nMIME\t%s\nArchive folder\t%s\nArchive days\t%d\n", cfg.Name, cfg.RepositoryID, cfg.Folder, cfg.Device, r.BlobRules(), cfg.ArchiveFolder, cfg.ArchiveDays)
+		return nil
+	case "transfer-retry":
+		return r.WaitForCopies(ctx, nil)
 	case "share", "unshare":
-		if len(args) != 1 {
-			return fmt.Errorf("%s DEVICE_ID", cmd)
-		}
 		return r.Share(args[0], cmd == "share")
 	case "peers":
-		for _, p := range r.Config().Peers {
-			fmt.Printf("%s\t%s\n", p.ID, p.Label())
+		peers := r.Config().Peers
+		if len(peers) == 0 {
+			fmt.Println("No authorized peers. Use muh-disk repo share PEER.")
+		}
+		for _, p := range peers {
+			fmt.Printf("%s\t%s\n", p.Label(), p.ID)
 		}
 		return nil
 	case "status":
 		dir := ""
-		if len(args) > 1 {
-			return errors.New("status [directory]")
-		}
 		if len(args) == 1 {
 			dir = args[0]
 		}
@@ -312,9 +379,6 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 				return err
 			}
 		} else {
-			if len(args) == 0 {
-				return fmt.Errorf("%s requires a path", cmd)
-			}
 			action := strings.ToUpper(cmd[:1]) + cmd[1:]
 			if err := r.SelectFiles(args, action); err != nil {
 				return err
@@ -326,9 +390,7 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 	case "sync", "resolve":
 		side := 0
 		if cmd == "resolve" {
-			if len(args) != 2 || (args[1] != "local" && args[1] != "peer") {
-				return errors.New("resolve PEER_ID local|peer")
-			}
+
 			side = 1
 			if args[1] == "peer" {
 				side = 2
@@ -339,12 +401,12 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 		if len(args) > 0 {
 			var selected []replica.Peer
 			for _, id := range args {
-				i := slices.IndexFunc(peers, func(p replica.Peer) bool { return p.ID == id })
-				if i < 0 {
-					return fmt.Errorf("unknown peer %s", id)
+				peer, err := pairedDevice(peers, id)
+				if err != nil {
+					return fmt.Errorf("select a peer from muh-disk repo peers: %w", err)
 				}
-				if !slices.Contains(selected, peers[i]) {
-					selected = append(selected, peers[i])
+				if !slices.Contains(selected, peer) {
+					selected = append(selected, peer)
 				}
 			}
 			peers = selected
@@ -369,9 +431,6 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 	case "gc":
 		return r.CollectGarbage()
 	case "archive-set":
-		if len(args) != 2 {
-			return errors.New("archive-set FOLDER DAYS")
-		}
 		days, err := strconv.Atoi(args[1])
 		if err != nil {
 			return err

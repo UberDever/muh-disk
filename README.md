@@ -61,37 +61,73 @@ The app listens on Wi-Fi while the app is open or a scheduled window is active. 
 
 ### Linux CLI
 
-[Download the Linux amd64 CLI](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz) or run `make linux` to build `build/out/muh-disk`. Run `muh-disk --version` to check the installed CLI and `muh-disk help` for the command list. Commands use the current folder unless you supply `-repo`.
+[Download the Linux amd64 CLI](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz) or run `make linux` to build `build/out/muh-disk`. Run `muh-disk --version` to check the installed version. Run `muh-disk update` to download the latest archive into the current directory and verify SHA-256. Extract it to replace the executable yourself.
 
-Run `muh-disk update` to download the latest Linux release to the current directory. The command verifies the archive against the release’s `SHA256SUMS` and saves a versioned file such as `muh-disk-v0.4.4-linux-amd64.tar.gz`. It leaves existing files and your installed executable in place. You can run it outside a repository.
+Starting with 0.4.5, use `muh-disk ENTITY ACTION`. Run `muh-disk help` or `muh-disk help repo` for the command list. Put options before the entity or immediately after the action. The default repository folder is the current directory.
 
-By default Linux chooses the outgoing address for each peer. The listener stays on loopback. For LAN invitations and incoming connections, supply the computer’s own Wi-Fi address with `-listen`. This also sets the outgoing source address for that command.
+#### Pair two devices
 
-```sh
-muh-disk -listen 192.168.1.20 invite
-muh-disk pair tablet "$TABLET_INVITATION"
-muh-disk devices
-muh-disk -repo ~/photos init
-muh-disk -repo ~/photos share "$TABLET_ID"
-muh-disk -repo ~/photos stage
-muh-disk -repo ~/photos commit
-muh-disk -listen 192.168.1.20 serve
-```
-
-Pair the Linux invitation on the tablet too. Use the ID from `devices` for `TABLET_ID`. The `serve` command opens all attached repositories. Each device sees only the repositories you share with it.
-
-To receive a repository, ask the sender to share it with this computer. Use the name you saved when pairing or the full fingerprint from `muh-disk devices`. If two devices have the same name, use the fingerprint.
+Use this computer's LAN address for invitations and incoming connections. The default listener accepts local connections only. Linux chooses the outgoing address unless you set `--listen`.
 
 ```sh
-muh-disk offers
-muh-disk offers tablet
-muh-disk -repo ~/notes accept tablet "$REPOSITORY_ID"
-muh-disk -listen 192.168.1.20 -repo ~/notes sync
+muh-disk --listen 192.168.1.20 peer invite
+muh-disk peer pair phone "$PHONE_INVITATION"
+muh-disk peer list
 ```
 
-`offers` queries all paired devices and prints the device ID, label, repository ID and repository name. An offline peer produces a warning. A query fails if no device answers. `offers tablet` prints only the repository ID and name. Use that repository ID for `accept`. Keep the sender online while the files transfer.
+On the phone, open **Devices** and pair this computer with its invitation. Each device must save the other's invitation. If the phone rejects the TLS certificate, check the Linux fingerprint on the phone. Pairing alone grants no repository access.
 
-Linux allows one CLI process per device. Stop `serve` before another command. Private state and rotated logs live under `$XDG_STATE_HOME/muh-disk`, or `~/.local/state/muh-disk` by default.
+#### Receive or share a repository
+
+On the phone, open the repository and grant access under **Peers → Share with**. Keep the phone available while the files transfer. On Linux, select an offered repository by name. Use the full ID if a name is ambiguous.
+
+```sh
+muh-disk peer offers
+muh-disk peer offers phone
+muh-disk --repo ~/nvme/muh/personal repo accept phone personal
+cd ~/nvme/muh/personal
+muh-disk repo status
+muh-disk repo sync phone
+```
+
+To share an existing folder from Linux, create its registry and grant the phone access. Stage with no paths to select all changes. Use `repo stage PATH ...` for specific files.
+
+```sh
+cd ~/photos
+muh-disk repo init
+muh-disk repo share phone
+muh-disk repo stage
+muh-disk repo commit
+muh-disk --listen 192.168.1.20 serve
+```
+
+Use `repo list` to see registered folders and `repo info` to check local settings. Use `settings name NAME` to rename the device and `settings archive FOLDER DAYS` to set the current repository's archive rule.
+
+#### Monitor transfers and read logs
+
+While `repo accept`, `repo sync`, or `serve` runs, open a second terminal in the receiving repository. The CLI controls the running process through a private local socket. Completed downloads disappear from the list.
+
+```sh
+muh-disk transfer list
+muh-disk transfer watch
+muh-disk transfer cancel photos/a.jpg
+muh-disk transfer retry photos/a.jpg
+muh-disk transfer retry --all
+```
+
+Cancel and retry take paths relative to the repository or `--all`. Cancellation affects the current session. After exit, `transfer retry --all` resumes pending local checkout from Git without syncing new commits. Keep a source peer online. Stop `serve` before starting another sync.
+
+The CLI writes Recent events to stderr. Use `-v` for the full event stream. Standard output holds command results. The CLI saves separate device and repository logs under `$XDG_STATE_HOME/muh-disk` or `~/.local/state/muh-disk`.
+
+```sh
+muh-disk -v repo sync phone
+muh-disk log show
+muh-disk -v log show
+muh-disk log show --device
+muh-disk log export ~/personal-logs.zip
+```
+
+Export includes all retained log segments for the selected repository. Use `log export --device FILE` for the device log. Logs can contain paths and peer addresses.
 
 ### Build
 
