@@ -21,7 +21,10 @@ import (
 	"github.com/UberDever/muh-disk/internal/replica"
 )
 
+var versionName = "development"
+
 const usage = `muh-disk [options] COMMAND [args]
+  version                    Print the installed CLI version (also --version)
   update                     Download and verify the latest Linux archive in the current directory
   init                       Create a repository in the working folder
   status [directory]         Show HEAD, checkpoint and file states
@@ -51,12 +54,20 @@ func main() {
 	}
 }
 func run() error {
+	version := flag.Bool("version", false, "print the installed CLI version and exit")
 	folder := flag.String("repo", ".", "working folder")
 	addr := flag.String("listen", "", "local IP for listening and dialing (default: listen on loopback, use Linux routing for outgoing connections)")
 	mime := flag.String("mime", replica.DefaultMIMERules, "blob MIME rules for init")
 	flag.Usage = func() { fmt.Fprintln(flag.CommandLine.Output(), usage); flag.PrintDefaults() }
 	flag.Parse()
 	args := flag.Args()
+	if *version || (len(args) == 1 && args[0] == "version") {
+		fmt.Println("muh-disk", versionName)
+		return nil
+	}
+	if len(args) > 0 && args[0] == "version" {
+		return errors.New("version takes no arguments")
+	}
 	if len(args) == 0 {
 		flag.Usage()
 		return errors.New("choose a command")

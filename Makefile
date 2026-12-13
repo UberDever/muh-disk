@@ -16,4 +16,4 @@ android: build/cache/android-debug.p12
 linux:
 	build/libgit2.sh linux-amd64
 	mkdir -p build/out
-	PKG_CONFIG_LIBDIR="$(CURDIR)/build/cache/prefix-linux-amd64/lib/pkgconfig" go build -o build/out/muh-disk ./cmd/muh-disk
+	PKG_CONFIG_LIBDIR="$(CURDIR)/build/cache/prefix-linux-amd64/lib/pkgconfig" go build -ldflags "-X main.versionName=$$(cat VERSION)" -o build/out/muh-disk ./cmd/muh-disk

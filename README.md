@@ -61,9 +61,9 @@ The app listens on Wi-Fi while the app is open or a scheduled window is active. 
 
 ### Linux CLI
 
-[Download the Linux amd64 CLI](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz) or run `make linux` to build `build/out/muh-disk`. Use `muh-disk help` for the command list. Commands use the current folder unless you supply `-repo`.
+[Download the Linux amd64 CLI](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz) or run `make linux` to build `build/out/muh-disk`. Run `muh-disk --version` to check the installed CLI and `muh-disk help` for the command list. Commands use the current folder unless you supply `-repo`.
 
-Run `muh-disk update` to download the latest Linux release to the current directory. The command verifies the archive against the release’s `SHA256SUMS` and saves a versioned file such as `muh-disk-v0.4.3-linux-amd64.tar.gz`. It leaves existing files and your installed executable in place. You can run it outside a repository.
+Run `muh-disk update` to download the latest Linux release to the current directory. The command verifies the archive against the release’s `SHA256SUMS` and saves a versioned file such as `muh-disk-v0.4.4-linux-amd64.tar.gz`. It leaves existing files and your installed executable in place. You can run it outside a repository.
 
 By default Linux chooses the outgoing address for each peer. The listener stays on loopback. For LAN invitations and incoming connections, supply the computer’s own Wi-Fi address with `-listen`. This also sets the outgoing source address for that command.
 
