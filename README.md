@@ -61,7 +61,11 @@ The app listens on Wi-Fi while the app is open or a scheduled window is active. 
 
 ### Linux CLI
 
-Run `make linux` on Linux amd64. The binary is `build/out/muh-disk`. Use `muh-disk help` for the command list. It defaults to the current folder and a loopback listener. Supply the computer’s Wi-Fi IP for a LAN session.
+[Download the Linux amd64 CLI](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz) or run `make linux` to build `build/out/muh-disk`. Use `muh-disk help` for the command list. Commands use the current folder unless you supply `-repo`.
+
+Run `muh-disk update` to download the latest Linux release to the current directory. The command verifies the archive against the release’s `SHA256SUMS` and saves a versioned file such as `muh-disk-v0.4.3-linux-amd64.tar.gz`. It leaves existing files and your installed executable in place. You can run it outside a repository.
+
+By default Linux chooses the outgoing address for each peer. The listener stays on loopback. For LAN invitations and incoming connections, supply the computer’s own Wi-Fi address with `-listen`. This also sets the outgoing source address for that command.
 
 ```sh
 muh-disk -listen 192.168.1.20 invite
@@ -76,7 +80,16 @@ muh-disk -listen 192.168.1.20 serve
 
 Pair the Linux invitation on the tablet too. Use the ID from `devices` for `TABLET_ID`. The `serve` command opens all attached repositories. Each device sees only the repositories you share with it.
 
-To receive a repository from the tablet, share it with Linux first. Run `muh-disk -listen 192.168.1.20 offers "$TABLET_ID"`. Use the returned ID in `muh-disk -listen 192.168.1.20 -repo ~/notes accept "$TABLET_ID" "$REPOSITORY_ID"`. For later syncs, run `muh-disk -listen 192.168.1.20 -repo ~/notes sync`.
+To receive a repository, ask the sender to share it with this computer. Use the name you saved when pairing or the full fingerprint from `muh-disk devices`. If two devices have the same name, use the fingerprint.
+
+```sh
+muh-disk offers
+muh-disk offers tablet
+muh-disk -repo ~/notes accept tablet "$REPOSITORY_ID"
+muh-disk -listen 192.168.1.20 -repo ~/notes sync
+```
+
+`offers` queries all paired devices and prints the device ID, label, repository ID and repository name. An offline peer produces a warning. A query fails if no device answers. `offers tablet` prints only the repository ID and name. Use that repository ID for `accept`. Keep the sender online while the files transfer.
 
 Linux allows one CLI process per device. Stop `serve` before another command. Private state and rotated logs live under `$XDG_STATE_HOME/muh-disk`, or `~/.local/state/muh-disk` by default.
 

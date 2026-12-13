@@ -22,6 +22,7 @@ import (
 )
 
 const usage = `muh-disk [options] COMMAND [args]
+  update                     Download and verify the latest Linux archive in the current directory
   init                       Create a repository in the working folder
   status [directory]         Show HEAD, checkpoint and file states
   stage [path ...]           Submit named files (all changes if omitted)
@@ -34,8 +35,8 @@ const usage = `muh-disk [options] COMMAND [args]
   unpair ID                  Revoke a device across all repositories
   peers                      Show devices authorized for this repository
   share ID | unshare ID      Grant or revoke access to this repository
-  offers ID                  List repositories offered by a paired device
-  accept ID REPOSITORY_ID    Create a replica in -repo and sync
+  offers [NAME|ID]           List shares from one device or all paired devices
+  accept NAME|ID REPO_ID     Create a replica in -repo and sync
   sync [peer ID ...]         Sync selected peers (all saved peers if omitted)
   resolve ID local|peer      Sync one peer and resolve conflicts using that side
   serve                      Serve all registered repositories until interrupted
@@ -51,7 +52,7 @@ func main() {
 }
 func run() error {
 	folder := flag.String("repo", ".", "working folder")
-	addr := flag.String("listen", "127.0.0.1", "local IP address for peer connections")
+	addr := flag.String("listen", "", "local IP for listening and dialing (default: listen on loopback, use Linux routing for outgoing connections)")
 	mime := flag.String("mime", replica.DefaultMIMERules, "blob MIME rules for init")
 	flag.Usage = func() { fmt.Fprintln(flag.CommandLine.Output(), usage); flag.PrintDefaults() }
 	flag.Parse()
@@ -74,13 +75,29 @@ func run() error {
 	if optionErr != nil {
 		return optionErr
 	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if cmd == "update" {
+		if len(args) != 0 {
+			return errors.New("update takes no arguments")
+		}
+		path, err := downloadUpdate(ctx, nil)
+		if err != nil {
+			return err
+		}
+		fmt.Println("Verified SHA-256 and saved", path)
+		return nil
+	}
 	path, err := filepath.Abs(*folder)
 	if err != nil {
 		return err
 	}
-	ip, err := netip.ParseAddr(*addr)
-	if err != nil {
-		return err
+	var ip netip.Addr
+	if *addr != "" {
+		ip, err = netip.ParseAddr(*addr)
+		if err != nil {
+			return err
+		}
 	}
 	// Keep the private key and mutable device state outside the shared folder.
 	state := os.Getenv("XDG_STATE_HOME")
@@ -120,8 +137,6 @@ func run() error {
 		return err
 	}
 	defer d.Close()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 
 	switch cmd {
 	case "devices", "invite", "serve":
@@ -161,24 +176,16 @@ func run() error {
 			return errors.New("pair NAME INVITATION")
 		}
 		return d.Pair(args[0], args[1])
-	case "name", "unpair", "offers":
+	case "offers":
+		return listOffers(ctx, d.Peers(), args, d.Offers, os.Stdout, os.Stderr)
+	case "name", "unpair":
 		if len(args) != 1 {
 			return fmt.Errorf("%s requires one argument", cmd)
 		}
 		if cmd == "name" {
 			return d.Rename(args[0])
 		}
-		if cmd == "unpair" {
-			return d.Unpair(args[0])
-		}
-		offers, err := d.Offers(ctx, args[0])
-		if err != nil {
-			return err
-		}
-		for _, o := range offers {
-			fmt.Printf("%s\t%s\n", o.ID, o.Name)
-		}
-		return nil
+		return d.Unpair(args[0])
 	}
 	for _, pair := range [][2]string{{private, shared}, {shared, private}} {
 		rel, err := filepath.Rel(pair[0], pair[1])
@@ -189,15 +196,19 @@ func run() error {
 	root := filepath.Join(private, fmt.Sprintf("%x", sha256.Sum256([]byte(shared))))
 	if cmd == "accept" {
 		if len(args) != 2 {
-			return errors.New("accept DEVICE_ID REPOSITORY_ID")
+			return errors.New("usage: muh-disk accept NAME|ID REPO_ID")
 		}
-		offers, err := d.Offers(ctx, args[0])
+		peer, err := pairedDevice(d.Peers(), args[0])
+		if err != nil {
+			return err
+		}
+		offers, err := d.Offers(ctx, peer.ID)
 		if err != nil {
 			return err
 		}
 		for _, o := range offers {
 			if o.ID == args[1] {
-				r, err := d.Accept(root, shared, args[0], o)
+				r, err := d.Accept(root, shared, peer.ID, o)
 				if err != nil {
 					return err
 				}

@@ -11,13 +11,18 @@ import (
 	"os"
 )
 
-// OpenLinuxDevice binds every active repository to the selected interface.
+// OpenLinuxDevice binds both directions only when the owner selects an IP.
+// By default the listener stays private and Linux routes each outbound dial.
 func OpenLinuxDevice(dir string, ip netip.Addr, journal *Journal) (*Device, error) {
-	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() {
+	if ip.IsUnspecified() || ip.IsMulticast() {
 		return nil, errors.New("select a local unicast IP address")
 	}
 	n := newPeerNetwork(func(peerRoute, uintptr) error { return nil })
-	n.source = &net.TCPAddr{IP: net.IP(ip.AsSlice()), Zone: ip.Zone()}
+	if ip.IsValid() {
+		n.source = &net.TCPAddr{IP: net.IP(ip.AsSlice()), Zone: ip.Zone()}
+	} else {
+		ip = netip.MustParseAddr("127.0.0.1")
+	}
 	n.set(peerRoute{handle: 1, iface: ip.Zone(), ips: []netip.Addr{ip}})
 	name, err := os.Hostname()
 	if err != nil {
