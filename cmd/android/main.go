@@ -39,9 +39,11 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
-	host     *replica.Device
-	incoming *incomingShare
-	offers   []replica.Offer
+	license      notice
+	licenseLines []string
+	host         *replica.Device
+	incoming     *incomingShare
+	offers       []replica.Offer
 
 	logScope                         string
 	loadedLogs                       map[string]bool
@@ -273,6 +275,7 @@ func (p *panel) goTo(page string) {
 	p.mergePeer = map[string]string{}
 	prior := p.page
 	p.page = page
+	p.licenseLines = nil
 	if root := p.scope(); root != p.logScope {
 		p.logScope = root
 		p.logs.Position = layout.Position{}
@@ -347,7 +350,15 @@ func (p *panel) back() {
 		p.goTo("Devices")
 		return
 	}
-	if p.page == "Choose folder" || p.page == "Grant permissions" || p.page == "Devices" {
+	if p.page == "License" {
+		p.goTo("Open-source licenses")
+		return
+	}
+	if p.page == "Open-source licenses" {
+		p.goTo("About")
+		return
+	}
+	if p.page == "About" || p.page == "Choose folder" || p.page == "Grant permissions" || p.page == "Devices" {
 		p.goTo("Repositories")
 		return
 	}
@@ -475,11 +486,17 @@ func (p *panel) screen(g G) D {
 	return layout.Flex{Axis: layout.Vertical}.Layout(g, layout.Rigid(func(g G) D {
 		return p.header(g)
 	}), layout.Flexed(1, func(g G) D {
+		if p.page == "License" {
+			return p.licenseReader(g)
+		}
 		p.rows = nil
 		p.pageRows(g)
 		rows := append([]layout.Widget(nil), p.rows...)
 		return material.List(p.th, &p.list).Layout(g, len(rows), func(g G, i int) D { return layout.Inset{Top: 5, Bottom: 3}.Layout(g, rows[i]) })
 	}), layout.Rigid(func(g G) D {
+		if p.page == "License" {
+			return D{}
+		}
 		h := min(g.Dp(180), g.Constraints.Max.Y/3)
 		g.Constraints.Min.Y = h
 		g.Constraints.Max.Y = h
@@ -592,6 +609,10 @@ func (p *panel) pageRows(g G) {
 	p.gridLimit = max(1, (g.Constraints.Max.X+g.Dp(6))/max(1, g.Dp(54)))
 	r := p.current
 	switch p.page {
+	case "About":
+		p.aboutRows()
+	case "Open-source licenses":
+		p.licenseRows()
 	case "Devices":
 		p.deviceRows()
 	case "Device details":

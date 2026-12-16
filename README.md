@@ -21,6 +21,10 @@ Choose **Create repository** or **Attach repository**. Enter a folder under `/st
 4. On the Commit screen, select peers for **Commit** or tap **Sync only** to exchange existing commits. An empty peer selection allows a local commit.
 5. Open **Transfers** to see pending files grouped by folder. Tap a file for **Cancel** or **Retry**. Tap **OK** to dismiss the actions. Use **…** on a folder for batch actions. Completed files disappear automatically. The sort menu matches Browse. Files without a local modification date come last in date order. **Recent events** shows results and problems. Tap **Full log** for details or **Export logs** to save the rotated logs and diagnostics.
 
+### About and licenses
+
+Open **About** in the Android navigation drawer to check the installed version or copy the project URL. Under **Open-source licenses**, select a component to read its notices offline or copy the full text. The Linux archive includes `LICENSE`, `go-notices.txt`, `libgit2-notices.txt` and `musl-notices.txt`.
+
 ### Scheduled sync
 
 Open **Settings → Sync schedule** on each device. Set the UTC start time, the hours between windows, and the listening time in minutes. The defaults open ten-minute windows at 00:00, 06:00, 12:00, and 18:00 UTC. Set the same times on both replicas. **Disable schedule** turns it off for this repository on this device.
@@ -145,3 +149,5 @@ make android
 ```
 
 The build produces a development-signed ARM64 APK at `build/out/muh-disk.apk`. It runs on Android 11 or later and can update earlier 0.3 builds.
+
+Both build targets collect notices from their Go dependency graphs. After building both packages, run `python3 build/test-notices.py` to verify the packaged texts.

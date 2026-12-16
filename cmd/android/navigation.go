@@ -18,6 +18,9 @@ import (
 
 func (p *panel) header(g G) D {
 	title := p.page
+	if p.page == "License" {
+		title = p.license.title
+	}
 	if p.page == "Repository" && p.current != nil {
 		title = p.current.Config().Name
 	}
@@ -96,6 +99,10 @@ func (p *panel) deviceActions() []tile {
 			p.current = nil
 			p.goTo("Grant permissions")
 			p.readAccess()
+		}),
+		navTile("about", "About", aboutVisual, func() {
+			p.current = nil
+			p.goTo("About")
 		}),
 	}
 }
