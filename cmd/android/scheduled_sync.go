@@ -43,13 +43,14 @@ func nextWindow(cfg replica.Config, now time.Time, skipped windowSlot) time.Time
 	return start
 }
 
-// A delayed job can span several slots. Replay the latest eligible slot once.
-func lateWindow(cfg replica.Config, now time.Time, due int64, skipped windowSlot) bool {
-	s := cfg.SyncTiming()
-	start, end := s.Window(now)
-	return due > 0 && !s.Disabled && len(cfg.Peers) > 0 && due <= start.Unix() &&
-		!now.Before(end) && cfg.LastSyncSlot < start.Unix() &&
-		skipped != (windowSlot{s, start})
+// Arm the next UTC boundary before opening any repositories. A late start
+// can use the remainder of a window, but cannot move its end into a later slot.
+func futureWindow(cfg replica.Config, now time.Time) time.Time {
+	next := nextWindow(cfg, now, windowSlot{})
+	if !next.IsZero() && !next.After(now) {
+		return next.Add(cfg.SyncTiming().Period())
+	}
+	return next
 }
 
 func earlierDue(next int64, due time.Time) int64 {
@@ -139,26 +140,34 @@ func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, d
 	}()
 	skipped := make(map[string]windowSlot)
 	dir := filepath.Join(dataDir, "repositories")
+	// A cold start, a concurrent alarm and a settings change share this coordinator.
+	armed := int64(-2)
+	arm := func(next int64) error {
+		if next == armed {
+			return nil
+		}
+		if err := schedule(next); err != nil {
+			return err
+		}
+		armed = next
+		journal.Add("", "info", syncRequestMessage(next))
+		return nil
+	}
 	for ctx.Err() == nil {
 		c.mu.Lock()
 		now := time.Now()
-		next, scanErr := c.openWindowsLocked(ctx, dir, now, due, journal, skipped, &workers)
+		next, scanErr := c.openWindowsLocked(ctx, dir, now, due, journal, skipped, &workers, arm)
+		due = 0
 		if scanErr != nil {
 			c.mu.Unlock()
 			journal.Add("", "error", "Read scheduled sync settings: "+scanErr.Error())
 			return scanErr
 		}
-		if len(c.windows) == 0 {
-			err := schedule(next)
-			if err == nil {
-				journal.Add("", "info", syncRequestMessage(next))
-			} else {
-				journal.AddError("", err)
-			}
-			c.mu.Unlock()
-			return err
-		}
+		idle := len(c.windows) == 0
 		c.mu.Unlock()
+		if idle {
+			return nil
+		}
 		// While one repository is transferring, another can enter its own
 		// window. Sleep until that boundary or an actual state change.
 		var timer *time.Timer
@@ -179,12 +188,18 @@ func (c *mobileCatalog) scheduledSyncs(parent context.Context, dataDir string, d
 	return ctx.Err()
 }
 
-func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now time.Time, jobDue int64, journal *replica.Journal, skipped map[string]windowSlot, workers *sync.WaitGroup) (int64, error) {
+func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now time.Time, jobDue int64, journal *replica.Journal, skipped map[string]windowSlot, workers *sync.WaitGroup, arm func(int64) error) (int64, error) {
 	attached, _, err := replica.ReadRegistrations(dir)
 	if err != nil {
 		return -1, err
 	}
 	next := int64(-1)
+	for _, cfg := range attached {
+		next = earlierDue(next, futureWindow(cfg, now))
+	}
+	if err := arm(next); err != nil {
+		return -1, fmt.Errorf("schedule next sync window: %w", err)
+	}
 	var startWorkers []func()
 	for _, root := range slices.Sorted(maps.Keys(attached)) {
 		if c.windows[root] != nil {
@@ -195,11 +210,10 @@ func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now t
 		timing := cfg.SyncTiming()
 		start, end := timing.Window(now)
 		slot := windowSlot{timing, start}
-		if lateWindow(cfg, now, jobDue, skipped[root]) {
-			end = now.Add(time.Duration(timing.ListenMinutes) * time.Minute)
-			journal.Add(root, "info", "Late scheduled wake · listening until "+end.UTC().Format(time.RFC3339))
-		} else if due.IsZero() || due.After(now) {
-			next = earlierDue(next, due)
+		if due.IsZero() || due.After(now) {
+			if jobDue > 0 && !due.IsZero() && jobDue == start.Unix() && !now.Before(end) && cfg.LastSyncSlot < start.Unix() {
+				journal.Add(root, "warning", fmt.Sprintf("Missed scheduled sync · %s–%s UTC · woke at %s UTC", start.Format("15:04"), end.Format("15:04"), now.UTC().Format("15:04:05")))
+			}
 			continue
 		}
 		r := c.live[root]
@@ -211,15 +225,14 @@ func (c *mobileCatalog) openWindowsLocked(ctx context.Context, dir string, now t
 			if err != nil {
 				journal.Add(root, "error", "Scheduled sync could not open "+cfg.Name+": "+err.Error())
 				skipped[root] = slot
-				next = earlierDue(next, start.Add(timing.Period()))
 				continue
 			}
 		}
 		work, cancel := context.WithCancel(ctx)
 		w := &syncWindow{slot, r, cfg.Peers, cancel}
 		c.windows[root] = w
-		journal.Add(root, "info", fmt.Sprintf("Scheduled sync · %s · window %s–%s UTC · %d saved peers",
-			cfg.Name, start.Format("15:04"), end.Format("15:04"), len(cfg.Peers)))
+		journal.Add(root, "info", fmt.Sprintf("Scheduled sync · %s · window %s–%s UTC · %d saved peers · %s late",
+			cfg.Name, start.Format("15:04"), end.Format("15:04"), len(cfg.Peers), now.Sub(start).Round(time.Second)))
 		startWorkers = append(startWorkers, func() {
 			err := r.ScheduledWindow(work, end)
 			c.mu.Lock()

@@ -54,6 +54,8 @@ public final class DeviceAccess {
         } catch (RuntimeException err) {
             out.put("Last Android process exit", "Unavailable: " + err);
         }
+        out.put("Last alarm sync", ctx.getSharedPreferences("job-diagnostics",0)
+                .getString("alarm","Unavailable"));
         out.put("Last Android job stop", ctx.getSharedPreferences("job-diagnostics",0)
                 .getString("stop","Unavailable"));
         return out.toString();

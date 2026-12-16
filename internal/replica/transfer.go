@@ -378,6 +378,10 @@ func (r *Repo) finishLocked() error {
 func (r *Repo) Control(paths []string, retry bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.controlLocked(paths, retry)
+}
+
+func (r *Repo) controlLocked(paths []string, retry bool) {
 	if retry {
 		r.peerWake.manualSync()
 	}

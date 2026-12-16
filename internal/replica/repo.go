@@ -69,6 +69,8 @@ type Journal struct {
 	mu        sync.Mutex
 	histories map[string]*eventHistory
 	Notify    func()
+	// Output receives new events only. Set it before starting producers.
+	Output func(Event)
 }
 
 type eventHistory struct {
@@ -105,6 +107,9 @@ func (j *Journal) record(e Event) {
 	}
 	notify := j.Notify
 	j.mu.Unlock()
+	if j.Output != nil {
+		j.Output(e)
+	}
 	if notify != nil {
 		notify()
 	}

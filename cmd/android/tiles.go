@@ -46,6 +46,8 @@ var (
 	createVisual    = visual(icons.FileCreateNewFolder, 0x176964)
 	attachVisual    = visual(icons.EditorAttachFile, 0x8e3d68)
 	updateVisual    = visual(icons.ActionUpdate, 0x376b91)
+	aboutVisual     = visual(icons.ActionInfoOutline, 0x285795)
+	licenseVisual   = visual(icons.ActionBook, 0x5d447f)
 	accessVisual    = visual(icons.ActionLockOpen, 0x626677)
 	stageVisual     = visual(icons.AVPlaylistAddCheck, 0x006c66)
 	browseVisual    = visual(icons.FileFolderOpen, 0x866100)

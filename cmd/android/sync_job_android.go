@@ -31,6 +31,10 @@ func updateSyncJob() error {
 
 // Called by the Activity while it already holds the catalog lock.
 func scheduleSyncFromSettings(dir string) error {
+	if deviceRepos.wakeChanged != nil {
+		deviceRepos.signalWindowsLocked()
+		return nil
+	}
 	next, err := nextSyncTime(dir, time.Now())
 	if err != nil {
 		return err

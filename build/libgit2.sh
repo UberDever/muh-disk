@@ -2,15 +2,18 @@
 # Build the embedded Git library for one platform. All output stays under cache/.
 set -euo pipefail
 cd "$(dirname "$0")"
-target=${1:?Usage: libgit2.sh linux-amd64|android-arm64}
+target=${1:?Usage: libgit2.sh linux-amd64|linux-amd64-musl|android-arm64}
 rev=49e408b3208bc3093757a1c2db938d3590f3f412 # v1.9.7
 sha=173c45822177d73bb1a97555d864ad04a3e0486eb0bc3455443a4669a35d8aa2
 work="$PWD/cache/$target-$rev"
 prefix="$PWD/cache/prefix-$target"
 config=()
 case "$target" in
-  linux-amd64)
+  linux-amd64|linux-amd64-musl)
     [[ "$(uname -sm)" == "Linux x86_64" ]] || { echo 'Build the Linux CLI on Linux amd64.' >&2; exit 1; }
+    if [[ "$target" == linux-amd64-musl ]]; then
+      export CC=musl-gcc LDFLAGS=-static
+    fi
     ;;
   android-arm64)
     ndk=${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-${ANDROID_HOME:?}/ndk/27.2.12479018}}

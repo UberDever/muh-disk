@@ -11,13 +11,18 @@ import (
 	"os"
 )
 
-// OpenLinuxDevice binds every active repository to the selected interface.
+// OpenLinuxDevice binds both directions only when the owner selects an IP.
+// By default the listener stays private and Linux routes each outbound dial.
 func OpenLinuxDevice(dir string, ip netip.Addr, journal *Journal) (*Device, error) {
-	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() {
+	if ip.IsUnspecified() || ip.IsMulticast() {
 		return nil, errors.New("select a local unicast IP address")
 	}
 	n := newPeerNetwork(func(peerRoute, uintptr) error { return nil })
-	n.source = &net.TCPAddr{IP: net.IP(ip.AsSlice()), Zone: ip.Zone()}
+	if ip.IsValid() {
+		n.source = &net.TCPAddr{IP: net.IP(ip.AsSlice()), Zone: ip.Zone()}
+	} else {
+		ip = netip.MustParseAddr("127.0.0.1")
+	}
 	n.set(peerRoute{handle: 1, iface: ip.Zone(), ips: []netip.Addr{ip}})
 	name, err := os.Hostname()
 	if err != nil {
@@ -33,10 +38,14 @@ func (r *Repo) WaitForCopies(ctx context.Context, peers []Peer) error {
 	for {
 		r.peerWake.mu.Lock()
 		head, _, status := r.checkoutStatusLocked()
+		failure := r.peerWake.failure
 		changed := r.peerWake.listenLocked()
 		r.peerWake.mu.Unlock()
-		if head != target || status == "failed" {
-			return errors.New("local checkout changed or failed")
+		if status == "failed" {
+			return fmt.Errorf("local checkout failed: %w", failure)
+		}
+		if head != target {
+			return errors.New("local checkout changed")
 		}
 		if status == "ready" {
 			break
@@ -70,4 +79,46 @@ func (r *Repo) WaitForCopies(ctx context.Context, peers []Peer) error {
 		}
 	}
 	return nil
+}
+
+// ControlTransfers checks the entire selection under the worker lock. Never
+// silently restart an active transfer or apply half of an invalid selection.
+func (r *Repo) ControlTransfers(paths []string, all, retry bool) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if all == (len(paths) > 0) {
+		return 0, errors.New("select paths or --all")
+	}
+	eligible := func(j *task) bool {
+		if j == nil {
+			return false
+		}
+		if retry {
+			return j.State == "Failed" || j.State == "Cancelled"
+		}
+		return j.State == "Queued" || j.State == "Receiving"
+	}
+	selected := make([]string, 0, len(paths))
+	if all {
+		for path, j := range r.jobs {
+			if eligible(j) {
+				selected = append(selected, path)
+			}
+		}
+	} else {
+		seen := make(map[string]bool)
+		for _, p := range paths {
+			if !eligible(r.jobs[p]) {
+				return 0, fmt.Errorf("no matching transfer for %q. Check transfer list", p)
+			}
+			if !seen[p] {
+				selected = append(selected, p)
+				seen[p] = true
+			}
+		}
+	}
+	if len(selected) > 0 {
+		r.controlLocked(selected, retry)
+	}
+	return len(selected), nil
 }

@@ -84,6 +84,6 @@ abstract class RepositoryJob extends JobService {
         }
     }
 
-    private static native long prepare();
-    private static native void cancel(long token, boolean release);
+    static native long prepare();
+    static native void cancel(long token, boolean release);
 }

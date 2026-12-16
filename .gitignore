@@ -1,2 +1,3 @@
 /build/cache/
 /build/out/
+/cmd/android/notices_generated.go

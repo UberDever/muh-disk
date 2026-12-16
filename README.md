@@ -21,9 +21,15 @@ Choose **Create repository** or **Attach repository**. Enter a folder under `/st
 4. On the Commit screen, select peers for **Commit** or tap **Sync only** to exchange existing commits. An empty peer selection allows a local commit.
 5. Open **Transfers** to see pending files grouped by folder. Tap a file for **Cancel** or **Retry**. Tap **OK** to dismiss the actions. Use **…** on a folder for batch actions. Completed files disappear automatically. The sort menu matches Browse. Files without a local modification date come last in date order. **Recent events** shows results and problems. Tap **Full log** for details or **Export logs** to save the rotated logs and diagnostics.
 
+### About and licenses
+
+Open **About** in the Android navigation drawer to check the installed version or copy the project URL. Under **Open-source licenses**, select a component to read its notices offline or copy the full text. The Linux archive includes `LICENSE`, `go-notices.txt`, `libgit2-notices.txt` and `musl-notices.txt`.
+
 ### Scheduled sync
 
 Open **Settings → Sync schedule** on each device. Set the UTC start time, the hours between windows, and the listening time in minutes. The defaults open ten-minute windows at 00:00, 06:00, 12:00, and 18:00 UTC. Set the same times on both replicas. **Disable schedule** turns it off for this repository on this device.
+
+In **Grant permissions**, allow **Alarms and reminders** on each device. An exact alarm starts a temporary foreground service with a sync notification. The app schedules the next UTC boundary before contacting peers. If Android denies the alarm or service, the app uses a scheduled job. A late start uses the remaining time in the current window. The app skips expired windows.
 
 Android can start a window with the screen off. During the window, the replica waits for direct Wi-Fi and probes its saved peers. It retries when Wi-Fi returns and checks missing peers every 30 seconds while Wi-Fi is available. The log shows when each scheduled run starts and ends in UTC. It exchanges published commits and transfers missing blobs. Staged edits wait for your next commit. The listener can close early once all peers finish. Active transfers can continue past the discovery window while Android permits. Android can delay or interrupt a job. Two sleeping devices need overlapping windows to meet. If you use Android’s **Force stop**, open the app once to resume its jobs.
 
@@ -61,24 +67,77 @@ The app listens on Wi-Fi while the app is open or a scheduled window is active. 
 
 ### Linux CLI
 
-Run `make linux` on Linux amd64. The binary is `build/out/muh-disk`. Use `muh-disk help` for the command list. It defaults to the current folder and a loopback listener. Supply the computer’s Wi-Fi IP for a LAN session.
+[Download the Linux amd64 CLI](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz). Starting with 0.4.7 the executable links musl statically and runs without a system glibc. If your old binary fails to start with a missing `GLIBC_2.38` error, download the archive directly and replace the executable.
+
+Run `muh-disk --version` to check the installed version. Run `muh-disk update` to download the latest archive into the current directory and verify SHA-256. Extract it to replace the executable yourself.
+
+To build on Linux amd64, install Go 1.27.4, Make, GCC, musl-gcc (`musl-tools` on Debian), binutils, CMake, pkg-config and curl. Run `make linux` to produce `build/out/muh-disk` and `build/out/muh-disk-linux-amd64.tar.gz`.
+
+Starting with 0.4.5, use `muh-disk ENTITY ACTION`. Run `muh-disk help` or `muh-disk help repo` for the command list. Put options before the entity or immediately after the action. The default repository folder is the current directory.
+
+#### Pair two devices
+
+Use this computer's LAN address for invitations and incoming connections. The default listener accepts local connections only. Linux chooses the outgoing address unless you set `--listen`.
 
 ```sh
-muh-disk -listen 192.168.1.20 invite
-muh-disk pair tablet "$TABLET_INVITATION"
-muh-disk devices
-muh-disk -repo ~/photos init
-muh-disk -repo ~/photos share "$TABLET_ID"
-muh-disk -repo ~/photos stage
-muh-disk -repo ~/photos commit
-muh-disk -listen 192.168.1.20 serve
+muh-disk --listen 192.168.1.20 peer invite
+muh-disk peer pair phone "$PHONE_INVITATION"
+muh-disk peer list
 ```
 
-Pair the Linux invitation on the tablet too. Use the ID from `devices` for `TABLET_ID`. The `serve` command opens all attached repositories. Each device sees only the repositories you share with it.
+On the phone, open **Devices** and pair this computer with its invitation. Each device must save the other's invitation. If the phone rejects the TLS certificate, check the Linux fingerprint on the phone. Pairing alone grants no repository access.
 
-To receive a repository from the tablet, share it with Linux first. Run `muh-disk -listen 192.168.1.20 offers "$TABLET_ID"`. Use the returned ID in `muh-disk -listen 192.168.1.20 -repo ~/notes accept "$TABLET_ID" "$REPOSITORY_ID"`. For later syncs, run `muh-disk -listen 192.168.1.20 -repo ~/notes sync`.
+#### Receive or share a repository
 
-Linux allows one CLI process per device. Stop `serve` before another command. Private state and rotated logs live under `$XDG_STATE_HOME/muh-disk`, or `~/.local/state/muh-disk` by default.
+On the phone, open the repository and grant access under **Peers → Share with**. Keep the phone available while the files transfer. On Linux, select an offered repository by name. Use the full ID if a name is ambiguous.
+
+```sh
+muh-disk peer offers
+muh-disk peer offers phone
+muh-disk --repo ~/nvme/muh/personal repo accept phone personal
+cd ~/nvme/muh/personal
+muh-disk repo status
+muh-disk repo sync phone
+```
+
+To share an existing folder from Linux, create its registry and grant the phone access. Stage with no paths to select all changes. Use `repo stage PATH ...` for specific files.
+
+```sh
+cd ~/photos
+muh-disk repo init
+muh-disk repo share phone
+muh-disk repo stage
+muh-disk repo commit
+muh-disk --listen 192.168.1.20 serve
+```
+
+Use `repo list` to see registered folders and `repo info` to check local settings. Use `settings name NAME` to rename the device and `settings archive FOLDER DAYS` to set the current repository's archive rule.
+
+#### Monitor transfers and read logs
+
+While `repo accept`, `repo sync`, or `serve` runs, open a second terminal in the receiving repository. The CLI controls the running process through a private local socket. Completed downloads disappear from the list.
+
+```sh
+muh-disk transfer list
+muh-disk transfer watch
+muh-disk transfer cancel photos/a.jpg
+muh-disk transfer retry photos/a.jpg
+muh-disk transfer retry --all
+```
+
+Cancel and retry take paths relative to the repository or `--all`. Cancellation affects the current session. After exit, `transfer retry --all` resumes pending local checkout from Git without syncing new commits. Keep a source peer online. Stop `serve` before starting another sync.
+
+The CLI writes Recent events to stderr. Use `-v` for the full event stream. Standard output holds command results. The CLI saves separate device and repository logs under `$XDG_STATE_HOME/muh-disk` or `~/.local/state/muh-disk`.
+
+```sh
+muh-disk -v repo sync phone
+muh-disk log show
+muh-disk -v log show
+muh-disk log show --device
+muh-disk log export ~/personal-logs.zip
+```
+
+Export includes all retained log segments for the selected repository. Use `log export --device FILE` for the device log. Logs can contain paths and peer addresses.
 
 ### Build
 
@@ -90,3 +149,5 @@ make android
 ```
 
 The build produces a development-signed ARM64 APK at `build/out/muh-disk.apk`. It runs on Android 11 or later and can update earlier 0.3 builds.
+
+Both build targets collect notices from their Go dependency graphs. After building both packages, run `python3 build/test-notices.py` to verify the packaged texts.
