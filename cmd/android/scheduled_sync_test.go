@@ -271,3 +271,62 @@ func TestOpenAppDuringListeningWindow(t *testing.T) {
 		t.Fatal("lost peers")
 	}
 }
+
+// An interrupted worker must leave a successor even if it never gets to
+// FinishSyncWindow. Two repository schedules share one Android alarm.
+func TestArmBeforeDiscoverySurvivesInterruption(t *testing.T) {
+	dir := t.TempDir()
+	catalog := filepath.Join(dir, "repositories")
+	var c mobileCatalog
+	journal := &c.deviceLog
+	require := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	start := now.Truncate(time.Minute)
+	next := start.Add(15 * time.Minute)
+	var first *replica.Repo
+	id := strings.Repeat("3", 64)
+	for i, at := range []time.Time{start, next} {
+		r, err := c.attach(catalog, "", filepath.Join(t.TempDir(), "photos"), journal, replica.DefaultMIMERules)
+		require(err)
+		if i == 0 {
+			first = r
+			require(c.device.Pair("offline", "127.0.0.1:1#"+id))
+		}
+		require(r.Share(id, true))
+		require(r.ConfigureSyncSchedule(replica.SyncSchedule{StartMinuteUTC: at.Hour()*60 + at.Minute(), EveryHours: 6, ListenMinutes: 10}))
+	}
+	require(c.close(journal))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var armed []int64
+	journal.SetNotify(func() {
+		events := journal.Events(first.Root, 1)
+		if len(events) > 0 && strings.HasPrefix(events[0].Message, "Scheduled sync · photos · window") {
+			cancel()
+		}
+	})
+	defer journal.SetNotify(nil)
+	err := c.scheduledSyncs(ctx, dir, start.Unix(), func(due int64) error {
+		if c.device != nil {
+			return errors.New("opened listener before registering next alarm")
+		}
+		armed = append(armed, due)
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || !slices.Equal(armed, []int64{next.Unix()}) {
+		t.Fatalf("after stop: %v, successor %v", err, armed)
+	}
+	if c.device != nil || c.wakeChanged != nil || len(c.windows) != 0 {
+		t.Fatal("listener survived interruption")
+	}
+	regs, _, err := replica.ReadRegistrations(catalog)
+	require(err)
+	if regs[first.Root].LastSyncSlot != 0 {
+		t.Fatal("marked interrupted window complete")
+	}
+}
