@@ -63,7 +63,11 @@ The app listens on Wi-Fi while the app is open or a scheduled window is active. 
 
 ### Linux CLI
 
-[Download the Linux amd64 CLI](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz) or run `make linux` to build `build/out/muh-disk`. Run `muh-disk --version` to check the installed version. Run `muh-disk update` to download the latest archive into the current directory and verify SHA-256. Extract it to replace the executable yourself.
+[Download the Linux amd64 CLI](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz). Starting with 0.4.7 the executable links musl statically and runs without a system glibc. If your old binary fails to start with a missing `GLIBC_2.38` error, download the archive directly and replace the executable.
+
+Run `muh-disk --version` to check the installed version. Run `muh-disk update` to download the latest archive into the current directory and verify SHA-256. Extract it to replace the executable yourself.
+
+To build on Linux amd64, install Go 1.27.4, Make, GCC, musl-gcc (`musl-tools` on Debian), binutils, CMake, pkg-config and curl. Run `make linux` to produce `build/out/muh-disk` and `build/out/muh-disk-linux-amd64.tar.gz`.
 
 Starting with 0.4.5, use `muh-disk ENTITY ACTION`. Run `muh-disk help` or `muh-disk help repo` for the command list. Put options before the entity or immediately after the action. The default repository folder is the current directory.
 
