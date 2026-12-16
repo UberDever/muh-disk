@@ -6,7 +6,7 @@ require (
 	gioui.org v0.10.3
 	gioui.org/x v0.10.3
 	git.wow.st/gmp/jni v0.0.0-20210610011705-34026c7e22d0
-	github.com/UberDever/muh-sexpr v0.1.1-0.20261210201452-3d3ec3bd884b
+	github.com/UberDever/muh-sexpr v0.7.1-0.20261216110636-64f171ce569c
 	github.com/ipfs/go-cid v0.5.0
 	github.com/multiformats/go-multihash v0.2.3
 	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0

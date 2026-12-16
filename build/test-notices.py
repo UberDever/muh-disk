@@ -31,6 +31,14 @@ with tarfile.open("build/out/muh-disk-linux-amd64.tar.gz") as archive:
         check_text(archive.extractfile(Path(source).name).read(), source)
     cli = archive.extractfile("go-notices.txt").read()
 
+# The app and muh-sexpr share identical license text. Check the module
+# attribution too, so the app's own GPL copy cannot mask a missing notice.
+sexpr = "github.com/UberDever/muh-sexpr"
+version = subprocess.check_output(
+    ["go", "list", "-m", "-f", "{{.Version}}", sexpr], text=True).strip()
+notice = f"{sexpr} {version}\n\n".encode() + (module(sexpr) / "LICENSE").read_bytes()
 for binary in (app, cli):
+    if notice not in binary:
+        raise SystemExit("Missing muh-sexpr attribution or license text")
     check_text(binary, module("github.com/ipfs/go-cid") / "LICENSE")
     check_text(binary, module("golang.org/x/sys") / "LICENSE")

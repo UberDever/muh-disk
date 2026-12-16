@@ -74,12 +74,7 @@ func main() {
 		case "github.com/multiformats/go-base36":
 			license += ".md"
 		}
-		body := name + " " + version + "\n\n"
-		if _, err := os.Stat(license); os.IsNotExist(err) && name == "github.com/UberDever/muh-sexpr" {
-			body += "This revision contains no separate license file."
-		} else {
-			body += read(license)
-		}
+		body := name + " " + version + "\n\n" + read(license)
 		if name == "gioui.org" {
 			body += "\nThis build modifies Gio’s Android lifecycle and adds muh disk services.\n"
 		}
