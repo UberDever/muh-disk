@@ -39,19 +39,29 @@ func TestNextWindowRequiresAnUnfinishedSlotAndAPeer(t *testing.T) {
 	check(now, windowSlot{}, time.Time{})
 }
 
-func TestDelayedWakeCoalescesMissedSlots(t *testing.T) {
-	s := replica.SyncSchedule{EveryHours: 3, ListenMinutes: 10}
-	cfg := replica.Config{SyncSchedule: s, Peers: []replica.Peer{{Name: "tablet"}}}
-	now := time.Date(2026, 12, 12, 4, 21, 44, 0, time.UTC)
-	start, _ := s.Window(now)
-	due := start.Add(-s.Period()).Unix()
-	if !lateWindow(cfg, now, due, windowSlot{}) || lateWindow(cfg, now, 0, windowSlot{}) ||
-		lateWindow(cfg, now, due, windowSlot{s, start}) {
-		t.Fatal("late wake should run once, only for a scheduled delivery")
+func TestDelayedEveningJobCannotConsumeMidnight(t *testing.T) {
+	cfg := replica.Config{Peers: []replica.Peer{{Name: "phone"}}}
+	midnight := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		now, due, armed time.Time
+	}{
+		{midnight.Add(-162 * time.Second), midnight, midnight},
+		{midnight, midnight, midnight.Add(6 * time.Hour)},
+		{midnight.Add(9 * time.Minute), midnight, midnight.Add(6 * time.Hour)},
+		{midnight.Add(10 * time.Minute), midnight.Add(6 * time.Hour), midnight.Add(6 * time.Hour)},
+		{midnight.Add(31 * time.Minute), midnight.Add(6 * time.Hour), midnight.Add(6 * time.Hour)},
+		{midnight.Add(5*time.Hour + 26*time.Minute), midnight.Add(6 * time.Hour), midnight.Add(6 * time.Hour)},
+	} {
+		if got := nextWindow(cfg, tc.now, windowSlot{}); !got.Equal(tc.due) {
+			t.Fatalf("at %v got %v want %v", tc.now, got, tc.due)
+		}
+		if got := futureWindow(cfg, tc.now); !got.Equal(tc.armed) {
+			t.Fatalf("at %v armed %v want %v", tc.now, got, tc.armed)
+		}
 	}
-	cfg.LastSyncSlot = start.Unix()
-	if lateWindow(cfg, now, due, windowSlot{}) {
-		t.Fatal("replayed completed slot")
+	cfg.Peers = nil
+	if !futureWindow(cfg, midnight).IsZero() {
+		t.Fatal("armed empty peer list")
 	}
 }
 

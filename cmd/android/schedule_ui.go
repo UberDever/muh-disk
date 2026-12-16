@@ -38,7 +38,7 @@ func (p *panel) syncScheduleRows(r *replica.Repo) {
 			p.label("Scheduled window ends " + end.Format(utcDate))
 		}
 	}
-	p.label("Match this repository’s UTC settings on paired devices. Android can delay or miss a window.")
+	p.label("Use the same UTC settings on paired devices. Allow exact alarms in Grant permissions. A temporary service runs during sync. Android can still delay a wake.")
 	p.label("Start UTC (HH:MM)")
 	p.input(&p.syncStart, "00:00")
 	p.label("Wake every (hours)")

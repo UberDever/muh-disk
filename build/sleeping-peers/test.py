@@ -1,4 +1,4 @@
-"""Verify one natural Android JobScheduler window on two disposable, rooted AVDs."""
+"""Verify one natural Android exact alarm window on two disposable, rooted AVDs."""
 
 import concurrent.futures
 import datetime
@@ -50,6 +50,7 @@ def configure(role, apk):
     shell(role, f"am kill {PACKAGE}")
     shell(role, f"cmd appops set --uid {PACKAGE} MANAGE_EXTERNAL_STORAGE allow")
     shell(role, f"cmd appops set --uid {PACKAGE} RUN_ANY_IN_BACKGROUND allow")
+    shell(role, f"cmd appops set {PACKAGE} SCHEDULE_EXACT_ALARM allow")
     shell(role, f"cmd deviceidle whitelist +{PACKAGE}")
     shell(role, "settings put global stay_on_while_plugged_in 0; svc wifi enable")
     def wifi_ip():
@@ -146,8 +147,9 @@ def run(apk, report):
         clocks = [int(shell(role, "date +%s")) for role in DEVICES]
         if max(clocks + [int(time.time())]) - min(clocks + [int(time.time())]) > 10:
             raise RuntimeError(f"Guest UTC clocks disagree with runner: {clocks}")
-        due = (max(clocks) // 60 + 6) * 60
+        due = (max(clocks) // 60 + 4) * 60
         slot = datetime.datetime.fromtimestamp(due, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        successor = datetime.datetime.fromtimestamp(due + 3600, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         expected = json.loads(subprocess.check_output(
             ["go", "run", "./build/sleeping-peers/fixture.go", work, ips["sender"], ips["receiver"], str(due)], text=True,
         ))
@@ -161,6 +163,8 @@ def run(apk, report):
             if not any(f",{PACKAGE}," in line for line in whitelist.splitlines()):
                 raise RuntimeError(f"{role} lacks the battery exemption")
             policy = battery_policy(events(role))
+            if policy.get("Exact alarms") is not True:
+                raise RuntimeError(f"{role} lacks exact alarms: {policy}")
             if policy.get("Battery optimization") != "Exempt" or policy.get("Background restricted") is not False:
                 raise RuntimeError(f"{role} Android battery policy: {policy}")
             print(f"{role} process absent, battery unrestricted, wakefulness {asleep(role)}", flush=True)
@@ -180,6 +184,14 @@ def run(apk, report):
                 for role in DEVICES
             ):
                 for role in DEVICES:
+                    journal = events(role)
+                    wake = battery_policy(journal).get("Last alarm sync", "")
+                    if f"Started · due {slot}" not in wake:
+                        raise RuntimeError(f"{role} did not start the foreground service for {slot}: {wake}")
+                    if not any(f"Android sync scheduler · requested {successor}" == e["Message"] for e in journal):
+                        raise RuntimeError(f"{role} missing next UTC slot {successor}")
+                    states[role]["alarm"] = wake
+                    states[role]["next"] = successor
                     lifecycle = shell(role, "logcat -b events -d -s wm_create_activity:I wm_resume_activity:I wm_on_create_called:I wm_on_resume_called:I")
                     if PACKAGE in lifecycle:
                         raise RuntimeError(f"{role} activity opened during delivery")
@@ -201,6 +213,9 @@ if __name__ == "__main__":
                 ("journal", f"cat {PRIVATE}/logs/scoped/*/current.log"),
                 ("jobs", f"dumpsys jobscheduler {PACKAGE}"),
                 ("wifi", "cmd wifi status"),
+                ("alarms", f"dumpsys alarm | grep {PACKAGE}"),
+                ("service", f"dumpsys activity services {PACKAGE}"),
+                ("errors", "logcat -d -s muh-disk AndroidRuntime"),
                 ("activity", "logcat -b events -d -s wm_create_activity:I wm_resume_activity:I"),
             ]:
                 try:

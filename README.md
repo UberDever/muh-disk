@@ -25,6 +25,8 @@ Choose **Create repository** or **Attach repository**. Enter a folder under `/st
 
 Open **Settings → Sync schedule** on each device. Set the UTC start time, the hours between windows, and the listening time in minutes. The defaults open ten-minute windows at 00:00, 06:00, 12:00, and 18:00 UTC. Set the same times on both replicas. **Disable schedule** turns it off for this repository on this device.
 
+In **Grant permissions**, allow **Alarms and reminders** on each device. An exact alarm starts a temporary foreground service with a sync notification. The app schedules the next UTC boundary before contacting peers. If Android denies the alarm or service, the app uses a scheduled job. A late start uses the remaining time in the current window. The app skips expired windows.
+
 Android can start a window with the screen off. During the window, the replica waits for direct Wi-Fi and probes its saved peers. It retries when Wi-Fi returns and checks missing peers every 30 seconds while Wi-Fi is available. The log shows when each scheduled run starts and ends in UTC. It exchanges published commits and transfers missing blobs. Staged edits wait for your next commit. The listener can close early once all peers finish. Active transfers can continue past the discovery window while Android permits. Android can delay or interrupt a job. Two sleeping devices need overlapping windows to meet. If you use Android’s **Force stop**, open the app once to resume its jobs.
 
 Open the repository and tap **Full log** to see its scheduled runs. The **Repositories** screen shows app events, including Android job starts and permission errors.

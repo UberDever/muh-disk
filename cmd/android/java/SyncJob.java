@@ -17,7 +17,8 @@ import java.util.concurrent.TimeUnit;
 public final class SyncJob extends RepositoryJob {
     private static final int FIRST = 41003;
     private static final int SECOND = 41004;
-    private static final String DUE = "utcSeconds";
+    static final int FOREGROUND = -1;
+    static final String DUE = "utcSeconds";
     // JobScheduler may still return a finished ID until the system receives
     // jobFinished. It cannot satisfy a new request for the same timestamp.
     private static final SparseBooleanArray finished = new SparseBooleanArray();
@@ -27,7 +28,7 @@ public final class SyncJob extends RepositoryJob {
     public static void schedule(Context context, long due, int finishing, long token, boolean resetClock) {
         synchronized (jobsLock) {
             Work work = workers.get(finishing);
-            if (finishing != 0 && (work == null || work.token != token || work.stopped)) return;
+            if (finishing > 0 && (work == null || work.token != token || work.stopped)) return;
             clockChanged |= resetClock;
             // The coordinator reads the current settings when it hands off.
             // Keeping the request also covers a platform stop before that point.
@@ -88,13 +89,20 @@ public final class SyncJob extends RepositoryJob {
                 matching = pending;
             }
         }
+        AlarmManager alarms = context.getSystemService(AlarmManager.class);
+        long now = System.currentTimeMillis();
+        boolean exact = due > now / 1000 &&
+                (android.os.Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms());
         if (due >= 0) {
             if (target == 0) return; // Both IDs are finishing. ending() retries.
             if (matching != null) target = matching.getId();
             if (matching == null || clockChanged) {
                 PersistableBundle extras = new PersistableBundle();
                 extras.putLong(DUE, due);
-                long delay = Math.max(0, TimeUnit.SECONDS.toMillis(due) - System.currentTimeMillis());
+                // Give the alarm a head start. Its service normally replaces this
+                // backup with the next slot before any peer requests start.
+                long delay = Math.max(0, TimeUnit.SECONDS.toMillis(due) - now);
+                if (exact) delay += 30_000;
                 // Request access to physical Wi-Fi for the scheduled worker.
                 JobInfo job = new JobInfo.Builder(target, new ComponentName(context, SyncJob.class))
                         .setRequiredNetwork(PeerWifi.physicalNetwork())
@@ -110,12 +118,10 @@ public final class SyncJob extends RepositoryJob {
                 scheduler.cancel(other);
             }
         }
-        AlarmManager alarms = context.getSystemService(AlarmManager.class);
         Intent intent = new Intent(context, Restore.class).setAction("org.gioui.SYNC_WINDOW");
         PendingIntent signal = PendingIntent.getBroadcast(context, 0, intent.putExtra(DUE, due),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        if (due > System.currentTimeMillis() / 1000 &&
-                (android.os.Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms())) {
+        if (exact) {
             try {
                 alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, TimeUnit.SECONDS.toMillis(due), signal);
             } catch (SecurityException denied) {
@@ -146,6 +152,16 @@ public final class SyncJob extends RepositoryJob {
     }
 
     @Override boolean runRepositoryJob(long token, Context context, String dataDir, int jobID) {
+        long due;
+        synchronized (jobsLock) {
+            Work work = workers.get(jobID);
+            if (work == null || work.token != token) return false;
+            due = work.params.getExtras().getLong(DUE, 0);
+        }
+        return runWindow(token, context, dataDir, jobID, due);
+    }
+
+    static boolean runWindow(long token, Context context, String dataDir, int jobID, long due) {
         android.net.ConnectivityManager manager = context.getSystemService(android.net.ConnectivityManager.class);
         android.net.ConnectivityManager.NetworkCallback request = null;
         boolean observing = false;
@@ -155,12 +171,6 @@ public final class SyncJob extends RepositoryJob {
                 observing = true;
             } catch (RuntimeException err) {
                 Log.w("muh-disk", "Could not observe Wi-Fi for the sync window", err);
-            }
-            long due;
-            synchronized (jobsLock) {
-                Work work = workers.get(jobID);
-                if (work == null || work.token != token) return false;
-                due = work.params.getExtras().getLong(DUE, 0);
             }
             if (due > 0) {
                 try {
@@ -188,19 +198,14 @@ public final class SyncJob extends RepositoryJob {
         @Override public void onReceive(Context context, Intent intent) {
             if ("org.gioui.SYNC_WINDOW".equals(intent.getAction())) {
                 long due = intent.getLongExtra(DUE, -1);
-                synchronized (jobsLock) {
-                    JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-                    for (int id : new int[]{FIRST, SECOND}) {
-                        JobInfo pending = scheduler.getPendingJob(id);
-                        if (workers.get(id) != null || pending == null ||
-                                pending.getExtras().getLong(DUE, 0) != due) continue;
-                        JobInfo.Builder immediate = new JobInfo.Builder(id, new ComponentName(context, SyncJob.class))
-                                .setExtras(pending.getExtras());
-                        if (android.os.Build.VERSION.SDK_INT >= 31) immediate.setExpedited(true);
-                        else immediate.setOverrideDeadline(0);
-                        scheduler.schedule(immediate.build());
-                        break;
-                    }
+                // An exact user-requested alarm may start a data-sync service.
+                // Keep the persisted job in place until Go arms the successor.
+                if (due <= 0 || due > System.currentTimeMillis() / 1000) return;
+                try {
+                    context.startForegroundService(new Intent(context, SyncService.class).putExtra(DUE, due));
+                } catch (RuntimeException denied) {
+                    SyncService.record(context, "Foreground start denied · " + denied);
+                    Log.w("muh-disk", "Using the scheduled backup", denied);
                 }
                 return;
             }
