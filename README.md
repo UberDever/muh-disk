@@ -77,15 +77,17 @@ Starting with 0.4.5, use `muh-disk ENTITY ACTION`. Run `muh-disk help` or `muh-d
 
 #### Pair two devices
 
-Use this computer's LAN address for invitations and incoming connections. The default listener accepts local connections only. Linux chooses the outgoing address unless you set `--listen`.
+Invitations, serving and sync automatically use an active private IPv4 address on a physical LAN adapter. The CLI prefers `192.168.x.x`, then Wi-Fi within the same priority. It skips virtual bridges and tunnels. If no eligible address is available, it warns and listens on loopback. Linux chooses the outgoing address.
+
+To select a specific interface address, use the same `--listen IP` with both `peer invite` and `serve`. This also sets the outgoing source address. Use `--listen 127.0.0.1` for local-only listening.
 
 ```sh
-muh-disk --listen 192.168.1.20 peer invite
+muh-disk peer invite
 muh-disk peer pair phone "$PHONE_INVITATION"
 muh-disk peer list
 ```
 
-On the phone, open **Devices** and pair this computer with its invitation. Each device must save the other's invitation. If the phone rejects the TLS certificate, check the Linux fingerprint on the phone. Pairing alone grants no repository access.
+On the phone, open **Devices** and pair this computer with its invitation. Each device must save the other's invitation. If the phone rejects the TLS certificate, check the Linux fingerprint on the phone. Use `muh-disk peer list` to see paired devices and `muh-disk repo peers` to see which ones have access here. If an existing replica lacks access, run `muh-disk repo share phone` in this repository. For a new replica, accept the offer below so both copies have the same repository ID.
 
 #### Receive or share a repository
 
@@ -108,7 +110,7 @@ muh-disk repo init
 muh-disk repo share phone
 muh-disk repo stage
 muh-disk repo commit
-muh-disk --listen 192.168.1.20 serve
+muh-disk serve
 ```
 
 Use `repo list` to see registered folders and `repo info` to check local settings. Use `settings name NAME` to rename the device and `settings archive FOLDER DAYS` to set the current repository's archive rule.

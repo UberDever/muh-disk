@@ -162,7 +162,9 @@ func run() (result error) {
 			fmt.Fprintln(os.Stderr, "Could not save logs:", closeErr)
 		}
 	}()
-	d, err := replica.OpenLinuxDevice(private, ip, &journal)
+	// Local commands do not need an externally reachable listener.
+	autoLAN := cmd == "invite" || cmd == "serve" || cmd == "sync" || cmd == "resolve" || cmd == "accept" || cmd == "transfer-retry"
+	d, err := replica.OpenLinuxDevice(private, ip, autoLAN, &journal)
 	if err != nil {
 		return err
 	}
@@ -297,7 +299,24 @@ func run() (result error) {
 	case "init":
 		journal.Add(root, "result", "Created repository "+shared)
 	case "sync", "resolve":
+		side := 0
+		if cmd == "resolve" {
+			side = 1
+			if args[1] == "peer" {
+				side = 2
+			}
+			args = args[:1]
+		}
+		peers, err := syncPeers(r.Config().Peers, d.Peers(), args)
+		if err != nil {
+			return err
+		}
 		journal.Add(root, "result", "Syncing "+shared)
+		if err := syncRepo(ctx, r, peers, side); err != nil {
+			return err
+		}
+		journal.Add(root, "result", "Sync complete · "+shared)
+		return nil
 	case "transfer-retry":
 		journal.Add(root, "result", "Resuming pending checkout in "+shared)
 	}
@@ -306,8 +325,6 @@ func run() (result error) {
 		switch cmd {
 		case "archive-set":
 			journal.Add(root, "result", "Saved archive settings")
-		case "sync", "resolve":
-			journal.Add(root, "result", "Sync complete · "+shared)
 		case "transfer-retry":
 			journal.Add(root, "result", "Checkout complete · "+shared)
 		}
@@ -387,47 +404,6 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 		return r.SubmitSelection()
 	case "commit":
 		return r.CommitSync(nil)
-	case "sync", "resolve":
-		side := 0
-		if cmd == "resolve" {
-
-			side = 1
-			if args[1] == "peer" {
-				side = 2
-			}
-			args = args[:1]
-		}
-		peers := r.Config().Peers
-		if len(args) > 0 {
-			var selected []replica.Peer
-			for _, id := range args {
-				peer, err := pairedDevice(peers, id)
-				if err != nil {
-					return fmt.Errorf("select a peer from muh-disk repo peers: %w", err)
-				}
-				if !slices.Contains(selected, peer) {
-					selected = append(selected, peer)
-				}
-			}
-			peers = selected
-		}
-		if len(peers) == 0 {
-			return errors.New("share this repository with a paired device first")
-		}
-		if err := r.SyncContext(ctx, peers); err != nil {
-			if side == 0 || !r.Conflict() {
-				return err
-			}
-			if err = r.Resolve(side); err != nil {
-				return err
-			}
-			if err = r.SyncContext(ctx, peers); err != nil {
-				return err
-			}
-		}
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-		defer cancel()
-		return r.WaitForCopies(ctx, peers)
 	case "gc":
 		return r.CollectGarbage()
 	case "archive-set":
@@ -441,4 +417,50 @@ func command(ctx context.Context, r *replica.Repo, cmd string, args []string) er
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}
+}
+
+func syncPeers(granted, paired []replica.Peer, refs []string) ([]replica.Peer, error) {
+	if len(refs) == 0 {
+		if len(granted) == 0 {
+			return nil, errors.New("no authorized peers. Use muh-disk repo share PEER to grant access")
+		}
+		return granted, nil
+	}
+	var selected []replica.Peer
+	for _, ref := range refs {
+		peer, err := pairedDevice(granted, ref)
+		if err != nil {
+			device, lookupErr := pairedDevice(paired, ref)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			// A fingerprint is also a safe command argument for unusual device names.
+			arg := device.ID
+			if ref != "" && ref[0] != '-' && strings.Trim(ref, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == "" {
+				arg = ref
+			}
+			return nil, fmt.Errorf("%q is paired, but this repository is not shared with it. To grant access, run muh-disk repo share %s", ref, arg)
+		}
+		if !slices.Contains(selected, peer) {
+			selected = append(selected, peer)
+		}
+	}
+	return selected, nil
+}
+
+func syncRepo(ctx context.Context, r *replica.Repo, peers []replica.Peer, side int) error {
+	if err := r.SyncContext(ctx, peers); err != nil {
+		if side == 0 || !r.Conflict() {
+			return err
+		}
+		if err = r.Resolve(side); err != nil {
+			return err
+		}
+		if err = r.SyncContext(ctx, peers); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	return r.WaitForCopies(ctx, peers)
 }

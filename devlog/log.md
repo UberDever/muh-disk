@@ -97,7 +97,7 @@
 
 ### 13.12.26
 - [x] (#linux #cli #decision) The owner asked to look up offers by paired name and to query all devices without an argument. Keep fingerprint lookup, reject ambiguous names and allow the same selector for accept. List reachable shares when a device is offline.
-- [x] (#linux #cli) The CLI forced a loopback source for LAN requests. Use Linux routing for outgoing connections by default. Keep the listener on loopback unless the owner sets `-listen` for both directions.
+- [x] (#linux #cli #superseded) The CLI forced a loopback source for LAN requests. Use Linux routing for outgoing connections by default. Keep the listener on loopback unless the owner sets `-listen` for both directions.
 - [x] (#linux #cli #decision) Add `muh-disk update` to download a versioned Linux amd64 release archive in the current working directory. Pin the latest tag, check SHA-256, protect existing files and leave installation to the owner.
 - [x] (#linux #cli #evidence) Verified named and all-device offers with two listening profiles and one offline on the same host, then accepted and verified a note and photo from each online peer. Host race tests and go vet passed. The CLI downloaded 0.4.2 from GitHub. Simulated failures covered bad sums, interrupted transfers and concurrent destination creation.
 - [x] (#release #evidence) Verified [0.4.3](https://github.com/UberDever/muh-disk/releases/tag/v0.4.3) as latest on GitHub. Asset digests match the local files. The packaged CLI downloaded a byte-identical archive to a fresh directory and refused to overwrite it. Android version code 43 retains the signing certificate and passed 16 KiB alignment. Removed the temporary upload workflow.
@@ -126,3 +126,9 @@
 - [x] (#release #decision #superseded) Link to (16.12.26, 12). The owner requested GPLv3 for muh-sexpr. [muh-sexpr PR 5](https://github.com/UberDever/muh-sexpr/pull/5) adds the license and README declaration at 64f171ce569c. Pin that revision in muh disk. Only documentation and licensing changed, so the codec and metadata version stay the same.
 - (#release #evidence) Verified the full license text immediately after the muh-sexpr module path and version in both the Android APK and Linux archive. The notice generator now requires the module's license file.
 - [x] (#release #decision) Supersession for (16.12.26, 13). The owner chose MIT to allow permissive reuse of the muh-sexpr format. Pin revision c4fb4f3e185d with the MIT license for the library and documentation. Keep muh disk under GPLv3 and check the attributed MIT notice in both packages.
+
+### 19.12.26
+- [x] (#linux #cli #decision) Supersession for (13.12.26, 1). The owner wants invitations and serving to use the LAN automatically. Prefer 192.168.x.x on a live physical adapter for invitations, serving and sync. Prefer Wi-Fi among equal candidates, skip virtual networks and warn when falling back to loopback. Keep Linux routing for outbound connections unless explicitly bound with `--listen`.
+- [x] (#android #ui) Keep focused form editors in the list when the keyboard shrinks the viewport. The Gio input test reproduced loss of focus in Device invitation and now accepts input after two resizes.
+- [x] (#peers #cli) The owner confirmed sharing fixed sync. Distinguish paired devices missing repository access from unknown devices and show the applicable share command before logging a sync attempt. Keep authorization explicit.
+- (#linux #cli #evidence) The supplied interface mix selected 192.168.0.102. Two local CLI profiles without overrides advertised their serving addresses, exchanged a note and 5 MiB blob, and verified unshare, denied sync, explicit sharing and retry. A network-isolated container warned and used loopback.

@@ -100,3 +100,25 @@ func TestTransferSocket(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncPeersDistinguishesPairingAndSharing(t *testing.T) {
+	phone := replica.Peer{Name: "phone", ID: "abc"}
+	tablet := replica.Peer{Name: "tablet", ID: "def"}
+	paired := []replica.Peer{phone, tablet}
+	for _, tc := range []struct {
+		ref, want string
+	}{
+		{"phone", "muh-disk repo share phone"},
+		{"abc", "muh-disk repo share abc"},
+		{"missing", "unknown device"},
+	} {
+		got, err := syncPeers([]replica.Peer{tablet}, paired, []string{"tablet", tc.ref})
+		if got != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatal(got, err)
+		}
+	}
+	got, err := syncPeers(paired, paired, []string{"phone", "abc"})
+	if err != nil || len(got) != 1 || got[0] != phone {
+		t.Fatal(got, err)
+	}
+}

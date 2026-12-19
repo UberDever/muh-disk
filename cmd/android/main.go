@@ -90,6 +90,7 @@ type panel struct {
 	btn                                  map[string]*widget.Clickable
 	selects                              map[string]*widget.Bool
 	list, logs                           widget.List
+	form                                 formViewport
 	full, busy, loading                  bool
 	completed                            chan func()
 	rows                                 []layout.Widget
@@ -419,6 +420,7 @@ func (p *panel) addButton(id, text string, fn func()) {
 }
 func (p *panel) label(text string) { p.rows = append(p.rows, material.Body1(p.th, text).Layout) }
 func (p *panel) input(ed *widget.Editor, hint string) {
+	p.form.fields = append(p.form.fields, formField{len(p.rows), ed})
 	p.rows = append(p.rows, func(g G) D {
 		return widget.Border{Color: color.NRGBA{R: 100, G: 127, B: 124, A: 255}, Width: 1, CornerRadius: 4}.Layout(g, func(g G) D { return layout.UniformInset(8).Layout(g, material.Editor(p.th, ed, hint).Layout) })
 	})
@@ -491,6 +493,7 @@ func (p *panel) screen(g G) D {
 		}
 		p.rows = nil
 		p.pageRows(g)
+		p.form.prepare(g, &p.list)
 		rows := append([]layout.Widget(nil), p.rows...)
 		return material.List(p.th, &p.list).Layout(g, len(rows), func(g G, i int) D { return layout.Inset{Top: 5, Bottom: 3}.Layout(g, rows[i]) })
 	}), layout.Rigid(func(g G) D {
