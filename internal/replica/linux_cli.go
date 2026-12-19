@@ -12,16 +12,22 @@ import (
 )
 
 // OpenLinuxDevice binds both directions only when the owner selects an IP.
-// By default the listener stays private and Linux routes each outbound dial.
-func OpenLinuxDevice(dir string, ip netip.Addr, journal *Journal) (*Device, error) {
+// Automatic LAN selection affects the listener only. Linux still routes outbound dials.
+func OpenLinuxDevice(dir string, ip netip.Addr, autoLAN bool, journal *Journal) (*Device, error) {
 	if ip.IsUnspecified() || ip.IsMulticast() {
 		return nil, errors.New("select a local unicast IP address")
 	}
 	n := newPeerNetwork(func(peerRoute, uintptr) error { return nil })
 	if ip.IsValid() {
 		n.source = &net.TCPAddr{IP: net.IP(ip.AsSlice()), Zone: ip.Zone()}
-	} else {
+	} else if autoLAN {
+		ip = linuxLAN()
+	}
+	if !ip.IsValid() {
 		ip = netip.MustParseAddr("127.0.0.1")
+		if autoLAN {
+			journal.Add("", "warning", "No active private IPv4 LAN address found. Listening locally only. Use --listen IP to select an address.")
+		}
 	}
 	n.set(peerRoute{handle: 1, iface: ip.Zone(), ips: []netip.Addr{ip}})
 	name, err := os.Hostname()

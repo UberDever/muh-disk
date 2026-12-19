@@ -27,7 +27,7 @@ const usage = `muh-disk [options] ENTITY ACTION [arguments]
 
   -v            Show full logs instead of recent events
   --repo DIR    Repository folder (default is the current directory)
-  --listen IP   Local address for LAN invitations and connections
+  --listen IP   Override automatic LAN selection and bind outgoing connections
 
 Run muh-disk help ENTITY for actions. Example: muh-disk repo accept phone personal
 `
@@ -101,7 +101,7 @@ func help(group, verb string) (string, error) {
 	w.Flush()
 	switch group {
 	case "peer":
-		b.WriteString("\nPair both ways. Use --listen IP with invite. A PEER is a name or fingerprint.\n")
+		b.WriteString("\nPair both ways. Invite and serve prefer a private 192.168.x.x LAN address. Use --listen IP to override. A PEER is a name or fingerprint.\n")
 	case "repo":
 		b.WriteString("\nUse --repo DIR to select a folder. PEER and REPO accept a unique name or full ID.\n")
 	case "transfer":
