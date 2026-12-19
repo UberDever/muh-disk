@@ -79,9 +79,14 @@ func run() (result error) {
 	if err != nil {
 		return err
 	}
-	shared, err := canonical(path)
-	if err != nil {
-		return err
+	// Deinit targets the saved path even if it is now missing, inaccessible
+	// or a symlink to a different registered repository.
+	shared := path
+	if cmd != "deinit" {
+		shared, err = canonical(path)
+		if err != nil {
+			return err
+		}
 	}
 	if err = os.MkdirAll(private, 0700); err != nil {
 		return err
@@ -119,6 +124,9 @@ func run() (result error) {
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) && strings.HasPrefix(cmd, "transfer-") {
 			return liveTransfer(ctx, private, shared, opt)
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) && cmd == "deinit" {
+			return errors.New("device in use. Stop muh-disk serve or wait for the active command before unregistering a repository")
 		}
 		return fmt.Errorf("device in use: %w", err)
 	}
@@ -162,6 +170,22 @@ func run() (result error) {
 			fmt.Fprintln(os.Stderr, "Could not save logs:", closeErr)
 		}
 	}()
+	// Do not open the device or working tree. Opening a repository can
+	// start checkout and requires a registry at the original location.
+	if cmd == "deinit" {
+		attached, inactive, err := replica.ReadRegistrations(private)
+		if err != nil {
+			return err
+		}
+		if attached[root].Folder != shared && inactive[root].Folder != shared {
+			return fmt.Errorf("no repository registered at %s. Run muh-disk repo list for saved paths", shared)
+		}
+		if err := replica.ForgetRegistration(private, root); err != nil {
+			return fmt.Errorf("unregister %s: %w", shared, err)
+		}
+		journal.Add(root, "result", "Unregistered "+shared+" · files and Git history kept")
+		return nil
+	}
 	// Local commands do not need an externally reachable listener.
 	autoLAN := cmd == "invite" || cmd == "serve" || cmd == "sync" || cmd == "resolve" || cmd == "accept" || cmd == "transfer-retry"
 	d, err := replica.OpenLinuxDevice(private, ip, autoLAN, &journal)

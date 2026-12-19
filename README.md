@@ -115,6 +115,21 @@ muh-disk serve
 
 Use `repo list` to see registered folders and `repo info` to check local settings. Use `settings name NAME` to rename the device and `settings archive FOLDER DAYS` to set the current repository's archive rule.
 
+#### Unregister a local repository
+
+Use `muh-disk repo deinit [DIR]` with the exact path shown by `muh-disk repo list`, even if the folder has moved or disappeared. Omit `DIR` to use the current directory or select it with `--repo DIR`.
+
+For example, to unregister `~/muh` while keeping `~/muh/personal` registered, stop the server first if it is running. With the systemd user service, run
+
+```sh
+systemctl --user stop muh-disk
+muh-disk repo deinit "$HOME/muh"
+muh-disk repo list
+systemctl --user start muh-disk
+```
+
+This removes only the local registration. Files, uncommitted edits, `.muh-disk` history and paired devices stay intact. To revoke a peer’s access, use `muh-disk repo unshare PEER` in the repository before unregistering it.
+
 #### Serve in the background with systemd
 
 Run this as the same Linux user who paired the devices. Replace `192.168.1.20` with the computer's reserved LAN IP and adjust `%h/apps/bin/muh-disk` to match the executable location. Here `%h` expands to your home directory. If you set a custom `XDG_STATE_HOME`, set it to the same absolute path with `Environment=XDG_STATE_HOME=/path/to/state` under `[Service]`.
