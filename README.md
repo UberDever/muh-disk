@@ -115,6 +115,50 @@ muh-disk serve
 
 Use `repo list` to see registered folders and `repo info` to check local settings. Use `settings name NAME` to rename the device and `settings archive FOLDER DAYS` to set the current repository's archive rule.
 
+#### Unregister a local repository
+
+Use `muh-disk repo deinit [DIR]` with the exact path shown by `muh-disk repo list`, even if the folder has moved or disappeared. Omit `DIR` to use the current directory or select it with `--repo DIR`.
+
+For example, to unregister `~/muh` while keeping `~/muh/personal` registered, stop the server first if it is running. With the systemd user service, run
+
+```sh
+systemctl --user stop muh-disk
+muh-disk repo deinit "$HOME/muh"
+muh-disk repo list
+systemctl --user start muh-disk
+```
+
+This removes only the local registration. Files, uncommitted edits, `.muh-disk` history and paired devices stay intact. To revoke a peer’s access, use `muh-disk repo unshare PEER` in the repository before unregistering it.
+
+#### Serve in the background with systemd
+
+Run this as the same Linux user who paired the devices. Replace `192.168.1.20` with the computer's reserved LAN IP and adjust `%h/apps/bin/muh-disk` to match the executable location. Here `%h` expands to your home directory. If you set a custom `XDG_STATE_HOME`, set it to the same absolute path with `Environment=XDG_STATE_HOME=/path/to/state` under `[Service]`.
+
+```sh
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/muh-disk.service <<'EOF'
+[Unit]
+Description=muh disk peer server
+
+[Service]
+ExecStart=%h/apps/bin/muh-disk --listen 192.168.1.20 serve
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload
+systemctl --user enable --now muh-disk
+systemctl --user status muh-disk
+```
+
+A fixed `--listen` address lets systemd retry if the service starts before Wi-Fi connects. With automatic selection, a server started offline can stay on loopback until restarted. For startup before login and after logout, run `loginctl enable-linger "$USER"`. Follow the logs with `journalctl --user -u muh-disk -f`.
+
+The service loads all attached folders in `muh-disk repo list` at startup. The working directory does not affect that list. Each peer can only see repositories shared with it. Check access with `muh-disk --repo ~/photos repo peers`. A missing folder or registry produces a warning. Restore it and restart the service to pick it up again.
+
+Peers initiate sync. Stop it with `systemctl --user stop muh-disk` before using commands that need the device lock, including pairing, commits and manual sync. Run `systemctl --user start muh-disk` afterward. Transfer controls work while serving.
+
 #### Monitor transfers and read logs
 
 While `repo accept`, `repo sync`, or `serve` runs, open a second terminal in the receiving repository. The CLI controls the running process through a private local socket. Completed downloads disappear from the list.

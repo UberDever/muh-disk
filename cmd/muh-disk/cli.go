@@ -40,6 +40,7 @@ type action struct {
 // Keep usage, argument counts and dispatch keys together.
 var actions = []action{
 	{"repo", "list", "repos", "", "List attached repositories and their folders", 0, 0},
+	{"repo", "deinit", "deinit", "[DIR]", "Unregister this folder locally, keeping files and Git history", 0, 1},
 	{"repo", "init", "init", "[--mime RULES]", "Create a repository in the selected folder", 0, 0},
 	{"repo", "info", "info", "", "Show local settings and blob MIME rules", 0, 0},
 	{"repo", "status", "status", "[DIR]", "Show HEAD, checkpoint and file states", 0, 1},
@@ -195,6 +196,17 @@ func parseCLI(argv []string) (options, error) {
 		control := a.key == "transfer-retry" || a.key == "transfer-cancel"
 		if len(argv) < a.min || a.max >= 0 && len(argv) > a.max || control && opt.all == (len(argv) > 0) || flags["all"] && !control {
 			return fail(fmt.Errorf("usage: %s", strings.TrimSpace(a.usage())))
+		}
+		if a.key == "deinit" {
+			if len(argv) == 1 {
+				if flags["repo"] {
+					return fail(errors.New("choose either --repo DIR or repo deinit DIR"))
+				}
+				opt.folder, argv = argv[0], nil
+			}
+			if opt.folder == "" {
+				return fail(errors.New("repository folder cannot be empty"))
+			}
 		}
 		if a.key == "resolve" && argv[1] != "local" && argv[1] != "peer" {
 			return fail(fmt.Errorf("usage: %s", a.usage()))

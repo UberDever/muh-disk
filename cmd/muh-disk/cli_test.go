@@ -122,3 +122,27 @@ func TestSyncPeersDistinguishesPairingAndSharing(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestRepoDeinitFolder(t *testing.T) {
+	for in, want := range map[string]string{
+		"repo deinit":             ".",
+		"repo deinit /old":        "/old",
+		"--repo /old repo deinit": "/old",
+		"repo deinit --repo /old": "/old",
+	} {
+		got, err := parseCLI(strings.Fields(in))
+		if err != nil || got.cmd != "deinit" || got.folder != want {
+			t.Errorf("%s: %#v %v", in, got, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"repo", "deinit", "one", "two"},
+		{"--repo", "one", "repo", "deinit", "two"},
+		{"repo", "deinit", ""},
+		{"repo", "deinit", "--repo", ""},
+	} {
+		if _, err := parseCLI(args); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}
