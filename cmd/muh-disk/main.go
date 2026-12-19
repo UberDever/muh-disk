@@ -198,6 +198,12 @@ func run() (result error) {
 			for root, cfg := range regs {
 				serving.Store(root, cfg.Folder)
 				r, err := d.OpenFolder(root, cfg.Folder, false, nil)
+				if errors.Is(err, os.ErrNotExist) {
+					// A missing mount or removed registry must not take other
+					// repositories offline. Leave its registration for restart.
+					journal.Add("", "warning", fmt.Sprintf("Skipping %s · %v. Restart serve after restoring the repository.", cfg.Folder, err))
+					continue
+				}
 				if err != nil {
 					return fmt.Errorf("open %s: %w", cfg.Folder, err)
 				}
