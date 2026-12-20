@@ -2,6 +2,8 @@
 
 [Download the latest Android ARM64 APK](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/latest/download/SHA256SUMS)
 
+[How to make your files available on multiple devices](docs/how-to/files-on-multiple-devices.md)
+
 ### Pair once, then share repositories
 
 1. On both devices, open **Devices** and tap **This device** to copy the invitation. Exchange invitations over a trusted channel. On each device, enter the other device’s name and invitation and tap **Pair device**. A new device has no repository access.

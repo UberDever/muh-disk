@@ -136,3 +136,8 @@
 - (#linux #cli #evidence) Reproduced the missing HEAD startup failure. The patched server kept the child repository available, left the parent untouched and loaded both on restart after restoration. Verified the example with systemd-analyze, the Android signature and alignment, package notices, race tests, vet and two-profile transfers.
 - [x] (#release #evidence) Verified [0.4.8](https://github.com/UberDever/muh-disk/releases/tag/v0.4.8) as latest. All GitHub asset digests matched. The 0.4.7 updater downloaded a byte-identical archive and the extracted server passed the missing-parent test. The downloaded Android APK matched the signed build, retained the certificate and passed 16 KiB alignment. Removed the temporary upload workflow.
 - [x] (#linux #cli) The owner chose `repo deinit [DIR]` to unregister a moved repository without deleting files. Match only the saved path under the device lock, without opening the folder or following replacement symlinks. CLI tests verified missing paths, a busy server, unchanged files and Git history, and preserved nested registrations and pairing.
+
+### 20.12.26
+
+- [x] (#docs #decision) Write one short guide per user goal on a separate docs branch. Start with an existing folder on one device, use Android and Linux steps side by side, and confirm the files travel both ways.
+- [ ] (#docs) When the owner requests testing, give a fresh agent only the guide and the muh-disk CLI or UI with its built-in help. Record where the agent gets stuck.
