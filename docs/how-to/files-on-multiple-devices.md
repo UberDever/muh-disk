@@ -1,15 +1,12 @@
 # I want my files available on multiple devices
 
-- **First device** — your laptop, with a folder called `Trip`.
-- **Second device** — your phone, where you want a copy.
+Copy a folder from your Linux PC to your Android phone, then send a change back. The originals stay on your PC.
 
-Use the Android or Linux instructions for each device. Your originals stay in place.
+## 1. Connect your PC and phone to the same Wi-Fi
 
-## 1. Connect both devices to the same Wi-Fi
+**Phone** — Install the [ARM64 APK](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk). In **☰ → Grant permissions**, allow **Shared storage** and check **Network permission**. Keep the app open.
 
-**Android** — Install the [ARM64 APK](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk). In **☰ → Grant permissions**, allow **Shared storage** and check **Network permission**. Keep the app open.
-
-**Linux** — Download the [amd64 archive](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz). Run this in your download folder. Keep the terminal open.
+**PC** — Download the [amd64 archive](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz). Run this in your download folder. Keep using the same terminal.
 
 ```sh
 mkdir -p ~/.local/bin
@@ -17,13 +14,9 @@ tar -xzf muh-disk-linux-amd64.tar.gz -C ~/.local/bin muh-disk
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-## 2. First device · Choose what to share
+## 2. PC · Choose a folder
 
-Replace `Trip` with your folder’s name. Everything inside will be shared. Muh disk calls this folder a **repository**. A **commit** saves a record of your changes.
-
-**Android** — Open **☰ → Create repository**. Enter the existing path, such as `Documents/Trip`. Tap **Create repository**, then **Commit → Stage all → Submit → Commit**.
-
-**Linux**
+Replace `~/Documents/Trip` with your folder’s path. Everything inside will be shared. Muh disk calls this folder a **repository**. A **commit** records its contents.
 
 ```sh
 cd ~/Documents/Trip &&
@@ -32,58 +25,40 @@ muh-disk repo stage &&
 muh-disk repo commit
 ```
 
-## 3. Both devices · Exchange invitations
+## 3. Pair your PC and phone
 
-Copy each invitation, including the part after `#`. Send it privately to the other device.
+Send each invitation privately. Include the entire line, even the part after `#`.
 
-- **Android** — Tap **☰ → Devices → This device**.
-- **Linux** — Run `muh-disk peer invite`.
-
-Save the other device’s invitation on **both** devices.
-
-- **Android** — Under **Devices**, set **Device label** to `second` on the first device or `first` on the second. Paste **Device invitation** and tap **Pair device**.
-- **Linux** — Paste the full invitation between the quotes. On the first device run `muh-disk peer pair second 'INVITATION'`. On the second run `muh-disk peer pair first 'INVITATION'`.
-
-## 4. First device · Allow reading and editing
-
-**Android** — Open **Trip → Peers**. Tap **second** under **Share with**. It moves to **Shared with**.
-
-**Linux** — Leave the server running through step 6.
+1. **PC** — Run `muh-disk peer invite`. Send the invitation to your phone.
+2. **Phone** — Open **☰ → Devices**. Enter `pc` under **Device label**, paste the PC’s invitation into **Device invitation**, then tap **Pair device**.
+3. **Phone** — Tap **This device** to copy the phone’s invitation. Send it to your PC.
+4. **PC** — Replace `PHONE_INVITATION` below with the phone’s invitation. Keep the quotes.
 
 ```sh
-muh-disk repo share second && muh-disk serve
+muh-disk peer pair phone 'PHONE_INVITATION'
 ```
 
-## 5. Second device · Receive the files
-
-Choose a new or empty folder.
-
-**Android** — Open **☰ → Devices → first → Find shares → Accept Trip**. Check the destination. Tap **Accept and sync**. Watch **Transfers** until the list clears.
-
-**Linux**
+## 4. PC · Let your phone read and edit the folder
 
 ```sh
-muh-disk peer offers first
-muh-disk --repo ~/Trip repo accept first Trip
+muh-disk repo share phone && muh-disk serve
 ```
 
-Open a file in the new folder. If `Trip` never appeared, check both invitations and the first device’s sharing settings.
+Leave this running while you use your phone.
 
-## 6. Second device · Send a change back
+## 5. Phone · Get the files
 
-Save a new file named `packing.txt` inside the copy.
+1. Open **☰ → Devices → pc → Find shares**.
+2. Tap **Accept Trip** (or your folder’s name). Choose a new or empty folder.
+3. Tap **Accept and sync**. Wait for **Transfers** to clear.
+4. Open a file in the new folder.
 
-**Android** — Open **Trip → Commit → Stage all → Submit**. Select **first** under **Session peers**, then tap **Commit**.
+If the folder never appears, check that the PC is still running `muh-disk serve` and both devices saved each other’s invitations.
 
-**Linux**
+## 6. Phone · Send a change back
 
-```sh
-cd ~/Trip &&
-muh-disk repo stage packing.txt &&
-muh-disk repo commit &&
-muh-disk repo sync first
-```
+Save a new file named `packing.txt` in the folder on your phone. In muh disk, open **Trip → Commit → Stage all → Submit**. Select **pc** under **Session peers**, then tap **Commit**.
 
-Open `packing.txt` on the first device. Press **Ctrl+C** to stop `muh-disk serve` if you started it.
+**PC** — Open `packing.txt` in the original folder. Press **Ctrl+C** in the terminal to stop serving when you’re done.
 
-**Another device?** Repeat steps 3–5 with the first device, replacing `second` with a new label.
+**Adding a tablet?** Repeat steps 3–5, replacing `phone` with `tablet` in both PC commands.
