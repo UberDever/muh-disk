@@ -18,7 +18,7 @@ muh-disk settings archive ~/Pictures/Photo-history 90
 2. Open the archived photos in `~/Pictures/Photo-history`. Back up that folder to another drive.
 3. [Sync with your phone](send-changes.md#sync-only).
 
-**Using a tablet instead?** Set up a backup first. Open **Photos → Settings → Archive (TTL)**. Choose a separate folder, enter `90` and tap **Save schedule**. Android can start immediately. Tap **Disable schedule** to stop future runs.
+**Using a tablet instead?** Set up a backup first. Open **Photos → Settings → Archive (TTL)**. Choose a separate folder, enter `90` and tap **Save schedule**. Android can start immediately. Use **Run saved schedule now** for a manual check or **Disable schedule** to stop future runs.
 
 ## After archiving
 

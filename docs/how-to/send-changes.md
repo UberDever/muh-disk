@@ -10,7 +10,7 @@ On the PC, run `muh-disk serve` and leave it running. For a tablet, keep muh dis
 2. Tap **Stage all** to scan the folder, including deletions. For just a few files, open **Browse**, tap each file and choose **Stage**. Use **…** for a whole folder. Press **Back** until you return to **Commit**.
 3. Check the count and tap **Submit**. If a file changed during selection, tap **Cancel** and select again.
 4. Check the submitted count. To leave a file out, open **Browse**, tap the file → **Unstage**, go back and tap **Submit**.
-5. Under **Session peers**, tick **pc** or your tablet. Tap **Commit** to record and send.
+5. Under **Session peers**, select **pc** or your tablet. Tap **Commit** to record and send. The app remembers your choices.
 
 ## From your PC
 

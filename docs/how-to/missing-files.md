@@ -3,14 +3,14 @@
 A folder update can arrive before the photos and videos finish downloading.
 
 1. On the device with the original, open the file. Check that the latest changes were [committed](send-changes.md).
-2. On the receiving phone, open **Trip → Transfers**. Completed files disappear from this list.
+2. On the receiving phone, open **Trip → Transfers**. Completed files disappear. As in **Browse**, sorting by date puts files without a local date last.
 3. Check **Trip → Settings** for the folder path. Open that location in your file manager.
 
 ## Resume a download
 
 Keep the device with the original online.
 
-- **Phone** — Under **Transfers**, tap a failed or cancelled file → **Retry**. Tap **…** on a folder to retry several files. For an empty list, try [Sync only](send-changes.md#sync-only).
+- **Phone** — Under **Transfers**, tap a file to **Cancel** a download or **Retry** a failed or cancelled one. Tap **OK** to dismiss the actions or **…** on a folder to act on several files. For an empty list, try [Sync only](send-changes.md#sync-only).
 - **PC** — While receiving, open a second terminal in the folder. Run `muh-disk transfer list`, then `muh-disk transfer retry map.jpg` with the listed path. After the original command exits, `muh-disk transfer retry --all` resumes pending downloads.
 
 ## Still missing?

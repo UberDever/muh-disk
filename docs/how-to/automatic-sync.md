@@ -20,7 +20,7 @@ Both devices need the same Wi-Fi during the window. Times are UTC. A phone wakin
 
 ## Keep your PC available
 
-Run `muh-disk serve` and leave the terminal open. Your phone starts each sync. To start listening at login, use the [systemd setup](../../README.md#serve-in-the-background-with-systemd).
+Run `muh-disk serve` and leave the terminal open. Your phone starts each sync. To start listening at login, use the [systemd setup](../cli.md#serve-in-the-background-with-systemd).
 
 ## Device in use
 

@@ -6,13 +6,13 @@
 
 If `Trip` already appears in muh disk, skip to your PC or tablet below.
 
-1. Open **☰ → Create repository**. Set **Repository folder** to the folder containing your files, such as `Documents/Trip` in internal storage.
-2. Keep the defaults and tap **Create repository**.
+1. Open **☰ → Create repository**. Set **Repository folder** to the folder containing your files, such as `Documents/Trip` under `/storage/emulated/0`. Use **Storage access** if Android denies access.
+2. Keep the default [file types](../replica-design/components.md#file-storage). If you’ve already paired a device, you can select it under **Share with**. Tap **Create repository**.
 3. Open **Commit → Stage all → Submit → Commit**. This records the files on your phone.
 
 ## Copy to a Linux PC
 
-[Pair your PC and phone](files-on-multiple-devices.md#3-pair-your-pc-and-phone) once. On the phone, open **☰ → Trip → Peers** and tap **pc** under **Share with**.
+[Pair your PC and phone](files-on-multiple-devices.md#3-pair-your-pc-and-phone) once. On the phone, open **☰ → Trip → Peers**. If **pc** appears under **Share with**, tap it.
 
 On the PC, list the available folders, then accept `Trip` into a new or empty folder named `Holidays`.
 

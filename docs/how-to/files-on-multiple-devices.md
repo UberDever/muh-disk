@@ -6,7 +6,7 @@ Copy a folder from your Linux PC to your Android phone, then send a change back.
 
 ## 1. Connect your PC and phone to the same Wi-Fi
 
-**Phone** — Download and open the [Android app](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk). Tap **Install**. In **☰ → Grant permissions**, allow **Shared storage** and check **Network permission**. Keep muh disk open.
+**Phone** — Download and open the [Android app](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk). Tap **Install**. In **☰ → Grant permissions**, allow **Shared storage** and check **Network permission**. On GrapheneOS, give Storage Scopes access to your folder. Keep muh disk open.
 
 **PC** — Download the [Linux app](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz) for an Intel or AMD PC. In your file manager, right-click inside Downloads and choose **Open in Terminal**. Paste these lines.
 
@@ -72,6 +72,8 @@ Save a new file named `notes.txt` in the folder on your phone. In muh disk, open
 Set up the new device as in step 1. On the original PC, stop serving with **Ctrl+C** and stay in the shared folder.
 
 **Android** — Repeat steps 3–5. On the PC, replace `phone` with a new label such as `tablet` in both the pairing and sharing commands.
+
+To sync the phone and tablet directly, [pair them](start-on-phone.md#copy-to-an-android-tablet) using steps 1–2. In **Trip → Peers** on each, share with the other. Both can use their existing copies.
 
 **Linux** — Run `muh-disk peer invite` on both computers. Exchange invitations as in step 3.
 

@@ -13,3 +13,5 @@ Keep these folders side by side. If you share `Personal`, everything under it go
 1. Create each repository once, on the [PC](files-on-multiple-devices.md#2-choose-a-folder-on-your-pc) or [phone](start-on-phone.md#choose-a-folder-on-your-phone) with the files.
 2. Pair each device once. [Choose who gets each folder](share-files.md#share-a-folder).
 3. Open the folder you changed before you stage files. **Stage all** scans just that repository.
+
+On Android, switch folders from **☰**. In landscape the menu stays on the left. Under **Settings**, adjust the two-column grid or tap **Import font** to load a licensed font such as Segoe UI.
