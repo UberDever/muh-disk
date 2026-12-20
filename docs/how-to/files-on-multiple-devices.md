@@ -67,6 +67,8 @@ Save a new file named `notes.txt` in the folder on your phone. In muh disk, open
 
 **PC** — Open `notes.txt` in the original folder. Press **Ctrl+C** in the terminal to stop serving when you’re done.
 
+**Next time**, [send your changes](send-changes.md) or [set up automatic sync](automatic-sync.md).
+
 ## Add another device
 
 Set up the new device as in step 1. On the original PC, stop serving with **Ctrl+C** and stay in the shared folder.
