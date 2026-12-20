@@ -50,15 +50,25 @@ Leave this running while you use your phone.
 
 1. Open **☰ → Devices → pc → Find shares**.
 2. Tap **Accept Trip** (or your folder’s name). Choose a new or empty folder.
-3. Tap **Accept and sync**. Wait for **Transfers** to clear.
+3. Tap **Accept and sync**. Open **Transfers** to track large files as they sync.
 4. Open a file in the new folder.
 
 If the folder never appears, check that the PC is still running `muh-disk serve` and both devices saved each other’s invitations.
 
 ## 6. Phone · Send a change back
 
-Save a new file named `packing.txt` in the folder on your phone. In muh disk, open **Trip → Commit → Stage all → Submit**. Select **pc** under **Session peers**, then tap **Commit**.
+Save a new file named `notes.txt` in the folder on your phone. In muh disk, open **Trip → Commit → Stage all → Submit**. Select **pc** under **Session peers**, then tap **Commit**.
 
-**PC** — Open `packing.txt` in the original folder. Press **Ctrl+C** in the terminal to stop serving when you’re done.
+**PC** — Open `notes.txt` in the original folder. Press **Ctrl+C** in the terminal to stop serving when you’re done.
 
-**Adding a tablet?** Repeat steps 3–5, replacing `phone` with `tablet` in both PC commands.
+## Add another device
+
+Set up the new device as in step 1. On the original PC, stop serving with **Ctrl+C** and stay in the shared folder.
+
+**Android** — Repeat steps 3–5. On the PC, replace `phone` with a new label such as `tablet` in both the pairing and sharing commands.
+
+**Linux** — Run `muh-disk peer invite` on both computers. Exchange invitations as in step 3.
+
+1. **New computer** — Run `muh-disk peer pair pc 'PC_INVITATION'`.
+2. **Original PC** — Run `muh-disk peer pair laptop 'LAPTOP_INVITATION'`, then `muh-disk repo share laptop && muh-disk serve`.
+3. **New computer** — Run `muh-disk --repo ~/Trip repo accept pc Trip`. Use a new or empty destination and replace the final `Trip` with the shared folder’s name.

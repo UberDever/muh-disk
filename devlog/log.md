@@ -142,3 +142,4 @@
 - [x] (#docs #decision) Write one short guide per user goal on a separate docs branch. Start with an existing folder on one device, use Android and Linux steps side by side, and confirm the files travel both ways.
 - [ ] (#docs) When the owner requests testing, give a fresh agent only the guide and the muh-disk CLI or UI with its built-in help. Record where the agent gets stuck.
 - [x] (#docs #decision) Use PC and phone throughout the walkthrough. Match the labels readers enter on the phone (`pc`) and PC (`phone`) so they can follow the invitation exchange without reversing device numbers.
+- [x] (#docs) Explain how to watch large files sync in Transfers, use `notes.txt` for the return trip, and cover adding another Android device or Linux computer to the same folder.
