@@ -2,24 +2,30 @@
 
 Copy a folder from your Linux PC to your Android phone, then send a change back. The originals stay on your PC.
 
+[Files already on your phone?](start-on-phone.md) · [Files on both?](combine-folders.md)
+
 ## 1. Connect your PC and phone to the same Wi-Fi
 
-**Phone** — Install the [ARM64 APK](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk). In **☰ → Grant permissions**, allow **Shared storage** and check **Network permission**. Keep the app open.
+**Phone** — Download and open the [Android app](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk). Tap **Install**. In **☰ → Grant permissions**, allow **Shared storage** and check **Network permission**. Keep muh disk open.
 
-**PC** — Download the [amd64 archive](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz). Run this in your download folder. Keep using the same terminal.
+**PC** — Download the [Linux app](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk-linux-amd64.tar.gz) for an Intel or AMD PC. In your file manager, right-click inside Downloads and choose **Open in Terminal**. Paste these lines.
 
 ```sh
-mkdir -p ~/.local/bin
-tar -xzf muh-disk-linux-amd64.tar.gz -C ~/.local/bin muh-disk
+mkdir -p ~/.local/bin &&
+tar -xzf muh-disk-linux-amd64.tar.gz -C ~/.local/bin muh-disk &&
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-## 2. PC · Choose a folder
+Keep using this terminal. If a new terminal says `muh-disk: command not found`, repeat the last line.
 
-Replace `~/Documents/Trip` with your folder’s path. Everything inside will be shared. Muh disk calls this folder a **repository**. A **commit** records its contents.
+## 2. Choose a folder on your PC
+
+**Everything in the folder will be shared.** Muh disk calls the folder a **repository**. A **commit** records its contents.
+
+Replace `Documents/Trip` with the folder’s location under Home. Keep the quotes for names like `Summer Trip`.
 
 ```sh
-cd ~/Documents/Trip &&
+cd "$HOME/Documents/Trip" &&
 muh-disk repo init &&
 muh-disk repo stage &&
 muh-disk repo commit
@@ -38,24 +44,24 @@ Send each invitation privately. Include the entire line, even the part after `#`
 muh-disk peer pair phone 'PHONE_INVITATION'
 ```
 
-## 4. PC · Let your phone read and edit the folder
+## 4. Share the folder from your PC
 
 ```sh
 muh-disk repo share phone && muh-disk serve
 ```
 
-Leave this running while you use your phone.
+Leave this running while you use your phone. The phone can now read and edit the folder.
 
-## 5. Phone · Get the files
+## 5. Get the files on your phone
 
 1. Open **☰ → Devices → pc → Find shares**.
-2. Tap **Accept Trip** (or your folder’s name). Choose a new or empty folder.
+2. Tap **Accept Trip** (or your folder’s name). Under **Repository folder**, enter a new or empty folder such as `Documents/Trip`.
 3. Tap **Accept and sync**. Open **Transfers** to track large files as they sync.
 4. Open a file in the new folder.
 
-If the folder never appears, check that the PC is still running `muh-disk serve` and both devices saved each other’s invitations.
+If the folder never appears, [check the connection and sharing permissions](connection.md).
 
-## 6. Phone · Send a change back
+## 6. Send a change back from your phone
 
 Save a new file named `notes.txt` in the folder on your phone. In muh disk, open **Trip → Commit → Stage all → Submit**. Select **pc** under **Session peers**, then tap **Commit**.
 
@@ -71,4 +77,13 @@ Set up the new device as in step 1. On the original PC, stop serving with **Ctrl
 
 1. **New computer** — Run `muh-disk peer pair pc 'PC_INVITATION'`.
 2. **Original PC** — Run `muh-disk peer pair laptop 'LAPTOP_INVITATION'`, then `muh-disk repo share laptop && muh-disk serve`.
-3. **New computer** — Run `muh-disk --repo ~/Trip repo accept pc Trip`. Use a new or empty destination and replace the final `Trip` with the shared folder’s name.
+3. **New computer** — Run `muh-disk --repo ~/Holidays repo accept pc Trip`. Here `~/Holidays` is a new or empty folder on the laptop. `Trip` is the folder offered by the PC.
+
+**New computer** — Create or edit `notes.txt` in `Holidays`. Keep the original PC serving. **Commit** saves locally. **Sync** sends the change back.
+
+```sh
+cd ~/Holidays &&
+muh-disk repo stage notes.txt &&
+muh-disk repo commit &&
+muh-disk repo sync pc
+```

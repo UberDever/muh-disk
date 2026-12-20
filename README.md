@@ -2,7 +2,7 @@
 
 [Download the latest Android ARM64 APK](https://github.com/UberDever/muh-disk/releases/latest/download/muh-disk.apk) · [SHA-256 checksum](https://github.com/UberDever/muh-disk/releases/latest/download/SHA256SUMS)
 
-[How to make your files available on multiple devices](docs/how-to/files-on-multiple-devices.md)
+[Share your first folder](docs/how-to/files-on-multiple-devices.md) · [All how-to guides](docs/how-to/README.md)
 
 ### Pair once, then share repositories
 
@@ -39,7 +39,7 @@ Open the repository and tap **Full log** to see its scheduled runs. The **Reposi
 
 ### GC and archive
 
-In **Browse**, **Pending GC** marks retired bytes still on this device, including copies left by older builds or by an archive. Use **Add** to keep that file in the repository again. Open **Settings → Garbage collection** and tap **Run GC**. GC removes unused completed blobs when sync is idle and `OLD_HEAD` equals `HEAD`. It can clear abandoned transfer files during sync. It keeps active transfers, pending additions, and local edits.
+In **Browse**, **Pending GC** marks retired bytes still on this device, including copies left by older builds or by an archive. To keep it, tap the file, choose **Stage**, then **Submit** and **Commit** before cleanup. Open **Settings → Garbage collection** and tap **Run GC**. GC removes unused completed blobs when sync is idle and `OLD_HEAD` equals `HEAD`. It can clear abandoned transfer files during sync. It keeps active transfers, pending additions, and local edits.
 
 On the tablet, open **Settings → Archive (TTL)**. Choose a plain folder outside the repository, such as `/storage/emulated/0/photos-history`. Enter the number of days to keep each blob and tap **Save schedule**. Use **Run saved schedule now** for a manual run. These settings apply to this device.
 
@@ -134,7 +134,9 @@ This removes only the local registration. Files, uncommitted edits, `.muh-disk` 
 
 #### Serve in the background with systemd
 
-Run this as the same Linux user who paired the devices. Replace `192.168.1.20` with the computer's reserved LAN IP and adjust `%h/apps/bin/muh-disk` to match the executable location. Here `%h` expands to your home directory. If you set a custom `XDG_STATE_HOME`, set it to the same absolute path with `Environment=XDG_STATE_HOME=/path/to/state` under `[Service]`.
+Use the Linux account that paired the devices. Stop any running `muh-disk serve` with **Ctrl+C**. Run `muh-disk peer invite` and replace `192.168.1.20` below with the address before the first `:`. If your Wi-Fi address changes, update the service and [refresh the invitation](docs/how-to/connection.md).
+
+The example uses the [guide’s install location](docs/how-to/files-on-multiple-devices.md). Here `%h` means your home folder. Adjust the executable path if needed. If you set a custom `XDG_STATE_HOME`, set the same absolute path with `Environment=XDG_STATE_HOME=/path/to/state` under `[Service]`.
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -143,7 +145,7 @@ cat > ~/.config/systemd/user/muh-disk.service <<'EOF'
 Description=muh disk peer server
 
 [Service]
-ExecStart=%h/apps/bin/muh-disk --listen 192.168.1.20 serve
+ExecStart=%h/.local/bin/muh-disk --listen 192.168.1.20 serve
 Restart=on-failure
 RestartSec=15
 
