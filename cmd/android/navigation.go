@@ -35,6 +35,9 @@ func (p *panel) header(g G) D {
 	return layout.Inset{Bottom: 8}.Layout(g, func(g G) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(g,
 			layout.Rigid(func(g G) D {
+				if p.page == guidesTitle && len(p.guides.history) > 0 {
+					return p.iconButton(g, "guide-back", "Back", backVisual, p.back)
+				}
 				if p.landscape {
 					return D{}
 				}
@@ -76,11 +79,24 @@ func (p *panel) repositories() []tile {
 	return items
 }
 
-func (p *panel) deviceActions() []tile {
+func (p *panel) guidesTile() tile {
+	return navTile("guides", guidesTitle, guidesVisual, func() {
+		p.current = nil
+		p.goTo(guidesTitle)
+	})
+}
+
+func (p *panel) homeActions() []tile {
 	return []tile{
 		navTile("create", "Create repository", createVisual, func() { p.current = nil; p.chooseFolder(true, "", "") }),
 		navTile("attach", "Attach repository", attachVisual, func() { p.current = nil; p.chooseFolder(false, "", "") }),
 		navTile("devices", "Devices", deviceVisual, p.openDevices),
+		p.guidesTile(),
+	}
+}
+
+func (p *panel) deviceActions() []tile {
+	return append(p.homeActions(),
 		workTile("update", "Update app", updateVisual, func() {
 			if p.current != nil {
 				p.current = nil
@@ -104,7 +120,7 @@ func (p *panel) deviceActions() []tile {
 			p.current = nil
 			p.goTo("About")
 		}),
-	}
+	)
 }
 
 func (p *panel) repositoryList() {
@@ -117,6 +133,7 @@ func (p *panel) repositoryList() {
 			p.loading = true
 			go p.loadRepositories()
 		})
+		p.tiles(p.guidesTile())
 		return
 	}
 	items := p.repositories()
@@ -129,7 +146,7 @@ func (p *panel) repositoryList() {
 		return
 	}
 	p.tiles(items...)
-	p.tiles(p.deviceActions()[:3]...)
+	p.tiles(p.homeActions()...)
 }
 
 func (p *panel) sidePanel(g G) D {

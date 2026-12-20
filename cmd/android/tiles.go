@@ -47,6 +47,8 @@ var (
 	attachVisual    = visual(icons.EditorAttachFile, 0x8e3d68)
 	updateVisual    = visual(icons.ActionUpdate, 0x376b91)
 	aboutVisual     = visual(icons.ActionInfoOutline, 0x285795)
+	guidesVisual    = visual(icons.ActionHelpOutline, 0x00676e)
+	backVisual      = visual(icons.NavigationArrowBack, 0x10191d)
 	licenseVisual   = visual(icons.ActionBook, 0x5d447f)
 	accessVisual    = visual(icons.ActionLockOpen, 0x626677)
 	stageVisual     = visual(icons.AVPlaylistAddCheck, 0x006c66)

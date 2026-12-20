@@ -14,6 +14,12 @@ Options go before the entity or directly after the action, before its arguments.
 
 `muh-disk version` and `muh-disk --version` print the installed version. `muh-disk update` downloads a verified archive to the current directory. See [installing the update](how-to/update.md#linux-pc).
 
+## Offline guides
+
+Run `muh-disk howto` to list topics. Open one by number (`muh-disk howto 1`) or name (`muh-disk howto send-changes`). Search with `muh-disk howto sync`.
+
+On Android, tap **☰ → How-to guides**.
+
 ## Devices and repositories
 
 `PEER` accepts a device label or fingerprint. `REPO` accepts an offered name or repository ID. Use the full fingerprint or ID for ambiguous names.

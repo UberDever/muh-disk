@@ -43,4 +43,5 @@ for binary in (app, cli):
     if notice not in binary:
         raise SystemExit("Missing muh-sexpr attribution or license text")
     check_text(binary, module("github.com/ipfs/go-cid") / "LICENSE")
+    check_text(binary, module("github.com/yuin/goldmark") / "LICENSE")
     check_text(binary, module("golang.org/x/sys") / "LICENSE")

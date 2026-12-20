@@ -28,15 +28,23 @@ func sharedVolume() (string, error) {
 	return path, err
 }
 
+func openStorageSettings() error {
+	return launchIntent("intent:dev.uberdever.muhdisk.v03#Intent;scheme=package;action=android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION;end")
+}
+
 // parseUri constructs the Intent inside Android. The pinned JNI module's
 // NewObject wrapper calls the variadic constructor with a jvalue array.
-func openStorageSettings() error {
+func launchIntent(target string) error {
 	return jni.Do(jni.JVMFor(app.JavaVM()), func(e jni.Env) error {
-		const target = "intent:dev.uberdever.muhdisk.v03#Intent;scheme=package;action=android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION;launchFlags=0x10000000;end"
 		intentClass := jni.FindClass(e, "android/content/Intent")
 		parse := jni.GetStaticMethodID(e, intentClass, "parseUri", "(Ljava/lang/String;I)Landroid/content/Intent;")
 		intent, err := jni.CallStaticObjectMethod(e, intentClass, parse, jni.Value(jni.JavaString(e, target)), 1) // URI_INTENT_SCHEME
 		if err != nil {
+			return err
+		}
+		addFlags := jni.GetMethodID(e, intentClass, "addFlags", "(I)Landroid/content/Intent;")
+		const newTask = 0x10000000 // Starting from the application context.
+		if _, err := jni.CallObjectMethod(e, intent, addFlags, newTask); err != nil {
 			return err
 		}
 		ctx := jni.Object(app.AppContext())
