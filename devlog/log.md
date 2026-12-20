@@ -140,6 +140,8 @@
 ### 20.12.26
 
 - [x] (#docs #decision) Write one short guide per user goal on a separate docs branch. Start with an existing folder on one device, use Android and Linux steps side by side, and confirm the files travel both ways.
-- [ ] (#docs) When the owner requests testing, give a fresh agent only the guide and the muh-disk CLI or UI with its built-in help. Record where the agent gets stuck.
+- [x] (#docs) When the owner requests testing, give a fresh agent only the guide and the muh-disk CLI or UI with its built-in help. Record where the agent gets stuck.
 - [x] (#docs #decision) Use PC and phone throughout the walkthrough. Match the labels readers enter on the phone (`pc`) and PC (`phone`) so they can follow the invitation exchange without reversing device numbers.
 - [x] (#docs) Explain how to watch large files sync in Transfers, use `notes.txt` for the return trip, and cover adding another Android device or Linux computer to the same folder.
+- (#docs #evidence) A fresh agent tested guide c12b559 with the 0.4.9 downloads, built-in help and no source or chat history. Two Linux profiles on one host paired and shared a text file and a 6 MiB ZIP without extra help. Both matched byte for byte. For the optional return trip the agent needed help to discover `muh-disk repo sync pc` after the local commit. The returned file matched too.
+- [ ] (#docs #android) Retest the PC-to-phone guide and `notes.txt` return on a working Android device. The Android 17 emulator restarted during boot and Android 11 lost package and storage services during installation. The app never launched, so no phone steps were verified.
