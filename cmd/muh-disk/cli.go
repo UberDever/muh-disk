@@ -21,6 +21,7 @@ const usage = `muh-disk [options] ENTITY ACTION [arguments]
   log        Read or export saved events
   settings   Configure this device and local archiving
 
+  howto      Browse offline guides by number, name or search words
   serve      Listen for peers across all attached repositories
   update     Download the latest verified Linux archive here
   version    Print the installed version (also --version)
@@ -152,6 +153,17 @@ func parseCLI(argv []string) (options, error) {
 	}
 	first := argv[0]
 	argv = argv[1:]
+	if first == "howto" || first == "help" && len(argv) == 1 && argv[0] == "howto" {
+		if fs.NFlag() != 0 {
+			return fail(errors.New("use muh-disk howto without global options"))
+		}
+		if first == "help" {
+			argv = []string{"--help"}
+		}
+		// Like help, guides work without a device, repository or server lock.
+		opt.output, err = howto(argv)
+		return opt, err
+	}
 	if first == "help" {
 		if len(argv) > 2 {
 			return fail(errors.New("usage: muh-disk help [ENTITY [ACTION]]"))

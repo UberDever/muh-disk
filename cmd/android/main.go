@@ -39,6 +39,7 @@ var diskPalette = material.Palette{
 }
 
 type panel struct {
+	guides       guideReader
 	license      notice
 	licenseLines []string
 	host         *replica.Device
@@ -276,6 +277,7 @@ func (p *panel) goTo(page string) {
 	p.mergePeer = map[string]string{}
 	prior := p.page
 	p.page = page
+	p.guides = guideReader{}
 	p.licenseLines = nil
 	if root := p.scope(); root != p.logScope {
 		p.logScope = root
@@ -322,6 +324,12 @@ func (p *panel) back() {
 		return
 	}
 	if p.page == "Repositories" {
+		return
+	}
+	if p.page == guidesTitle {
+		if !p.guides.back() {
+			p.goTo("Repositories")
+		}
 		return
 	}
 	if p.file != "" {
@@ -491,13 +499,16 @@ func (p *panel) screen(g G) D {
 		if p.page == "License" {
 			return p.licenseReader(g)
 		}
+		if p.page == guidesTitle {
+			return p.guides.layout(g, p.th, launchIntent)
+		}
 		p.rows = nil
 		p.pageRows(g)
 		p.form.prepare(g, &p.list)
 		rows := append([]layout.Widget(nil), p.rows...)
 		return material.List(p.th, &p.list).Layout(g, len(rows), func(g G, i int) D { return layout.Inset{Top: 5, Bottom: 3}.Layout(g, rows[i]) })
 	}), layout.Rigid(func(g G) D {
-		if p.page == "License" {
+		if p.page == "License" || p.page == guidesTitle {
 			return D{}
 		}
 		h := min(g.Dp(180), g.Constraints.Max.Y/3)

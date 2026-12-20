@@ -9,6 +9,7 @@ require (
 	github.com/UberDever/muh-sexpr v0.7.1-0.20261216132818-c4fb4f3e185d
 	github.com/ipfs/go-cid v0.5.0
 	github.com/multiformats/go-multihash v0.2.3
+	github.com/yuin/goldmark v1.8.8
 	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0
 	golang.org/x/sys v0.39.0
 )
